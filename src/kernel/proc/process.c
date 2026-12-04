@@ -911,16 +911,36 @@ long sys_fork(const struct fork_regs *fr)
 
 /* ----------------------------------------------------------------- clone ----- */
 
-long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tls,
-               u64 caller_rip, u64 caller_rsp, u64 caller_rflags,
-               const struct fork_regs *fr)
+static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid,
+                       u64 tls, u64 caller_rip, u64 caller_rsp,
+                       u64 caller_rflags, const struct fork_regs *fr,
+                       u64 start, u64 start_arg)
 {
+    const u64 supported = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+                          CLONE_THREAD | CLONE_SETTLS | CLONE_PARENT_SETTID |
+                          CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID;
     struct task *me = current_task();
     struct address_space *new_mm;
     struct task *child;
-    int do_copy = !(flags & CLONE_VM);
+    bool do_copy = !(flags & CLONE_VM);
 
     if (!me || !me->mm)
+        return -EFAULT;
+    if (!fr || (flags & ~supported))
+        return -EINVAL;
+    if ((flags & CLONE_SIGHAND) && !(flags & CLONE_VM))
+        return -EINVAL;
+    if ((flags & CLONE_THREAD) &&
+        (flags & (CLONE_VM | CLONE_SIGHAND)) != (CLONE_VM | CLONE_SIGHAND))
+        return -EINVAL;
+    if ((flags & CLONE_PARENT_SETTID) && !parent_tid)
+        return -EFAULT;
+    if ((flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) && !child_tid)
+        return -EFAULT;
+    if ((flags & CLONE_PARENT_SETTID) &&
+        user_write_range_prepare(me->mm, parent_tid, sizeof(u32)) < 0)
+        return -EFAULT;
+    if (start && (!child_stack || !user_range_ok(me->mm, start, 1)))
         return -EFAULT;
 
     if (do_copy) {
@@ -928,28 +948,23 @@ long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tl
         if (!new_mm)
             return -ENOMEM;
 
-        {
-            u64 *src = (u64 *)phys_to_virt(me->mm->pgd);
-            u64 *dst = (u64 *)phys_to_virt(new_mm->pgd);
-
-            for (unsigned i = 0; i < 256; i++) {
-                if (!(src[i] & PTE_PRESENT))
-                    continue;
-                phys_addr_t p = clone_table(src[i] & PTE_ADDR_MASK, 3);
-                if (!p) {
-                    mm_put(new_mm);
-                    return -ENOMEM;
-                }
-                dst[i] = (src[i] & ~(PTE_ADDR_MASK | PTE_PRESENT)) | p |
-                     PTE_PRESENT | PTE_USER;
+        u64 *src = (u64 *)phys_to_virt(me->mm->pgd);
+        u64 *dst = (u64 *)phys_to_virt(new_mm->pgd);
+        for (unsigned i = 0; i < 256; i++) {
+            if (!(src[i] & PTE_PRESENT))
+                continue;
+            phys_addr_t p = clone_table(src[i] & PTE_ADDR_MASK, 3);
+            if (!p) {
+                mm_put(new_mm);
+                return -ENOMEM;
             }
+            dst[i] = (src[i] & ~(PTE_ADDR_MASK | PTE_PRESENT)) | p |
+                     PTE_PRESENT | PTE_USER;
         }
-
         if (clone_vmas(new_mm, me->mm) < 0) {
             mm_put(new_mm);
             return -ENOMEM;
         }
-
         new_mm->start_brk = me->mm->start_brk;
         new_mm->brk = me->mm->brk;
         new_mm->stack_top = me->mm->stack_top;
@@ -961,65 +976,106 @@ long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tl
         new_mm->end_data = me->mm->end_data;
     } else {
         new_mm = me->mm;
-        mm_get(new_mm);
     }
 
     child = task_alloc(me->comm, new_mm);
     if (!child) {
-        mm_put(new_mm);
+        if (do_copy)
+            mm_put(new_mm);
         return -ENOMEM;
     }
+    if (do_copy)
+        mm_put(new_mm);
 
-    if (flags & CLONE_FILES) {
-        for (u32 i = 0; i < me->fd_count; i++) {
-            child->fds[i] = me->fds[i];
-            child->fd_flags[i] = me->fd_flags[i];
-            if (child->fds[i])
-                file_get(child->fds[i]);
+    if ((flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) &&
+        user_write_range_prepare(new_mm, child_tid, sizeof(u32)) < 0) {
+        task_put(child);
+        return -EFAULT;
+    }
+
+    u64 user_stack = child_stack;
+    if (start) {
+        u64 return_address = 0;
+        user_stack = ALIGN_DOWN(child_stack, 16) - sizeof(u64);
+        if (user_memory_write(new_mm, user_stack, &return_address,
+                              sizeof(return_address),
+                              VM_READ | VM_WRITE | VM_USER) < 0) {
+            task_put(child);
+            return -EFAULT;
         }
-    } else {
-        for (u32 i = 0; i < me->fd_count; i++) {
-            if (me->fds[i]) {
-                child->fds[i] = me->fds[i];
-                child->fd_flags[i] = me->fd_flags[i];
-                file_get(child->fds[i]);
-            }
-        }
+    }
+
+    for (u32 i = 0; i < me->fd_count; i++) {
+        if (!me->fds[i])
+            continue;
+        child->fds[i] = me->fds[i];
+        child->fd_flags[i] = me->fd_flags[i];
+        file_get(child->fds[i]);
     }
 
     task_inherit(child, me);
-    child->ppid = me->pid;
+    child->tgid = (flags & CLONE_THREAD) ? me->tgid : child->pid;
+    child->ppid = (flags & CLONE_THREAD) ? me->ppid : me->tgid;
     child->pgid = me->pgid;
     child->sid = me->sid;
     child->parent = me;
-
-    if (tls && (flags & CLONE_SETTLS))
+    if (flags & CLONE_SETTLS)
         child->fs_base = tls;
 
     child->user_fork_regs = *fr;
-    child->user_rip = caller_rip;
-    child->user_rsp = child_stack ? child_stack : caller_rsp;
+    child->user_rip = start ? start : caller_rip;
+    child->user_rsp = start ? user_stack : (child_stack ? child_stack : caller_rsp);
     child->user_rflags = caller_rflags | (1ULL << 9);
     child->user_fork_regs.rip = child->user_rip;
     child->user_fork_regs.rsp = child->user_rsp;
     child->user_fork_regs.rflags = child->user_rflags;
+    if (start)
+        child->user_fork_regs.rdi = start_arg;
+    if (flags & CLONE_CHILD_CLEARTID)
+        child->clear_child_tid = child_tid;
+
+    if (flags & CLONE_CHILD_SETTID) {
+        u32 tid = child->tid;
+        if (user_memory_write(new_mm, child_tid, &tid, sizeof(tid),
+                              VM_READ | VM_WRITE | VM_USER) < 0) {
+            task_put(child);
+            return -EFAULT;
+        }
+    }
+    if ((flags & CLONE_PARENT_SETTID) &&
+        copy_to_user(parent_tid, &child->tid, sizeof(child->tid)) < 0) {
+        task_put(child);
+        return -EFAULT;
+    }
 
     child->thread_fn = fork_child_start;
     child->thread_arg = child;
-
-    u64 cflags = spinlock_irqsave(&task_all_lock);
+    u64 child_flags = spinlock_irqsave(&task_all_lock);
     list_add_tail(&child->sibling, &me->children);
     refcount_inc(&child->refs);
-    spinlock_unlock_irqrestore(&task_all_lock, cflags);
-
+    spinlock_unlock_irqrestore(&task_all_lock, child_flags);
     sched_add(child);
+    return (long)child->tid;
+}
 
-    if (child_tid)
-        copy_to_user(child_tid, &child->tid, sizeof(child->tid));
-    if (parent_tid)
-        copy_to_user(parent_tid, &child->tid, sizeof(child->tid));
+long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tls,
+               u64 caller_rip, u64 caller_rsp, u64 caller_rflags,
+               const struct fork_regs *fr)
+{
+    return clone_task(flags, child_stack, parent_tid, child_tid, tls,
+                      caller_rip, caller_rsp, caller_rflags, fr, 0, 0);
+}
 
-    return (long)child->pid;
+long sys_thread_create(u64 start, u64 arg, u64 child_stack, u64 tls,
+               u64 parent_tid, u64 child_tid, const struct fork_regs *fr)
+{
+    if (!fr)
+        return -EINVAL;
+    return clone_task(CLONE_VM | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+                      CLONE_SETTLS | CLONE_PARENT_SETTID |
+                      CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID,
+                      child_stack, parent_tid, child_tid, tls,
+                      fr->rip, fr->rsp, fr->rflags, fr, start, arg);
 }
 
 /* ----------------------------------------------------------------- exec ------ */
@@ -1742,6 +1798,7 @@ struct task *process_create_init(void)
     /* PID 1 by definition; task_alloc() handed out something else. */
     t->pid = 1;
     t->tid = 1;
+    t->tgid = 1;
     t->pgid = 1;
     t->sid = 1;
     t->ppid = 0;

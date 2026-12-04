@@ -275,6 +275,7 @@ static struct task *idle_task_create(void)
      */
     t->pid = 0;
     t->tid = 0;
+    t->tgid = 0;
     t->ppid = 0;
     t->pgid = 0;
     t->sid = 0;
@@ -1028,6 +1029,10 @@ reschedule:
     flags = spinlock_irqsave(&rq->lock);
     if (prev->on_rq && !prev->in_global && prev->rq_cpu == this_cpu_id())
         rq_dequeue_locked(rq, prev);
+    /* A prior no-next pass may have left the current task queued as runnable.
+     * It is executing now, so normalize it to the running/off-queue state. */
+    if (!task_is_idle(prev) && prev->state == TASK_RUNNABLE)
+        prev->state = TASK_RUNNING;
     next = rq_pick_locked(rq);
     spinlock_unlock_irqrestore(&rq->lock, flags);
 
@@ -1035,28 +1040,14 @@ reschedule:
      * rq_pick_locked() only ever returns linked tasks. */
     BUG_ON(next == prev);
 
-if (!next) {
-		/* Nothing else is runnable anywhere: keep running. Requeueing
-		 * the current task here rather than leaving it off the queue
-		 * means a later wakeup finds it and does not have to know that
-		 * it was already running. */
+    if (!next) {
+        /* The running task stays off-queue when there is no competitor. */
 		klog_emit(KLOG_DEBUG, "sched", "schedule: no next, prev pid=%u state=%d on_rq=%d det=%d",
 			  prev->pid, (int)prev->state, (int)prev->on_rq, (int)prev->detached);
-		/* Only requeue a task that was already running and found nothing
-		 * else to do (the idle task, or a task that called schedule()
-		 * directly). A task that resumed here after being dequeued as
-		 * `next` is TASK_RUNNABLE, not TASK_RUNNING: it is already on
-		 * the CPU and must not be requeued, or it spins in a
-		 * schedule() loop forever. */
+        /* A resumed task is normalized to TASK_RUNNING above. */
 		if (prev->state == TASK_RUNNING && !prev->detached &&
-		    !task_is_idle(prev)) {
-			prev->state = TASK_RUNNABLE;
-			prev->last_run = now_ticks();
-			flags = spinlock_irqsave(&rq->lock);
-			rq_enqueue_locked(rq, prev, false);
-			spinlock_unlock_irqrestore(&rq->lock, flags);
+            !task_is_idle(prev))
 			return;
-		}
 		/* The idle task keeps the CPU: it is the one thing that is
 		 * runnable when nothing is, so returning here drops it back
 		 * into its own hlt loop. */

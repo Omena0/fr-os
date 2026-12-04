@@ -53,9 +53,6 @@ static uint32_t effect_phase;
 static uint32_t output_rate;
 static uint32_t sample_remainder;
 static uint64_t samples_due;
-static uint8_t pending[SOUND_CHUNK];
-static size_t pending_length;
-static size_t pending_offset;
 static bool audio_ready;
 
 static uint64_t monotonic_ms(void)
@@ -222,6 +219,7 @@ static void sound_worker(int read_fd, unsigned int sample_rate_hz)
     size_t pending_length = 0;
     size_t pending_offset = 0;
     uint64_t last = monotonic_ms();
+    bool playback_started = false;
     bool running = true;
 
     output_rate = sample_rate_hz;
@@ -249,7 +247,8 @@ static void sound_worker(int read_fd, unsigned int sample_rate_hz)
         }
 
         uint64_t now = monotonic_ms();
-        if (running && audio_ready && now > last) {
+        if (running && audio_ready && now > last &&
+            (playback_started || music_count || effect_count)) {
             uint64_t elapsed = now - last;
             uint64_t scaled = elapsed * output_rate + sample_remainder;
             samples_due += scaled / 1000u;
@@ -265,6 +264,7 @@ static void sound_worker(int read_fd, unsigned int sample_rate_hz)
                     }
                     if (!written)
                         break;
+                    playback_started = true;
                     pending_offset += (size_t)written;
                     if (pending_offset < pending_length)
                         continue;
