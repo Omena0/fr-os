@@ -107,6 +107,13 @@ RUN_TIMEOUT="${RUN_TIMEOUT:-}"
 # without one still boots, and the kernel reports that no volume was found.
 FS_IMAGE="${FS_IMAGE:-build/fs.img}"
 
+# RUN_CMD: a command to run automatically after boot. Pass to make(1), not
+# run.sh directly:  make run RUN_CMD="hello". The command is written to
+# filesystem/etc/autorun before building the filesystem image, and init will
+# execute it on startup. The command is split on whitespace (respecting
+# quotes and backslashes) like a shell command line.
+RUN_CMD="${RUN_CMD:-}"
+
 QEMU_ARGS=(
     -drive "file=${IMAGE},format=raw,if=ide,index=0,media=disk"
     -m "$MEM"

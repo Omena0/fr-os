@@ -24,6 +24,7 @@
 
 /* Internal libc syscall wrapper */
 extern int sys_shutdown(int fn);
+extern ssize_t sys_get_init_cmd(char *buf, size_t len);
 
 extern char **environ;
 
@@ -159,6 +160,51 @@ static int dispatch(int argc, char **argv)
     return 0;
 }
 
+/*
+ * Read and execute the autorun command from /etc/autorun or from kernel cmdline.
+ * Returns 1 if a command was executed, 0 otherwise.
+ */
+static int run_autorun(void)
+{
+    char line[512];
+    char *argv[MAX_WORDS];
+    int argc;
+    FILE *f;
+    ssize_t n;
+
+    /* First try /etc/autorun */
+    f = fopen("/etc/autorun", "r");
+    if (f) {
+        if (fgets(line, sizeof(line), f)) {
+            /* Remove trailing newline */
+            line[strcspn(line, "\n")] = '\0';
+            fclose(f);
+
+            if (line[0] != '\0') {
+                say("autorun: %s", line);
+                argc = split_words(line, argv, MAX_WORDS);
+                if (argc > 0)
+                    dispatch(argc, argv);
+                return 1;
+            }
+        } else {
+            fclose(f);
+        }
+    }
+
+    /* Fallback: try kernel command line via syscall */
+    n = sys_get_init_cmd(line, sizeof(line));
+    if (n > 0) {
+        say("autorun (kernel): %s", line);
+        argc = split_words(line, argv, MAX_WORDS);
+        if (argc > 0)
+            dispatch(argc, argv);
+        return 1;
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     char line[512];
@@ -179,6 +225,9 @@ int main(void)
      * did provide PATH keeps it.
      */
     setenv("PATH", "/bin:/usr/bin", 0);
+
+    /* Run autorun command if present */
+    run_autorun();
 
     for (;;) {
         int argc;

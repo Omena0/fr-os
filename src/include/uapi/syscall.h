@@ -80,6 +80,7 @@
 #define SYS_set_tid_address 26u
 #define SYS_thread_create  27u
 #define SYS_get_tls_size   28u
+#define SYS_get_init_cmd   29u
 
 /* Memory management. */
 #define SYS_mmap         32u

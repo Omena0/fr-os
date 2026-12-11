@@ -344,10 +344,23 @@ $(FS_DIR)/bin/%: $(BUILD)/%.elf
 	@mkdir -p $(dir $@)
 	cp -f $< $@
 
+# RUN_CMD: a command to run automatically after boot. If set, the command is
+# written to filesystem/etc/autorun before building the filesystem image, and
+# init will execute it on startup.
+RUN_CMD := $(strip $(RUN_CMD))
+
 # Pack the tree into the raw image QEMU exposes as the second IDE disk.
 $(FS_IMAGE): $(FS_BIN) $(FS_SOURCES) tools/mkfs.py
 	@mkdir -p $(dir $@)
+	@if [ -n "$(RUN_CMD)" ]; then \
+		mkdir -p $(FS_DIR)/etc; \
+		printf '%s\n' "$(RUN_CMD)" > $(FS_DIR)/etc/autorun; \
+		echo "mkfs: writing RUN_CMD to $(FS_DIR)/etc/autorun"; \
+	fi
 	python3 tools/mkfs.py $(FS_DIR) --out $@ --size-mb 64
+	@if [ -n "$(RUN_CMD)" ]; then \
+		rm -f $(FS_DIR)/etc/autorun; \
+	fi
 
 # ----------------------------------------------------------------- top level --
 

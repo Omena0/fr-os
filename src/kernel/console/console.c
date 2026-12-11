@@ -1054,7 +1054,7 @@ void console_blink_tick(u64 now_ns)
 
     if (on == blink_on)
         return;
-    if (!spinlock_trylock(&console_lock))
+    if (tty_screen_owned())
         return;
 
     blink_on = on;
@@ -1072,8 +1072,6 @@ void console_blink_tick(u64 now_ns)
             }
         }
     }
-
-    spinlock_release(&console_lock);
 }
 
 static void console_render_cp(u32 cp, uint8_t attr)

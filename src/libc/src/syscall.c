@@ -464,6 +464,11 @@ long sys_get_tls_base(void)
     return __syscall0(SYS_get_tls_base);
 }
 
+ssize_t sys_get_init_cmd(char *buf, size_t len)
+{
+    return (ssize_t)check0(__syscall2(SYS_get_init_cmd, (long)buf, (long)len));
+}
+
 int sys_shutdown(int fn)
 {
     return (int)check0(__syscall1(SYS_shutdown, fn));

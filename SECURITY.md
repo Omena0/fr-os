@@ -13,7 +13,7 @@ Any of the following:
 
 - GitHub Private Vulnerability Reporting
 - DM @Omena0 on discord
-- [Email me](mailto:omena0mc@gmail.com)
+- [Email me](mailto:security@omena0.dev)
 
 ### Non-critical
 

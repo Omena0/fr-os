@@ -1559,6 +1559,32 @@ static long sc_get_tls_size(struct syscall_regs *r)
     return mm ? (long)mm->tls_size : -ESRCH;
 }
 
+static long sc_get_init_cmd(struct syscall_regs *r)
+{
+    u64 buf = arg0(r);
+    u64 len = arg1(r);
+    extern const char *get_init_cmdline(void);
+    const char *cmdline = get_init_cmdline();
+    size_t cmd_len = strlen(cmdline);
+
+    if (!buf || !len)
+        return -EINVAL;
+
+    if (cmd_len == 0)
+        return 0;
+
+    if (cmd_len >= len)
+        cmd_len = len - 1;
+
+    if (copy_to_user(buf, cmdline, cmd_len) < 0)
+        return -EFAULT;
+
+    if (copy_to_user(buf + cmd_len, "\0", 1) < 0)
+        return -EFAULT;
+
+    return (long)cmd_len;
+}
+
 /* ----------------------------------------------------------------- mremap -- */
 
 static long sc_mremap(struct syscall_regs *r)
@@ -1854,6 +1880,7 @@ void syscall_init(void)
     syscall_table[SYS_madvise] = sc_madvise;
     syscall_table[SYS_get_tls_base] = sc_get_tls_base;
     syscall_table[SYS_get_tls_size] = sc_get_tls_size;
+    syscall_table[SYS_get_init_cmd] = sc_get_init_cmd;
     syscall_table[SYS_pipe] = sc_pipe;
     syscall_table[SYS_futex] = sc_futex;
     syscall_table[SYS_audio_write] = sc_audio_write;

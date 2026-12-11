@@ -217,6 +217,9 @@ void task_inherit(struct task *child, struct task *parent)
      * since it was last switched to.
      */
     child->fs_base = parent->fs_base;
+    child->mlfq_level = parent->mlfq_level;
+    child->exec_budget = parent->exec_budget;
+    child->io_boost = 1;
 }
 
 /*

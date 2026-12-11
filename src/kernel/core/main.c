@@ -65,6 +65,9 @@ static struct e820_entry e820_copy[128];
 /* Set once the bootloader structures are no longer reachable. */
 static bool direct_map_ready;
 
+/* Kernel command line init= parameter, parsed early for init to retrieve. */
+static char init_cmdline[128] = {0};
+
 /*
  * Translate a bootloader physical address into a pointer the kernel can
  * dereference.
@@ -94,6 +97,11 @@ static void kmain_report_framebuffer(void);
  * Called from kmain.S with RDI holding the physical address of the bootinfo
  * structure stage2 filled in. Nothing else in the register file is meaningful.
  */
+const char *get_init_cmdline(void)
+{
+    return init_cmdline;
+}
+
 void kmain(uint64_t bootinfo_phys)
 {
     /*
@@ -130,9 +138,10 @@ void kmain(uint64_t bootinfo_phys)
     boot = *src;
 
     /*
-     * Parse kernel command line for loglevel=NNN and postloglevel=NNN.
+     * Parse kernel command line for loglevel=NNN, postloglevel=NNN, and init=CMD.
      * loglevel (0..4): verbosity while booting (default DEBUG).
      * postloglevel (0..4): verbosity once PID 1 is up (default WARN).
+     * init=CMD: command for init to run on startup (stored in init_cmdline).
      */
     static klog_level_t boot_loglevel = KLOG_DEBUG;
     static klog_level_t post_loglevel = KLOG_WARN;
@@ -164,6 +173,14 @@ void kmain(uint64_t bootinfo_phys)
                 }
                 if (v <= 4)
                     post_loglevel = (klog_level_t)v;
+            } else if (cmd[off] == 'i' && cmd[off+1] == 'n' && cmd[off+2] == 'i' &&
+                       cmd[off+3] == 't' && cmd[off+4] == '=') {
+                off += 5;
+                uint32_t i = 0;
+                while (cmd[off] && cmd[off] != ' ' && i < sizeof(init_cmdline) - 1) {
+                    init_cmdline[i++] = cmd[off++];
+                }
+                init_cmdline[i] = '\0';
             } else {
                 off++;
             }
