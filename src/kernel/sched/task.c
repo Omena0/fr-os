@@ -158,6 +158,7 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     list_init(&t->sibling);
     list_init(&t->children);
     list_init(&t->all_node);
+    list_init(&t->retire_node);
 
     cpumask_setall(&t->cpumask);
     t->affinity_mask = 0;

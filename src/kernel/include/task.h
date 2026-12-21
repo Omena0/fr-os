@@ -408,6 +408,7 @@ struct task {
     bool futex_waiting;
     struct task *waiter;          /* task blocked on this one changing state */
     struct list_head all_node;    /* on the global task list */
+    struct list_head retire_node; /* waiting for post-switch final put */
 };
 
 STATIC_ASSERT(sizeof(cpumask_t) == 32, "cpumask must cover MAX_CPUS in 4 words");

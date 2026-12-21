@@ -212,6 +212,30 @@ static bool rq_has_work_locked(const struct runqueue *rq, const struct task *ign
 static u64 idle_ticks;
 
 /*
+ * Release tasks whose context switch has already left their kernel stacks.
+ * The retirement list is protected by rq->lock, but task_put() is not called
+ * while holding it: the final put takes task_all_lock and tears down resources.
+ */
+static void sched_reap_retired(struct runqueue *rq)
+{
+    for (;;) {
+        struct task *t;
+        u64 flags = spinlock_irqsave(&rq->lock);
+
+        if (list_empty(&rq->retired)) {
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            return;
+        }
+
+        t = list_entry(rq->retired.next, struct task, retire_node);
+        list_del_init(&t->retire_node);
+        spinlock_unlock_irqrestore(&rq->lock, flags);
+
+        task_put(t);
+    }
+}
+
+/*
  * The idle task. It is a real schedulable task rather than a special case in
  * schedule(), which means the "nothing is runnable" path is the same code as
  * every other path and cannot diverge from it.
@@ -225,17 +249,11 @@ static __noreturn void idle_thread(void *arg)
 	klog_emit(KLOG_DEBUG, "sched", "idle_thread: START pid=%u", current_task()->pid);
 
 	for (;;) {
-        struct task *retired;
-        u64 flags = spinlock_irqsave(&rq->lock);
+        u64 flags;
 
-        /*
-         * An exiting task cannot drop its final reference while executing on
-         * its own kernel stack. sched_stop_current() transfers that reference
-         * here; the idle stack is now active, so the stack can safely be
-         * reclaimed. Do this before scheduling another task.
-         */
-        retired = rq->retired;
-        rq->retired = NULL;
+        sched_reap_retired(rq);
+        flags = spinlock_irqsave(&rq->lock);
+
         /*
          * Nothing is runnable on this CPU, so this task — which is not on
          * any run queue itself, see sched_init() — can go to hlt.
@@ -254,9 +272,6 @@ static __noreturn void idle_thread(void *arg)
         bool work = rq_has_work_locked(rq, rq->idle);
 
         spinlock_unlock_irqrestore(&rq->lock, flags);
-
-        if (retired)
-            task_put(retired);
 
         if (work || global_has_runnable(this_cpu_id())) {
             klog_emit(KLOG_DEBUG, "sched", "idle: work=%d global=%d, scheduling",
@@ -1171,6 +1186,15 @@ reschedule:
     if (!rq || !prev)
         panic("schedule() before the scheduler was initialised");
 
+    /*
+     * A task resumed here is already executing on its own stack. Every task
+     * on rq->retired has switched away, so reclaim its stack before selecting
+     * another runnable task. This also handles back-to-back exits: the list
+     * can hold several tasks if the idle context has not reached idle_thread
+     * between switches.
+     */
+    sched_reap_retired(rq);
+
     /* Anything the migration list is holding is ours to adopt. */
     sched_drain_global(rq);
 
@@ -1314,8 +1338,7 @@ klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: pid=%u switching to idle=%p 
 	 * on t's kernel stack, and a concurrent wait4() may already have dropped
 	 * the parent-held reference.
 	 */
-	BUG_ON(rq->retired != NULL);
-	rq->retired = t;
+	list_add_tail(&t->retire_node, &rq->retired);
 	rq->current = rq->idle;
 	rq->idle->state = TASK_RUNNING;
 	spinlock_unlock_irqrestore(&rq->lock, flags);
@@ -1715,6 +1738,7 @@ void sched_init(void)
     rq->nr_running = 0;
     rq->nr_switches = 0;
     rq->deadline_util = 0;
+    list_init(&rq->retired);
 
     list_init(&sleep_queue[cpu]);
     spinlock_init(&sleep_lock[cpu]);
