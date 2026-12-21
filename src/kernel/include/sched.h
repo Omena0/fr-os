@@ -119,6 +119,8 @@ struct runqueue {
     u32 deadline_count;
     struct task *current;
     struct task *idle;
+    /* Exited task whose kernel stack becomes releasable after switching to idle. */
+    struct task *retired;
     u64 nr_running;
     u64 nr_switches;
     u64 clock;                /* ticks on this CPU since boot */

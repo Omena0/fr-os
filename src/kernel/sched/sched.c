@@ -216,7 +216,17 @@ static __noreturn void idle_thread(void *arg)
 	klog_emit(KLOG_DEBUG, "sched", "idle_thread: START pid=%u", current_task()->pid);
 
 	for (;;) {
+        struct task *retired;
         u64 flags = spinlock_irqsave(&rq->lock);
+
+        /*
+         * An exiting task cannot drop its final reference while executing on
+         * its own kernel stack. sched_stop_current() transfers that reference
+         * here; the idle stack is now active, so the stack can safely be
+         * reclaimed. Do this before scheduling another task.
+         */
+        retired = rq->retired;
+        rq->retired = NULL;
         /*
          * Nothing is runnable on this CPU, so this task — which is not on
          * any run queue itself, see sched_init() — can go to hlt.
@@ -235,6 +245,9 @@ static __noreturn void idle_thread(void *arg)
         bool work = rq_has_work_locked(rq, rq->idle);
 
         spinlock_unlock_irqrestore(&rq->lock, flags);
+
+        if (retired)
+            task_put(retired);
 
         if (work || global_has_runnable()) {
             klog_emit(KLOG_DEBUG, "sched", "idle: work=%d global=%d, scheduling", work, global_has_runnable());
@@ -1138,6 +1151,14 @@ klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: pid=%u switching to idle=%p 
 
 	u64 flags = spinlock_irqsave(&rq->lock);
 
+	/*
+	 * Transfer the exiting task's live reference to the idle loop. The
+	 * reference is dropped there, not here: this function is still executing
+	 * on t's kernel stack, and a concurrent wait4() may already have dropped
+	 * the parent-held reference.
+	 */
+	BUG_ON(rq->retired != NULL);
+	rq->retired = t;
 	rq->current = rq->idle;
 	rq->idle->state = TASK_RUNNING;
 	spinlock_unlock_irqrestore(&rq->lock, flags);
