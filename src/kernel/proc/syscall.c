@@ -555,10 +555,7 @@ static long sc_close(struct syscall_regs *r)
 {
     struct task *t = caller();
     int fd = (int)(s32)arg0(r);
-    struct file *f = fd_lookup(t, fd);
 
-    if (!f)
-        return -EBADF;
     return fd_close(t, fd);
 }
 
@@ -626,38 +623,46 @@ static long file_io(struct task *t, struct file *f, u64 buf,
 
 static long file_read(struct task *t, int fd, u64 buf, size_t count)
 {
-    struct file *f = fd_lookup(t, fd);
+    struct file *f = fd_get(t, fd);
+    long rc;
 
     if (!f)
         return -EBADF;
     if (!f->ops || !f->ops->read)
-        return -EBADF;
-    if ((f->f_flags & O_ACCMODE) == O_WRONLY)
-        return -EBADF;
-    if (count == 0)
-        return 0;
-    if (user_write_range_prepare(t->mm, buf, count) < 0)
-        return -EFAULT;
+        rc = -EBADF;
+    else if ((__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_WRONLY)
+        rc = -EBADF;
+    else if (count == 0)
+        rc = 0;
+    else if (user_write_range_prepare(t->mm, buf, count) < 0)
+        rc = -EFAULT;
+    else
+        rc = file_io(t, f, buf, count, false);
 
-    return file_io(t, f, buf, count, false);
+    file_put(f);
+    return rc;
 }
 
 static long file_write(struct task *t, int fd, u64 buf, size_t count)
 {
-    struct file *f = fd_lookup(t, fd);
+    struct file *f = fd_get(t, fd);
+    long rc;
 
     if (!f)
         return -EBADF;
     if (!f->ops || !f->ops->write)
-        return -EBADF;
-    if ((f->f_flags & O_ACCMODE) == O_RDONLY)
-        return -EBADF;
-    if (count == 0)
-        return 0;
-    if (!user_range_ok(t->mm, buf, count))
-        return -EFAULT;
+        rc = -EBADF;
+    else if ((__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
+        rc = -EBADF;
+    else if (count == 0)
+        rc = 0;
+    else if (!user_range_ok(t->mm, buf, count))
+        rc = -EFAULT;
+    else
+        rc = file_io(t, f, buf, count, true);
 
-    return file_io(t, f, buf, count, true);
+    file_put(f);
+    return rc;
 }
 
 static long sc_read(struct syscall_regs *r)
@@ -672,80 +677,99 @@ static long sc_write(struct syscall_regs *r)
 
 static long sc_lseek(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
+    long rc;
 
     if (!f)
         return -EBADF;
     if (arg2(r) != 0 && arg2(r) != 1 && arg2(r) != 2)
-        return -EINVAL;
-    /* A character device has no offsets to seek between. */
-    return -ESPIPE;
+        rc = -EINVAL;
+    else
+        rc = -ESPIPE; /* Current descriptors are not seekable. */
+    file_put(f);
+    return rc;
 }
 
 static long sc_fstat(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
     struct kstat st;
-    int ret;
+    long rc;
 
     if (!f)
         return -EBADF;
 
     if (f->ops && f->ops->stat) {
-        ret = f->ops->stat(f, &st);
-        if (ret < 0)
-            return ret;
+        rc = f->ops->stat(f, &st);
     } else {
         memset(&st, 0, sizeof(st));
         st.mode = 0020000u | 0666u;
         st.nlink = 1;
         st.blksize = PAGE_SIZE;
         st.ino = f->ino;
+        rc = 0;
     }
-    return copy_to_user(arg1(r), &st, sizeof(st)) < 0 ? -EFAULT : 0;
+    if (rc == 0 && copy_to_user(arg1(r), &st, sizeof(st)) < 0)
+        rc = -EFAULT;
+    file_put(f);
+    return rc;
 }
 
 static long sc_fcntl(struct syscall_regs *r)
 {
     struct task *t = caller();
     int fd = (int)(s32)arg0(r);
-    struct file *f = fd_lookup(t, fd);
     int cmd = (int)(s32)arg1(r);
     long arg = (long)(s32)arg2(r);
+    struct file *f;
+    long rc;
 
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        if (arg < 0 || arg >= TASK_MAX_FDS)
+            return -EINVAL;
+        return fd_dup_min(t, fd, (int)arg, cmd == F_DUPFD_CLOEXEC);
+    }
+
+    if (cmd == F_GETFD || cmd == F_SETFD) {
+        u8 flags;
+        if (cmd == F_GETFD) {
+            rc = fd_get_flags(t, fd, &flags);
+            return rc < 0 ? rc : (flags & FD_CLOEXEC);
+        }
+        rc = fd_get_flags(t, fd, &flags);
+        if (rc < 0)
+            return rc;
+        flags = (u8)((flags & ~FD_CLOEXEC) | ((u8)arg & FD_CLOEXEC));
+        return fd_set_flags(t, fd, flags);
+    }
+
+    f = fd_get(t, fd);
     if (!f)
         return -EBADF;
 
     switch (cmd) {
-    case F_DUPFD:
-    case F_DUPFD_CLOEXEC: {
-        if (arg < 0)
-            return -EINVAL;
-        for (u32 i = (u32)arg; i < t->fd_count; i++) {
-            if (t->fds[i])
-                continue;
-            file_get(f);
-            t->fds[i] = f;
-            t->fd_flags[i] = (cmd == F_DUPFD_CLOEXEC) ? FD_CLOEXEC : 0;
-            return (long)i;
-        }
-        return -EMFILE;
-    }
-    case F_GETFD:
-        return t->fd_flags[fd] & FD_CLOEXEC;
-    case F_SETFD:
-        t->fd_flags[fd] = (u8)(arg & FD_CLOEXEC);
-        return 0;
     case F_GETFL:
-        return (long)f->f_flags;
-    case F_SETFL:
-        /* Only O_NONBLOCK is meaningful here. Preserve the access mode and
-         * every other status flag; replace the one bit the caller owns. */
-        f->f_flags = (f->f_flags & ~O_NONBLOCK) | ((u32)arg & O_NONBLOCK);
-        return 0;
-    default:
-        return -EINVAL;
+        rc = (long)__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE);
+        break;
+    case F_SETFL: {
+        u32 old_flags = __atomic_load_n(&f->f_flags, __ATOMIC_RELAXED);
+        u32 new_flags;
+
+        do {
+            new_flags = (old_flags & ~O_NONBLOCK) | ((u32)arg & O_NONBLOCK);
+        } while (!__atomic_compare_exchange_n(&f->f_flags, &old_flags,
+                         new_flags, false, __ATOMIC_RELEASE,
+                         __ATOMIC_RELAXED));
+        rc = 0;
+        break;
     }
+    default:
+        rc = -EINVAL;
+        break;
+    }
+
+    file_put(f);
+    return rc;
 }
 
 static long sc_dup3(struct syscall_regs *r)
@@ -754,42 +778,30 @@ static long sc_dup3(struct syscall_regs *r)
     int oldfd = (int)(s32)arg0(r);
     int newfd = (int)(s32)arg1(r);
     u64 flags = arg2(r);
-    struct file *f = fd_lookup(t, oldfd);
 
-    if (!f)
-        return -EBADF;
-    if (oldfd == newfd)
-        return -EINVAL;
-    if ((u32)newfd >= t->fd_count)
-        return -EBADF;
     if (flags & ~(u64)O_CLOEXEC)
         return -EINVAL;
-
-    if (t->fds[newfd])
-        fd_close(t, newfd);
-
-    file_get(f);
-    t->fds[newfd] = f;
-    t->fd_flags[newfd] = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-    return newfd;
+    return fd_dup_to(t, oldfd, newfd, (flags & O_CLOEXEC) != 0);
 }
 
 static long sc_ioctl(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
+    long rc;
 
     if (!f)
         return -EBADF;
     if (!f->ops || !f->ops->ioctl)
-        return -ENOTTY;
-    /* The argument is a user pointer and the operation decides what it
-     * means; the file op is the one that copies it out. */
-    return f->ops->ioctl(f, (unsigned long)arg1(r), (void *)arg2(r));
+        rc = -ENOTTY;
+    else
+        rc = f->ops->ioctl(f, (unsigned long)arg1(r), (void *)arg2(r));
+    file_put(f);
+    return rc;
 }
 
 static long sc_getdents(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
     u64 user = arg1(r);
     size_t count = (size_t)arg2(r);
     u8 buf[512];
@@ -797,45 +809,46 @@ static long sc_getdents(struct syscall_regs *r)
 
     if (!f)
         return -EBADF;
-    if (!f->ops || !f->ops->readdir)
+    if (!f->ops || !f->ops->readdir) {
+        file_put(f);
         return -ENOTDIR;
+    }
 
     while ((size_t)total < count) {
         struct kdirent *de = (struct kdirent *)buf;
         u64 saved = f->f_pos;
         int ret = f->ops->readdir(f, de, sizeof(buf));
 
-        if (ret < 0)
-            return total ? total : ret;
+        if (ret < 0) {
+            total = total ? total : ret;
+            break;
+        }
         if (ret == 0)
             break;
-        if (de->d_reclen == 0 || de->d_reclen > sizeof(buf))
-            return total ? total : -EIO;
+        if (de->d_reclen == 0 || de->d_reclen > sizeof(buf)) {
+            total = total ? total : -EIO;
+            break;
+        }
         if ((size_t)total + de->d_reclen > count) {
-            /* The entry does not fit: leave it for the next call. */
             f->f_pos = saved;
             break;
         }
-        if (copy_to_user(user + (u64)total, buf, de->d_reclen) < 0)
-            return total ? total : -EFAULT;
+        if (copy_to_user(user + (u64)total, buf, de->d_reclen) < 0) {
+            total = total ? total : -EFAULT;
+            break;
+        }
         total += de->d_reclen;
     }
+
+    file_put(f);
     return total;
 }
 
 static long sc_dup(struct syscall_regs *r)
 {
     struct task *t = caller();
-    struct file *f = fd_lookup(t, (int)(s32)arg0(r));
-    int nfd;
 
-    if (!f)
-        return -EBADF;
-    nfd = fd_install(t, f);
-    if (nfd < 0)
-        return nfd;
-    file_get(f);
-    return nfd;
+    return fd_dup_min(t, (int)(s32)arg0(r), 0, false);
 }
 
 /* ------------------------------------------------------------- pipes ------- */
@@ -1115,7 +1128,7 @@ static long sc_poll(struct syscall_regs *r)
             fds[i].revents = 0;
             if (fds[i].fd < 0)
                 continue;
-            f = fd_lookup(t, fds[i].fd);
+            f = fd_get(t, fds[i].fd);
             if (!f) {
                 fds[i].revents = POLLNVAL;
                 ready++;
@@ -1127,6 +1140,7 @@ static long sc_poll(struct syscall_regs *r)
                 revents = fds[i].events & (POLLIN | POLLOUT);
             revents &= fds[i].events | POLLERR | POLLHUP | POLLNVAL;
             fds[i].revents = revents;
+            file_put(f);
             if (revents)
                 ready++;
         }
