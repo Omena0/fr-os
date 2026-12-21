@@ -136,14 +136,13 @@ struct task *task_alloc(const char *name, struct address_space *mm)
      */
     fpu_save(t->fpu_state);
 
-    t->fds = kmalloc_zeroed(sizeof(struct file *) * TASK_MAX_FDS);
-    if (!t->fds) {
+    t->fdtable = fd_table_create();
+    if (!t->fdtable) {
         kfree((void *)((u64)t->fpu_state & ~63ULL), TASK_FPU_STATE_SIZE + 64);
         kstack_free(t->kernel_stack);
         kfree(t, sizeof(*t));
         return NULL;
     }
-    t->fd_count = TASK_MAX_FDS;
 
     t->policy = SCHED_NORMAL;
     t->nice = 0;
@@ -403,11 +402,9 @@ void task_get(struct task *t)
  */
 void task_release_resources(struct task *t)
 {
-    if (t->fds) {
-        fd_table_close_all(t);
-        kfree(t->fds, sizeof(struct file *) * TASK_MAX_FDS);
-        t->fds = NULL;
-        t->fd_count = 0;
+    if (t->fdtable) {
+        fd_table_put(t->fdtable);
+        t->fdtable = NULL;
     }
 
     if (t->mm) {

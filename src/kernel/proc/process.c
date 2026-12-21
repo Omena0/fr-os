@@ -107,7 +107,13 @@ static int setup_console_fds(struct task *t)
 
         if (!f)
             return -ENOMEM;
-        t->fds[i] = f;
+        int fd = fd_install(t, f);
+        if (fd < 0) {
+            file_put(f);
+            return fd;
+        }
+        if (fd != i)
+            return -EMFILE;
     }
     return 0;
 }
@@ -936,14 +942,9 @@ long sys_fork(const struct fork_regs *fr)
         return -ENOMEM;
     }
 
-    /* The descriptor table is shared by reference: both tasks get a pointer
-     * to the same array and the refcount on the array's owner decides when
-     * the files actually go away. Until CLONE_FILES arrives, a full private
-     * copy is the correct behaviour for fork. */
-    for (u32 i = 0; i < me->fd_count; i++) {
-        child->fds[i] = me->fds[i];
-        child->fd_flags[i] = me->fd_flags[i];
-        file_get(child->fds[i]);
+    if (fd_table_inherit(child, me, false) < 0) {
+        task_put(child);
+        return -ENOMEM;
     }
 
     task_inherit(child, me);
@@ -1084,12 +1085,9 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
         }
     }
 
-    for (u32 i = 0; i < me->fd_count; i++) {
-        if (!me->fds[i])
-            continue;
-        child->fds[i] = me->fds[i];
-        child->fd_flags[i] = me->fd_flags[i];
-        file_get(child->fds[i]);
+    if (fd_table_inherit(child, me, (flags & CLONE_FILES) != 0) < 0) {
+        task_put(child);
+        return -ENOMEM;
     }
 
     task_inherit(child, me);

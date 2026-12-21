@@ -53,10 +53,20 @@ void file_put(struct file *f);
 /* The console-backed file, used for fds 0/1/2 of every process. */
 struct file *console_file_create(void);
 
-/* Descriptor table. */
+/* Descriptor table. fd_install() consumes the caller's file reference on
+ * success; fd_get() returns a new reference that must be released with
+ * file_put(). CLONE_FILES shares the table object, not just its file entries. */
+struct fd_table *fd_table_create(void);
+void fd_table_get(struct fd_table *table);
+void fd_table_put(struct fd_table *table);
+int fd_table_inherit(struct task *child, struct task *parent, bool share);
 int fd_install(struct task *t, struct file *f);
-struct file *fd_lookup(struct task *t, int fd);
+struct file *fd_get(struct task *t, int fd);
 int fd_close(struct task *t, int fd);
+int fd_get_flags(struct task *t, int fd, u8 *flags);
+int fd_set_flags(struct task *t, int fd, u8 flags);
+int fd_dup_min(struct task *t, int oldfd, int minfd, bool cloexec);
+int fd_dup_to(struct task *t, int oldfd, int newfd, bool cloexec);
 void fd_table_close_all(struct task *t);
 void fd_close_on_exec(struct task *t);
 

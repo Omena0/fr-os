@@ -207,6 +207,19 @@ STATIC_ASSERT(offsetof(struct context, rip) == 48,
 #define TASK_COMM_LEN          16
 #define TASK_MAX_FDS           256
 
+/*
+ * A descriptor table is shared only by tasks created with CLONE_FILES.
+ * The lock protects both the pointer array and per-descriptor flags; file
+ * references are acquired before dropping it so fd_get() cannot race the
+ * final close of a slot.
+ */
+struct fd_table {
+    spinlock_t lock;
+    refcount_t refs;
+    struct file *files[TASK_MAX_FDS];
+    u8 flags[TASK_MAX_FDS];
+};
+
 /* Size of the x87/SSE save area. FXSAVE writes 512 bytes; the rest of the
  * allocation leaves room for a future XSAVE-format area without changing the
  * allocator call. */
@@ -359,12 +372,7 @@ struct task {
     void *thread_arg;
 
     /* --- files ------------------------------------------------------------ */
-    struct file **fds;
-    u32 fd_count;
-    /* Per-descriptor status flags (FD_CLOEXEC). Kept beside the fd table, not
-     * on struct file, because status flags belong to the descriptor: two
-     * descriptors can share a file and only one can be close-on-exec. */
-    u8 fd_flags[TASK_MAX_FDS];
+    struct fd_table *fdtable;
     struct cred cred;
     /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
      * fork/clone. Reported and validated; not enforced yet. */
