@@ -1006,7 +1006,7 @@ void schedule(void)
     struct task *next;
     u64 flags;
 
-    if (per_cpu(preempt_count) != 0)
+    if (__atomic_load_n(&this_cpu()->preempt_count, __ATOMIC_ACQUIRE) != 0)
         return;
 
 reschedule:
