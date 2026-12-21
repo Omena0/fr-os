@@ -471,6 +471,13 @@ __noreturn void sys_exit_group(int code)
 {
     struct task *me = current_task();
     struct address_space *mm = me ? me->mm : NULL;
+    struct task *init = task_find_by_pid(1);
+    bool wake_init = false;
+
+    if (init == me) {
+        task_put(init);
+        init = NULL;
+    }
 
     /*
      * Every other task sharing this address space dies too. In a
@@ -492,12 +499,17 @@ __noreturn void sys_exit_group(int code)
             t->state = TASK_ZOMBIE;
             t->detached = true;
             sched_remove(t);
+            wake_init |= task_reparent_children_locked(t, init);
             task_release_resources(t);
-            if (t->parent && t->parent->state == TASK_BLOCKED)
-                sched_wake(t->parent);
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
     }
+
+    if (init && wake_init && init->state == TASK_BLOCKED)
+        sched_wake(init);
+    if (init)
+        task_put(init);
+
     task_exit_current(code);
     __builtin_unreachable();
 }

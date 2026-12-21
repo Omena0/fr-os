@@ -520,13 +520,16 @@ __noreturn void task_exit_current(int code)
     int parent_state = -1;
     bool wake_init = false;
 
+    if (init == t) {
+        task_put(init);
+        init = NULL;
+    }
+
     u64 flags = spinlock_irqsave(&task_all_lock);
     t->state = TASK_ZOMBIE;
     t->detached = true;
     t->reaped = false;
 
-    if (init == t)
-        init = NULL;
     wake_init = task_reparent_children_locked(t, init);
 
     if (t->parent && t->parent != t) {
