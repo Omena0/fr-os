@@ -27,6 +27,13 @@ static long futex_wake_key(struct address_space *mm, u64 address, u32 count)
 
         if (task->futex_mm != mm || task->futex_address != address)
             continue;
+        /*
+         * The task is no longer protected by futex_waiters once this lock is
+         * dropped. Hold a temporary reference across the wake-list handoff:
+         * another CPU can run, exit and be reaped before sched_wake() uses
+         * this pointer.
+         */
+        task_get(task);
         list_del(&task->futex_node);
         list_add_tail(&task->futex_node, &wake_list);
         task->futex_waiting = false;
@@ -44,6 +51,7 @@ static long futex_wake_key(struct address_space *mm, u64 address, u32 count)
         list_del(&task->futex_node);
         list_init(&task->futex_node);
         sched_wake(task);
+        task_put(task);
     }
     return woken;
 }
@@ -103,9 +111,14 @@ void futex_cancel_task(struct task *task)
 {
     u64 flags;
 
-    if (!task || !task->futex_waiting)
+    if (!task)
         return;
 
+    /*
+     * futex_waiting is protected by futex_lock. Reading it before acquiring
+     * the lock races with futex_wake_key(), and can make cancellation observe
+     * a stale membership state.
+     */
     flags = spinlock_irqsave(&futex_lock);
     if (task->futex_waiting) {
         list_del(&task->futex_node);
