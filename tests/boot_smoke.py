@@ -784,6 +784,9 @@ def print_runtime_tests(info, text):
 
     if summary_idx is None:
         print("runtime-tests: no summary produced by the guest")
+        print("runtime-tests: last serial output (up to 60 lines):")
+        for line in lines[-60:]:
+            print(f"  {line[:200]}")
         return "skip"
     print("=== Runtime tests ===")
 
