@@ -481,10 +481,19 @@ frscript-smoke: $(BUILD)/os-frscript.img
 	@FR_TMPDIR=$(BUILD) BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-frscript.img --run-command frhello
 	@echo "=== frscript smoke complete ==="
 
+# The normal filesystem autoruns a game from /etc/autorun. Runtime tests
+# need PID 1 to return to its command loop so boot_smoke.py can inject
+# "runtime-tests"; use an otherwise identical root image with autorun removed.
+$(BUILD)/fs-runtime.img: $(FS_IMAGE) tools/mkfs.py
+	@rm -rf $(BUILD)/filesystem-runtime
+	cp -a $(FS_DIR) $(BUILD)/filesystem-runtime
+	rm -f $(BUILD)/filesystem-runtime/etc/autorun
+	python3 tools/mkfs.py $(BUILD)/filesystem-runtime --out $@ --size-mb 64
+
 .PHONY: test-runtime
-test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
+test-runtime: $(BUILD)/os-runtime.img build/test-runner $(BUILD)/fs-runtime.img
 	@echo "=== Booting runtime tests ==="
-	@FR_TMPDIR=$(BUILD) AUDIO=0 BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
+	@FR_TMPDIR=$(BUILD) AUDIO=0 FS_IMAGE=$(BUILD)/fs-runtime.img BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
 	@echo "=== Runtime tests complete ==="
 
 .PHONY: check
