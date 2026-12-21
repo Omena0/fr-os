@@ -540,14 +540,20 @@ static bool child_matches(struct task *me, struct task *child, s64 pid)
 static bool has_matching_child(struct task *me, s64 pid)
 {
     struct list_head *pos;
+    bool found = false;
+    u64 flags = spinlock_irqsave(&task_all_lock);
 
     list_for_each(pos, &me->children) {
         struct task *c = list_entry(pos, struct task, sibling);
 
-        if (child_matches(me, c, pid))
-            return true;
+        if (child_matches(me, c, pid)) {
+            found = true;
+            break;
+        }
     }
-    return false;
+
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return found;
 }
 
 long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
@@ -587,6 +593,15 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
             copy_to_user(me->fs_base - 8, (const int[]){ECHILD}, sizeof(int));
         return -1;
     }
+
+    /*
+     * Fault the status destination in before taking a zombie off the child
+     * list. A bad pointer must not consume the child's wait status.
+     */
+    if (wstatus &&
+        (!me->mm || user_write_range_prepare(me->mm, wstatus,
+                                             sizeof(int)) < 0))
+        return -EFAULT;
 
     for (;;) {
         struct task *reaped = NULL;
@@ -647,8 +662,18 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
                 long rc = copy_to_user(wstatus, &status,
                                sizeof(status));
 
-                if (rc < 0)
+                if (rc < 0) {
+                    /*
+                     * Another thread may have changed the mapping after
+                     * user_write_range_prepare(). Put the zombie back so an
+                     * EFAULT does not reap it or strand its parent reference.
+                     */
+                    u64 restore_flags = spinlock_irqsave(&task_all_lock);
+                    reaped->reaped = false;
+                    list_add_tail(&reaped->sibling, &me->children);
+                    spinlock_unlock_irqrestore(&task_all_lock, restore_flags);
                     return rc;
+                }
             }
             klog_emit(KLOG_DEBUG, "process",
                   "sys_wait4: reaped pid=%u status=%#x wstatus=%p rp=%u",
@@ -657,9 +682,6 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
             task_put(reaped);
             return (long)rp;
         }
-
-        if (options & WNOHANG)
-            return 0;
 
         if (options & WNOHANG)
             return 0;

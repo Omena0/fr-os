@@ -127,6 +127,31 @@ static int test_wait4_no_children(void) {
     return TEST_PASS;
 }
 
+static int test_wait4_bad_status_preserves_child(void)
+{
+    pid_t pid = (pid_t)syscall1(SYS_fork, 0);
+    int status = 0;
+
+    TEST_ASSERT(pid >= 0, "fork should succeed");
+    if (pid == 0) {
+        syscall1(SYS_exit, 37);
+        for (;;)
+            ;
+    }
+
+    long bad = syscall4(SYS_wait4, pid, 1, 0, 0);
+    TEST_ASSERT_EQ(bad, -EFAULT,
+                   "wait4 with an invalid status pointer should return EFAULT");
+
+    long reaped = syscall4(SYS_wait4, pid, (long)&status, 0, 0);
+    TEST_ASSERT_EQ(reaped, pid,
+                   "a failed status copy must leave the child waitable");
+    TEST_ASSERT(WIFEXITED(status), "child should exit normally");
+    TEST_ASSERT_EQ(WEXITSTATUS(status), 37,
+                   "wait status should retain the child's exit code");
+    return TEST_PASS;
+}
+
 static int test_wait4_wrong_pid(void) {
     pid_t pid = (pid_t)syscall1(SYS_fork, 0);
     TEST_ASSERT(pid >= 0, "fork should not fail");
@@ -749,6 +774,7 @@ struct test_suite test_process_syscalls = {
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
+        { "wait4_bad_status_preserves_child", test_wait4_bad_status_preserves_child, false },
         { "execve_nonexistent", test_execve_nonexistent, false },
         { "execve_not_executable", test_execve_not_executable, false },
         { "execve_empty_env", test_execve_empty_env, false },
@@ -805,5 +831,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 59,
+    .num_cases = 60,
 };
