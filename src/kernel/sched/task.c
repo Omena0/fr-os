@@ -526,8 +526,8 @@ __noreturn void task_exit_current(int code)
     }
 
     u64 flags = spinlock_irqsave(&task_all_lock);
-    t->state = TASK_ZOMBIE;
-    t->detached = true;
+    __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
+    __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
     t->reaped = false;
 
     wake_init = task_reparent_children_locked(t, init);

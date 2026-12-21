@@ -506,8 +506,8 @@ __noreturn void sys_exit_group(int code)
                 continue;
 
             t->exit_code = code;
-            t->state = TASK_ZOMBIE;
-            t->detached = true;
+            __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
             t->group_exit_pending = true;
             sched_remove(t);
             wake_init |= task_reparent_children_locked(t, init);

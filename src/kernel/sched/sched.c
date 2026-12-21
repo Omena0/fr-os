@@ -496,41 +496,68 @@ static struct task *rq_first_locked(const struct list_head *head)
  * refuses anything else. So the return value is runnable by construction and the
  * caller does not re-check it.
  */
+static inline bool rq_task_runnable(const struct task *t)
+{
+    return t &&
+           !__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_RUNNABLE;
+}
+
 static struct task *rq_pick_locked(struct runqueue *rq)
 {
     struct task *t;
 
-    if (rq->deadline_count) {
+    /*
+     * Exit publishes detached/zombie before it waits for this runqueue lock
+     * to remove the entry. Never dispatch a stale queue entry in that window.
+     */
+    while (rq->deadline_count) {
         t = rq_first_locked(&rq->deadline);
-        if (t) {
-            rq_dequeue_locked(rq, t);
-            return t;
+        if (!t) {
+            rq->deadline_count = 0;
+            break;
         }
-        /* The list is the authority; the count is only a fast path. */
-        rq->deadline_count = 0;
+        if (!rq_task_runnable(t)) {
+            rq_dequeue_locked(rq, t);
+            continue;
+        }
+        rq_dequeue_locked(rq, t);
+        return t;
     }
 
-    int prio = rt_bitmap_highest(&rq->rt);
+    for (;;) {
+        int prio = rt_bitmap_highest(&rq->rt);
+        if (prio < 0)
+            break;
 
-    if (prio >= 0) {
         t = rq_first_locked(&rq->rt.queue[prio]);
-        if (t) {
-            rq_dequeue_locked(rq, t);
-            return t;
+        if (!t) {
+            rt_bitmap_clear(&rq->rt, (u32)prio);
+            continue;
         }
-        rt_bitmap_clear(&rq->rt, prio);
+        if (!rq_task_runnable(t)) {
+            rq_dequeue_locked(rq, t);
+            continue;
+        }
+        rq_dequeue_locked(rq, t);
+        return t;
     }
 
     while (rq->mlfq_bitmap) {
         u32 level = (u32)__builtin_ctz(rq->mlfq_bitmap);
-
         t = rq_first_locked(&rq->mlfq[level].head);
-        if (t) {
-            rq_dequeue_locked(rq, t);
-            return t;
+
+        if (!t) {
+            rq->mlfq[level].count = 0;
+            rq->mlfq_bitmap &= ~(1u << level);
+            continue;
         }
-        rq->mlfq[level].count = 0;
-        rq->mlfq_bitmap &= ~(1u << level);
+        if (!rq_task_runnable(t)) {
+            rq_dequeue_locked(rq, t);
+            continue;
+        }
+        rq_dequeue_locked(rq, t);
+        return t;
     }
 
     return NULL;
@@ -546,36 +573,39 @@ static struct task *rq_pick_locked(struct runqueue *rq)
  */
 static bool rq_has_work_locked(const struct runqueue *rq, const struct task *ignore)
 {
-	struct task *t;
-	int prio;
-	u32 bitmap = rq->mlfq_bitmap;
+    u32 bitmap = rq->mlfq_bitmap;
 
-	if (rq->deadline_count) {
-		t = rq_first_locked(&rq->deadline);
-		if (t && t != ignore)
-			return true;
-	}
+    if (rq->deadline_count) {
+        struct task *t = rq_first_locked(&rq->deadline);
+        if (rq_task_runnable(t) && t != ignore)
+            return true;
+    }
 
-	prio = rt_bitmap_highest(&rq->rt);
-	if (prio >= 0) {
-		t = rq_first_locked(&rq->rt.queue[prio]);
-		if (t && t != ignore)
-			return true;
-	}
+    int prio = rt_bitmap_highest(&rq->rt);
+    if (prio >= 0) {
+        struct list_head *pos = rq->rt.queue[prio].next;
+        while (pos != &rq->rt.queue[prio]) {
+            struct task *t = list_entry(pos, struct task, rq_node);
+            if (t != ignore && rq_task_runnable(t))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-	while (bitmap) {
-		u32 level = (u32)__builtin_ctz(bitmap);
-		struct list_head *pos = rq->mlfq[level].head.next;
+    while (bitmap) {
+        u32 level = (u32)__builtin_ctz(bitmap);
+        struct list_head *pos = rq->mlfq[level].head.next;
 
-		bitmap &= ~(1u << level);
-		while (pos != &rq->mlfq[level].head) {
-			if (list_entry(pos, struct task, rq_node) != ignore)
-				return true;
-			pos = pos->next;
-		}
-	}
+        bitmap &= ~(1u << level);
+        while (pos != &rq->mlfq[level].head) {
+            struct task *t = list_entry(pos, struct task, rq_node);
+            if (t != ignore && rq_task_runnable(t))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-	return false;
+    return false;
 }
 
 /* Does the run queue hold anything that outranks `t`? */
@@ -589,7 +619,8 @@ static bool rq_has_higher_locked(const struct runqueue *rq, const struct task *t
             const struct task *o = list_entry(pos, struct task,
                               rq_node);
 
-            if (o->abs_deadline < t->abs_deadline)
+            if (rq_task_runnable(o) &&
+                o->abs_deadline < t->abs_deadline)
                 return true;
             pos = pos->next;
         }
@@ -597,20 +628,64 @@ static bool rq_has_higher_locked(const struct runqueue *rq, const struct task *t
     }
 
     if (t->policy == SCHED_FIFO || t->policy == SCHED_RR) {
-        if (rq->deadline_count)
-            return true;
-        return rt_bitmap_highest(&rq->rt) > (int)t->rt_priority;
+        if (rq->deadline_count) {
+            struct list_head *pos = rq->deadline.next;
+            while (pos != &rq->deadline) {
+                struct task *candidate = list_entry(pos, struct task, rq_node);
+                if (rq_task_runnable(candidate))
+                    return true;
+                pos = pos->next;
+            }
+        }
+        int best = rt_bitmap_highest(&rq->rt);
+        if (best <= (int)t->rt_priority)
+            return false;
+        struct list_head *pos = rq->rt.queue[best].next;
+        while (pos != &rq->rt.queue[best]) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return true;
+            pos = pos->next;
+        }
+        return false;
     }
 
     /* Normal work: any deadline or RT task, or a higher MLFQ level. */
-    if (rq->deadline_count || rt_bitmap_highest(&rq->rt) >= 0)
-        return true;
+    if (rq->deadline_count) {
+        struct list_head *pos = rq->deadline.next;
+        while (pos != &rq->deadline) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-    if (!rq->mlfq_bitmap)
-        return false;
-    u32 best = (u32)__builtin_ctz(rq->mlfq_bitmap);
+    int best_rt = rt_bitmap_highest(&rq->rt);
+    if (best_rt >= 0) {
+        struct list_head *pos = rq->rt.queue[best_rt].next;
+        while (pos != &rq->rt.queue[best_rt]) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-    return best < t->mlfq_level;
+    u32 bitmap = rq->mlfq_bitmap;
+    while (bitmap) {
+        u32 best = (u32)__builtin_ctz(bitmap);
+        struct list_head *pos = rq->mlfq[best].head.next;
+        while (pos != &rq->mlfq[best].head) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return best < t->mlfq_level;
+            pos = pos->next;
+        }
+        bitmap &= ~(1u << best);
+    }
+
+    return false;
 }
 
 /* --------------------------------------------------------- global queue ----- */
@@ -810,8 +885,8 @@ void sched_add(struct task *t)
     struct runqueue *rq = sched_runqueues[this_cpu_id()];
     u64 flags = spinlock_irqsave(&rq->lock);
 
-    t->state = TASK_RUNNABLE;
-    t->detached = false;
+    __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+    __atomic_store_n(&t->detached, false, __ATOMIC_RELEASE);
     t->last_run = now_ticks();
     rq_enqueue_locked(rq, t, false);
 
@@ -929,6 +1004,9 @@ void sched_wake(struct task *t)
     if (!t->on_rq) {
         __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
         rq_enqueue_locked(rq, t, true);
+        /* rq_enqueue_locked() normally targets this CPU; preserve the
+         * explicitly selected destination for a cross-CPU wakeup. */
+        __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
     }
 
     bool preempt = cpu == this_cpu_id() &&
@@ -1159,7 +1237,9 @@ reschedule:
     klog_emit(KLOG_DEBUG, "sched", "schedule: switching from pid=%u to pid=%u",
           prev->pid, next->pid);
 
-    if (prev->state == TASK_RUNNING && !prev->detached && !task_is_idle(prev)) {
+    if (__atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == TASK_RUNNING &&
+        !__atomic_load_n(&prev->detached, __ATOMIC_ACQUIRE) &&
+        !task_is_idle(prev)) {
         prev->state = TASK_RUNNABLE;
         /* The aging pass measures the wait from the moment a task left
          * the CPU, so the timestamp is taken here rather than only in
@@ -1210,7 +1290,7 @@ __noreturn void sched_stop_current(void)
 	 * being scheduled is that it is on no queue and `detached` is set, not
 	 * the state.
 	 */
- 	t->detached = true;
+     __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
 
  	/*
  	 * The task's own copy is false (task_exit_current() cleared it before
