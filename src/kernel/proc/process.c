@@ -32,6 +32,7 @@
 #include <sched.h>
 #include <interrupt.h>
 #include <process.h>
+#include <futex.h>
 #include <signals.h>
 #include <fs.h>
 #include <uapi/syscall.h>
