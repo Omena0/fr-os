@@ -349,6 +349,39 @@ void task_for_each(int (*fn)(struct task *, void *), void *arg)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 
+/*
+ * Move every child of a dying parent to new_parent.
+ *
+ * task_all_lock must be held by the caller: sibling links and parent pointers
+ * are one relationship and must change together with wait4() and task exit.
+ * Returns true if at least one moved child was already a zombie, so the new
+ * parent may need waking after the lock is released.
+ */
+bool task_reparent_children_locked(struct task *old_parent,
+                                  struct task *new_parent)
+{
+    bool has_zombie = false;
+
+    if (!old_parent || old_parent == new_parent)
+        return false;
+
+    while (!list_empty(&old_parent->children)) {
+        struct task *child = list_entry(old_parent->children.next,
+                                        struct task, sibling);
+
+        list_del_init(&child->sibling);
+        child->parent = new_parent;
+        child->ppid = new_parent ? new_parent->pid : 0;
+
+        if (new_parent)
+            list_add_tail(&child->sibling, &new_parent->children);
+        if (child->state == TASK_ZOMBIE)
+            has_zombie = true;
+    }
+
+    return has_zombie;
+}
+
 /* ------------------------------------------------------------- lifecycle ---- */
 
 void task_set_state(struct task *t, task_state_t state)
@@ -473,42 +506,59 @@ __noreturn void task_exit_current(int code)
     t->exit_code = code;
 
     /*
-     * A zombie still has an exit status for its parent, so it is not
-     * detached here — the parent reaps it. Until then the task holds no
-     * run queue position and will not be scheduled.
+     * A zombie remains on its parent's child list until wait4() reaps it.
+     * Reparent our own children before this task can be reaped: otherwise
+     * their raw parent pointers would outlive the parent task object.
+     *
+     * The wait4 scan-and-block transition uses task_all_lock too. We publish
+     * the zombie and capture referenced wake targets under that lock, then
+     * wake them after unlocking. A waiter either sees the zombie under the
+     * lock or becomes blocked before this exit path can publish it.
      */
-    /*
-     * Publish the zombie state and wake the parent under task_all_lock, the
-     * lock wait4() uses to scan the child list. Without it a parent could
-     * scan (no zombie), decide to block, and the wake below would land while
-     * the parent was still runnable, which sched_wake() treats as a no-op --
-     * the parent then blocked with nothing left to wake it. Lock order is
-     * task_all_lock then the run queue, the same order wait4() uses.
-     */
-    {
-        u64 flags = spinlock_irqsave(&task_all_lock);
-        struct task *parent = t->parent;
-        int parent_state = parent ? (int)parent->state : -1;
+    struct task *init = task_find_by_pid(1);
+    struct task *parent = NULL;
+    int parent_state = -1;
+    bool wake_init = false;
 
-        t->state = TASK_ZOMBIE;
-        t->detached = true;
-        t->reaped = false;
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    t->state = TASK_ZOMBIE;
+    t->detached = true;
+    t->reaped = false;
 
-        sched_remove(t);
+    if (init == t)
+        init = NULL;
+    wake_init = task_reparent_children_locked(t, init);
 
-        if (parent && (parent->state == TASK_BLOCKED ||
-                       parent->state == TASK_RUNNABLE))
-            sched_wake(parent);
-        spinlock_unlock_irqrestore(&task_all_lock, flags);
+    if (t->parent && t->parent != t) {
+        struct list_head *pos;
 
-        if (parent && parent_state != (int)TASK_BLOCKED &&
-            parent_state != (int)TASK_RUNNABLE)
-            klog_emit(KLOG_DEBUG, "task",
-                      "task %u exited, parent pid=%u state=%d not blocked",
-                      t->pid, parent->pid, parent_state);
-        else if (!parent)
-            klog_emit(KLOG_DEBUG, "task", "task %u exited, no parent", t->pid);
+        /* Never dereference a raw parent pointer until it is found alive in
+         * task_all_list, which task_put() removes under this same lock. */
+        list_for_each(pos, &task_all_list) {
+            struct task *candidate = list_entry(pos, struct task, all_node);
+
+            if (candidate == t->parent && !candidate->reaped) {
+                parent = candidate;
+                task_get(parent);
+                parent_state = (int)parent->state;
+                break;
+            }
+        }
     }
+
+    sched_remove(t);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+    if (parent && (parent_state == (int)TASK_BLOCKED ||
+                   parent_state == (int)TASK_RUNNABLE))
+        sched_wake(parent);
+    if (init && wake_init && init->state == TASK_BLOCKED)
+        sched_wake(init);
+
+    if (parent)
+        task_put(parent);
+    if (init)
+        task_put(init);
 
     /*
      * Release the address space and descriptors now rather than at reap
