@@ -1398,16 +1398,20 @@ void sched_yield(void)
     schedule();
 }
 
-void sched_block_current(void)
+void sched_prepare_block_current(void)
 {
     struct task *t = current_task();
 
     if (!t)
         return;
 
-    /* Mark ourselves as blocked and remove from runqueue. */
-    t->state = TASK_BLOCKED;
+    __atomic_store_n(&t->state, TASK_BLOCKED, __ATOMIC_RELEASE);
     sched_remove(t);
+}
+
+void sched_block_current(void)
+{
+    sched_prepare_block_current();
     schedule();
 }
 

@@ -920,10 +920,14 @@ static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
              * switching with the pipe lock held would deadlock
              * against the writer's own path. */
             w = p->write_waiter;
+            if (w)
+                task_get(w);
             p->write_waiter = NULL;
             spinlock_release(&p->lock);
-            if (w)
+            if (w) {
                 sched_wake(w);
+                task_put(w);
+            }
             return (ssize_t)avail;
         }
         if (p->write_closed) {
@@ -935,11 +939,9 @@ static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
             return -EAGAIN;
         }
         p->read_waiter = self;
+        sched_prepare_block_current();
         spinlock_release(&p->lock);
-        /* Sleeping here is the only blocking operation on the whole
-         * path; the loop re-checks under the lock, so a wakeup that
-         * races the sleep cannot be lost. */
-        sched_block_current();
+        schedule();
     }
 }
 
@@ -964,10 +966,14 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
             }
             p->count += (u32)space;
             r = p->read_waiter;
+            if (r)
+                task_get(r);
             p->read_waiter = NULL;
             spinlock_release(&p->lock);
-            if (r)
+            if (r) {
                 sched_wake(r);
+                task_put(r);
+            }
             return (ssize_t)space;
         }
         if (p->read_closed) {
@@ -979,8 +985,9 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
             return -EAGAIN;
         }
         p->write_waiter = self;
+        sched_prepare_block_current();
         spinlock_release(&p->lock);
-        sched_block_current();
+        schedule();
     }
 }
 
@@ -1019,23 +1026,25 @@ static int pipe_release(struct file *f)
     /* Waking both on close is what turns a blocked reader into an EOF
      * return and a blocked writer into EPIPE, rather than leaving it
      * asleep for a write that can never succeed. */
-    if (p->read_waiter) {
-        struct task *r = p->read_waiter;
+    struct task *r = p->read_waiter;
+    struct task *w = p->write_waiter;
 
-        p->read_waiter = NULL;
-        spinlock_release(&p->lock);
-        sched_wake(r);
-        spinlock_acquire(&p->lock);
-    }
-    if (p->write_waiter) {
-        struct task *w = p->write_waiter;
-
-        p->write_waiter = NULL;
-        spinlock_release(&p->lock);
-        sched_wake(w);
-        spinlock_acquire(&p->lock);
-    }
+    if (r)
+        task_get(r);
+    if (w)
+        task_get(w);
+    p->read_waiter = NULL;
+    p->write_waiter = NULL;
     spinlock_release(&p->lock);
+
+    if (r) {
+        sched_wake(r);
+        task_put(r);
+    }
+    if (w) {
+        sched_wake(w);
+        task_put(w);
+    }
     pipe_put(p);
     f->private = NULL;
     return 0;

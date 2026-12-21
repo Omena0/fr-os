@@ -149,6 +149,14 @@ void sched_tick(void);
 /* Voluntary yield: requeue at the tail of the current level, no demotion. */
 void sched_yield(void);
 
+/*
+ * Mark the calling task blocked and unlink it while the caller still holds
+ * the lock protecting the wait condition. The caller must release that lock
+ * and then call schedule(); this closes the check/unlock/block lost-wakeup
+ * window common to condition variables, pipes and device waits.
+ */
+void sched_prepare_block_current(void);
+
 /* Block the calling task until something wakes it. */
 void sched_block_current(void);
 
