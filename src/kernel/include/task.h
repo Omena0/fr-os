@@ -460,7 +460,10 @@ void task_load_fs_current(void);
 /* The task running on this CPU, or NULL before the scheduler starts. */
 struct task *current_task(void);
 
-/* Lookups over the global task list. Both take the list lock internally. */
+/*
+ * Lookups over the global task list. Both take the list lock internally and
+ * return a referenced task; the caller must release it with task_put().
+ */
 struct task *task_find_by_pid(u32 pid);
 struct task *task_find_by_tid(u32 tid);
 

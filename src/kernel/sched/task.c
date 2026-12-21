@@ -311,6 +311,7 @@ struct task *task_find_by_pid(u32 pid)
         struct task *t = list_entry(pos, struct task, all_node);
 
         if (t->pid == pid && !t->reaped) {
+            task_get(t);
             found = t;
             break;
         }
@@ -329,6 +330,7 @@ struct task *task_find_by_tid(u32 tid)
         struct task *t = list_entry(pos, struct task, all_node);
 
         if (t->tid == tid && !t->reaped) {
+            task_get(t);
             found = t;
             break;
         }
@@ -405,25 +407,37 @@ void task_release_resources(struct task *t)
 
 void task_put(struct task *t)
 {
+    bool release;
+
     if (!t)
         return;
-    if (refcount_dec_and_test(&t->refs)) {
-        u64 flags = spinlock_irqsave(&task_all_lock);
 
+    /*
+     * Lookup acquires references while holding this same lock. Keep the
+     * decrement and removal from task_all_list in one critical section:
+     * decrementing to zero before taking the lock lets a concurrent lookup
+     * resurrect a zero-reference object that is already on its way to free.
+     */
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    release = refcount_dec_and_test(&t->refs);
+    if (release)
         list_del(&t->all_node);
-        spinlock_unlock_irqrestore(&task_all_lock, flags);
-        task_release_resources(t);
-        /* Free the kernel stack last. task_release_resources() deliberately
-         * does not free it: a task that has exited is still running on its
-         * own stack until sched_stop_current() switches away, and freeing it
-         * earlier would hand the CPU a freed page. Here the task is gone, so
-         * it is safe. */
-        if (t->kernel_stack) {
-            kstack_free(t->kernel_stack);
-            t->kernel_stack = NULL;
-        }
-        kfree(t, sizeof(*t));
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+    if (!release)
+        return;
+
+    task_release_resources(t);
+    /* Free the kernel stack last. task_release_resources() deliberately
+     * does not free it: a task that has exited is still running on its
+     * own stack until sched_stop_current() switches away, and freeing it
+     * earlier would hand the CPU a freed page. Here the task is gone, so
+     * it is safe. */
+    if (t->kernel_stack) {
+        kstack_free(t->kernel_stack);
+        t->kernel_stack = NULL;
     }
+    kfree(t, sizeof(*t));
 }
 
 __noreturn void task_trampoline(void)

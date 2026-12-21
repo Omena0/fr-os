@@ -1687,7 +1687,14 @@ static long sc_getpgid(struct syscall_regs *r)
         return t ? (long)t->pgid : 0;
     struct task *o = task_find_by_pid((u32)pid);
 
-    return o ? (long)o->pgid : -ESRCH;
+    if (!o)
+        return -ESRCH;
+
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    long pgid = (long)o->pgid;
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    task_put(o);
+    return pgid;
 }
 
 static long sc_setpgid(struct syscall_regs *r)
@@ -1707,11 +1714,24 @@ static long sc_setpgid(struct syscall_regs *r)
         return -ESRCH;
     if (pgid == 0)
         pgid = pid;
-    /* Allow setting pgid only for self or children in the same session. */
-    if (target != t && target->parent != t && target->sid != t->sid)
-        return -EPERM;
-    target->pgid = (u32)pgid;
-    return 0;
+
+    /*
+     * The lookup reference keeps the object alive; the list lock also
+     * serializes parent/session checks and the group-id update with exit and
+     * reaping.
+     */
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    long rc = 0;
+    if (target->reaped) {
+        rc = -ESRCH;
+    } else if (target != t && target->parent != t && target->sid != t->sid) {
+        rc = -EPERM;
+    } else {
+        target->pgid = (u32)pgid;
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    task_put(target);
+    return rc;
 }
 
 static long sc_setsid(struct syscall_regs *r)
