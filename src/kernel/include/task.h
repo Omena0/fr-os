@@ -276,6 +276,7 @@ struct task {
     int exit_code;
     bool detached;        /* removed from every run queue for good */
     bool reaped;          /* parent has collected the exit status */
+    bool group_exit_pending; /* detached sibling awaiting deferred teardown */
     struct address_space *mm;
     refcount_t refs;
     u64 clear_child_tid;

@@ -470,9 +470,14 @@ __noreturn void sys_exit(int code)
 __noreturn void sys_exit_group(int code)
 {
     struct task *me = current_task();
-    struct address_space *mm = me ? me->mm : NULL;
     struct task *init = task_find_by_pid(1);
     bool wake_init = false;
+
+    if (!me) {
+        if (init)
+            task_put(init);
+        panic("sys_exit_group with no current task");
+    }
 
     if (init == me) {
         task_put(init);
@@ -480,33 +485,72 @@ __noreturn void sys_exit_group(int code)
     }
 
     /*
-     * Every other task sharing this address space dies too. In a
-     * single-threaded system that is a no-op, which is why it is written as
-     * a scan rather than special-cased: a CLONE_VM thread group is the
-     * normal case, and the scan is O(tasks) on a path that runs once per
-     * process.
+     * exit_group is scoped to a thread group, not every task that happens
+     * to share an address space. CLONE_VM without CLONE_THREAD creates a
+     * separate process and must survive another group's exit_group().
+     *
+     * Mark siblings and remove them from scheduling while the global task
+     * lock serializes the group membership/state transition. Destructive
+     * teardown is deferred: file release can wake other tasks, and futex
+     * cleanup also takes locks, so neither belongs under task_all_lock.
      */
-    if (mm) {
-        struct list_head *pos, *tmp;
+    {
+        struct list_head *pos;
         u64 flags = spinlock_irqsave(&task_all_lock);
 
-        list_for_each_safe(pos, tmp, &task_all_list) {
+        list_for_each(pos, &task_all_list) {
             struct task *t = list_entry(pos, struct task, all_node);
 
-            if (t == me || t->mm != mm || t->detached)
+            if (t == me || t->tgid != me->tgid || t->detached)
                 continue;
+
             t->exit_code = code;
             t->state = TASK_ZOMBIE;
             t->detached = true;
+            t->group_exit_pending = true;
             sched_remove(t);
             wake_init |= task_reparent_children_locked(t, init);
-            task_release_resources(t);
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
     }
 
     if (init && wake_init && init->state == TASK_BLOCKED)
         sched_wake(init);
+
+    /*
+     * Each marked sibling still owns its original live reference. Claim a
+     * temporary reference under task_all_lock, then clean it up with no
+     * global task-list lock held. Drop both the live reference and our
+     * temporary pin after resources are released; a concurrent wait4 may
+     * independently drop the parent/child-list reference.
+     */
+    for (;;) {
+        struct task *pending = NULL;
+        struct list_head *pos;
+        u64 flags = spinlock_irqsave(&task_all_lock);
+
+        list_for_each(pos, &task_all_list) {
+            struct task *t = list_entry(pos, struct task, all_node);
+
+            if (!t->group_exit_pending)
+                continue;
+            t->group_exit_pending = false;
+            task_get(t);
+            pending = t;
+            break;
+        }
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+        if (!pending)
+            break;
+
+        futex_cancel_task(pending);
+        futex_clear_child_tid(pending);
+        task_release_resources(pending);
+        task_put(pending); /* task's live reference */
+        task_put(pending); /* temporary reference */
+    }
+
     if (init)
         task_put(init);
 
