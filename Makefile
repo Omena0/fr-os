@@ -484,7 +484,7 @@ frscript-smoke: $(BUILD)/os-frscript.img
 .PHONY: test-runtime
 test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
 	@echo "=== Booting runtime tests ==="
-	@FR_TMPDIR=$(BUILD) BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
+	@FR_TMPDIR=$(BUILD) AUDIO=0 BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
 	@echo "=== Runtime tests complete ==="
 
 .PHONY: check
