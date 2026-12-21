@@ -159,7 +159,7 @@ static bool rtc_unix_seconds(u64 *out)
 
 void ktime_init(void)
 {
-    u64 unix_seconds;
+    u64 unix_seconds = 0;
 
     tsc_base = rdtsc();
     pit_base_ns = sched_now_ns();

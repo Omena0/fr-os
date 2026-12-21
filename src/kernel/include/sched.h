@@ -35,9 +35,8 @@
 /* Number of feedback levels. Level 0 is the highest priority. */
 #define MLFQ_LEVELS 8
 
-/* Timer frequency. The MLFQ budgets below are expressed in ticks, and at
- * 1 kHz a tick is a millisecond, which is the unit every design document uses. */
-#define SCHED_HZ 1000
+/* PIT scheduler tick rate. One scheduler tick is 10 ms. */
+#define SCHED_HZ 100
 
 /*
  * Per-level budget in ticks. Level N doubles the budget of level N-1: a task
