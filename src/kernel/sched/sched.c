@@ -993,55 +993,108 @@ void sched_wake(struct task *t)
         return;
 
     /*
-     * State and detached are checked after taking the runqueue lock. Exit
-     * publishes detached before sched_remove(); if wake wins this lock first,
-     * removal will subsequently remove the newly queued task. If exit wins
-     * first, the state check below refuses to resurrect its zombie.
+     * rq_cpu is changed only while holding its old runqueue lock (or
+     * global_lock before that CPU has a runqueue). Sample it, take the
+     * corresponding lock, then revalidate: otherwise a concurrent migration
+     * can make us enqueue onto a queue that no longer owns this task.
      */
-    u32 cpu = t->rq_cpu < MAX_CPUS ? t->rq_cpu : this_cpu_id();
-    if (cpu >= MAX_CPUS || !sched_runqueues[cpu] ||
-        !cpumask_test(&t->cpumask, cpu))
-        cpu = this_cpu_id();
+    for (;;) {
+        u32 cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *rq = cpu < MAX_CPUS ? sched_runqueues[cpu] : NULL;
 
-    struct runqueue *rq = sched_runqueues[cpu];
-    if (!rq)
-        return;
+        if (!rq) {
+            u64 global_flags = spinlock_irqsave(&global_lock);
 
-    u64 flags = spinlock_irqsave(&rq->lock);
-    task_state_t state = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
-    bool detached = __atomic_load_n(&t->detached, __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+                spinlock_unlock_irqrestore(&global_lock, global_flags);
+                continue;
+            }
 
-    if (detached ||
-        (state != TASK_BLOCKED && state != TASK_NEW && state != TASK_RUNNABLE)) {
+            task_state_t state =
+                __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) ||
+                (state != TASK_BLOCKED && state != TASK_NEW &&
+                 state != TASK_RUNNABLE)) {
+                spinlock_unlock_irqrestore(&global_lock, global_flags);
+                return;
+            }
+
+            cpu = sched_select_cpu(&t->cpumask, this_cpu_id());
+            if (cpu >= MAX_CPUS) {
+                spinlock_unlock_irqrestore(&global_lock, global_flags);
+                return;
+            }
+
+            __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
+            global_push_locked(t);
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            return;
+        }
+
+        u64 flags = spinlock_irqsave(&rq->lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            continue;
+        }
+
+        task_state_t state = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+        bool detached = __atomic_load_n(&t->detached, __ATOMIC_ACQUIRE);
+        if (detached ||
+            (state != TASK_BLOCKED && state != TASK_NEW &&
+             state != TASK_RUNNABLE)) {
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            return;
+        }
+
+        /*
+         * Affinity can change only under this same runqueue lock. If the
+         * current placement is no longer allowed, hand the now-runnable task
+         * to the selected destination through the migration list rather than
+         * silently violating its mask by falling back to this CPU.
+         */
+        if (!cpumask_test(&t->cpumask, cpu)) {
+            u32 destination = sched_select_cpu(&t->cpumask, this_cpu_id());
+            if (destination >= MAX_CPUS) {
+                spinlock_unlock_irqrestore(&rq->lock, flags);
+                return;
+            }
+
+            u64 global_flags = spinlock_irqsave(&global_lock);
+            __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->rq_cpu, destination, __ATOMIC_RELEASE);
+            global_push_locked(t);
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            return;
+        }
+
+        if (!t->on_rq && t->mlfq_level > 0 && !t->io_boost &&
+            t->policy != SCHED_FIFO && t->policy != SCHED_RR &&
+            t->policy != SCHED_DEADLINE) {
+            t->mlfq_level--;
+            t->io_boost = 1;
+            task_reset_budget(t);
+        }
+
+        if (!t->on_rq) {
+            __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+            rq_enqueue_locked(rq, t, true);
+            /* rq_enqueue_locked() writes the local CPU; preserve the owner. */
+            __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
+        }
+
+        bool preempt = cpu == this_cpu_id() &&
+                       cpu_started[cpu] && rq->current &&
+                       !__atomic_load_n(&rq->current->detached,
+                                        __ATOMIC_ACQUIRE) &&
+                       rq_has_higher_locked(rq, rq->current);
         spinlock_unlock_irqrestore(&rq->lock, flags);
+
+        if (preempt)
+            schedule();
         return;
     }
-
-    if (!t->on_rq && !t->in_global &&
-        t->mlfq_level > 0 && !t->io_boost &&
-        t->policy != SCHED_FIFO && t->policy != SCHED_RR &&
-        t->policy != SCHED_DEADLINE) {
-        t->mlfq_level--;
-        t->io_boost = 1;
-        task_reset_budget(t);
-    }
-
-    if (!t->on_rq) {
-        __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
-        rq_enqueue_locked(rq, t, true);
-        /* rq_enqueue_locked() normally targets this CPU; preserve the
-         * explicitly selected destination for a cross-CPU wakeup. */
-        __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
-    }
-
-    bool preempt = cpu == this_cpu_id() &&
-                   cpu_started[cpu] && rq->current &&
-                   !__atomic_load_n(&rq->current->detached, __ATOMIC_ACQUIRE) &&
-                   rq_has_higher_locked(rq, rq->current);
-    spinlock_unlock_irqrestore(&rq->lock, flags);
-
-    if (preempt)
-        schedule();
 }
 
 u32 sched_task_cpu(struct task *t)
