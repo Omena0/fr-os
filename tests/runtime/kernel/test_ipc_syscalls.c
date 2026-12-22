@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <pthread.h>
 #include <uapi/syscall.h>
 
 static inline long syscall1(long n, long a1) {
@@ -77,6 +78,117 @@ static int test_pipe_read_write(void) {
     
     syscall1(SYS_close, fds[0]);
     syscall1(SYS_close, fds[1]);
+    return TEST_PASS;
+}
+
+/*
+ * Two readers must both remain registered while an empty pipe is waiting for
+ * data. A child process bounds the test: the old single-waiter implementation
+ * could strand one reader forever, so the parent kills/reaps a timed-out child.
+ */
+static int pipe_multi_read_fd;
+static volatile uint32_t pipe_multi_started;
+static volatile long pipe_multi_read_result[2];
+static volatile char pipe_multi_read_data[2];
+
+static void *pipe_multi_reader(void *arg)
+{
+    uintptr_t index = (uintptr_t)arg;
+
+    __atomic_add_fetch(&pipe_multi_started, 1, __ATOMIC_RELEASE);
+    pipe_multi_read_result[index] =
+        syscall3(SYS_read, pipe_multi_read_fd,
+                 (long)&pipe_multi_read_data[index], 1);
+    return (void *)(uintptr_t)pipe_multi_read_result[index];
+}
+
+static void pipe_multi_child_exit(int code)
+{
+    (void)syscall1(SYS_exit_group, code);
+    __builtin_unreachable();
+}
+
+static int test_pipe_multiple_blocked_readers(void)
+{
+    int fds[2];
+    long pid;
+    long waited = 0;
+    int status = 0;
+
+    TEST_ASSERT_EQ(syscall2(SYS_pipe, (long)fds, 0), 0,
+                   "pipe should succeed");
+
+    pid = syscall1(SYS_fork, 0);
+    TEST_ASSERT(pid >= 0, "fork should succeed");
+    if (pid == 0) {
+        pthread_t readers[2];
+        void *results[2] = { NULL, NULL };
+        const char bytes[2] = { 'a', 'b' };
+        struct timespec delay = { .tv_sec = 0, .tv_nsec = 10000000 };
+
+        pipe_multi_read_fd = fds[0];
+        pipe_multi_started = 0;
+        pipe_multi_read_result[0] = pipe_multi_read_result[1] = -1;
+        pipe_multi_read_data[0] = pipe_multi_read_data[1] = 0;
+
+        if (pthread_create(&readers[0], NULL, pipe_multi_reader,
+                           (void *)(uintptr_t)0) != 0)
+            pipe_multi_child_exit(10);
+        if (pthread_create(&readers[1], NULL, pipe_multi_reader,
+                           (void *)(uintptr_t)1) != 0)
+            pipe_multi_child_exit(11);
+
+        for (int i = 0; i < 32 && __atomic_load_n(&pipe_multi_started,
+                                                   __ATOMIC_ACQUIRE) != 2; i++)
+            (void)syscall1(SYS_sched_yield, 0);
+        if (__atomic_load_n(&pipe_multi_started, __ATOMIC_ACQUIRE) != 2)
+            pipe_multi_child_exit(12);
+
+        /* Give both workers time to enter read() and join the empty-pipe queue. */
+        (void)syscall2(SYS_nanosleep, (long)&delay, 0);
+
+        if (syscall3(SYS_write, fds[1], (long)&bytes[0], 1) != 1)
+            pipe_multi_child_exit(13);
+        if (syscall3(SYS_write, fds[1], (long)&bytes[1], 1) != 1)
+            pipe_multi_child_exit(14);
+
+        if (pthread_join(readers[0], &results[0]) != 0 ||
+            pthread_join(readers[1], &results[1]) != 0)
+            pipe_multi_child_exit(15);
+        if (pipe_multi_read_result[0] != 1 ||
+            pipe_multi_read_result[1] != 1 ||
+            pipe_multi_read_data[0] == pipe_multi_read_data[1] ||
+            (pipe_multi_read_data[0] != 'a' &&
+             pipe_multi_read_data[0] != 'b') ||
+            (pipe_multi_read_data[1] != 'a' &&
+             pipe_multi_read_data[1] != 'b'))
+            pipe_multi_child_exit(16);
+
+        (void)syscall1(SYS_close, fds[0]);
+        (void)syscall1(SYS_close, fds[1]);
+        pipe_multi_child_exit(0);
+    }
+
+    (void)syscall1(SYS_close, fds[0]);
+    (void)syscall1(SYS_close, fds[1]);
+
+    /* wait4(WNOHANG) avoids making a broken wait queue hang the whole suite. */
+    for (int i = 0; i < 100; i++) {
+        waited = syscall4(SYS_wait4, pid, (long)&status, 1, 0);
+        if (waited == pid)
+            break;
+        if (waited < 0)
+            break;
+        struct timespec delay = { .tv_sec = 0, .tv_nsec = 10000000 };
+        (void)syscall2(SYS_nanosleep, (long)&delay, 0);
+    }
+
+    if (waited != pid) {
+        (void)syscall2(SYS_kill, pid, 9);
+        (void)syscall4(SYS_wait4, pid, (long)&status, 0, 0);
+        TEST_ASSERT(false, "all blocked pipe readers should wake after writes");
+    }
+    TEST_ASSERT_EQ(status, 0, "pipe reader child should exit successfully");
     return TEST_PASS;
 }
 
@@ -198,6 +310,7 @@ struct test_suite test_ipc_syscalls = {
         { "pipe_basic", test_pipe_basic, false },
         { "pipe_invalid_fds_ptr", test_pipe_invalid_fds_ptr, false },
         { "pipe_read_write", test_pipe_read_write, false },
+        { "pipe_multiple_blocked_readers", test_pipe_multiple_blocked_readers, false },
         { "futex_basic", test_futex_basic, false },
         { "futex_invalid_addr", test_futex_invalid_addr, false },
         { "poll_pipe_ready", test_poll_pipe_ready, false },
@@ -207,5 +320,5 @@ struct test_suite test_ipc_syscalls = {
         { "poll_pipe_eof", test_poll_pipe_eof, false },
         { "poll_timeout_waits", test_poll_timeout_waits, false },
     },
-    .num_cases = 11,
+    .num_cases = 12,
 };
