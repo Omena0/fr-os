@@ -638,24 +638,13 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
         return -ENOSYS;
 
     /*
-     * Fast path: the caller asked for a specific child that does not exist,
-     * or asked for any child but has none. POSIX says return ECHILD
-     * immediately in both cases.
-     *
-     * The kernel returns -1 and stores ECHILD in the caller's thread-local
-     * errno rather than returning -ECHILD. libc's wrapper does that
-     * translation for a libc caller, but the raw-syscall ABI this kernel
-     * documents is "negative errno in the return register", and a caller
-     * that issues the syscall itself sees the raw value. Both spellings
-     * have to be right for the same call: -1 in the return register is
-     * what a POSIX caller checks, and errno is what a caller that wants
-     * the reason checks.
+     * The syscall ABI returns negative errno values. libc translates
+     * -ECHILD into the POSIX pair (-1, errno=ECHILD); the kernel must not
+     * write into an assumed TLS offset, which is linker-layout dependent
+     * and would also bypass libc's per-thread errno handling.
      */
-    if (!has_matching_child(me, pid)) {
-        if (me->fs_base)
-            copy_to_user(me->fs_base - 8, (const int[]){ECHILD}, sizeof(int));
-        return -1;
-    }
+    if (!has_matching_child(me, pid))
+        return -ECHILD;
 
     /*
      * Fault the status destination in before taking a zombie off the child

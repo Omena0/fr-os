@@ -270,8 +270,9 @@ int fd_dup_min(struct task *t, int oldfd, int minfd, bool cloexec)
     int result = -EBADF;
 
     if (!t || !(table = t->fdtable) ||
-        oldfd < 0 || (u32)oldfd >= TASK_MAX_FDS ||
-        minfd < 0 || minfd >= TASK_MAX_FDS)
+        oldfd < 0 || (u32)oldfd >= TASK_MAX_FDS)
+        return -EBADF;
+    if (minfd < 0 || minfd >= TASK_MAX_FDS)
         return -EINVAL;
 
     u64 flags = spinlock_irqsave(&table->lock);

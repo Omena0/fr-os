@@ -122,8 +122,8 @@ static int test_fork_pid_values(void) {
 static int test_wait4_no_children(void) {
     int wstatus = 0;
     pid_t ret = (pid_t)syscall4(SYS_wait4, -1, (long)&wstatus, 0, 0);
-    TEST_ASSERT_EQ(ret, -1, "wait4 with no children should return -1");
-    TEST_ASSERT_EQ(errno, ECHILD, "errno should be ECHILD");
+    TEST_ASSERT_EQ(ret, -ECHILD,
+                   "raw wait4 should return -ECHILD when there are no children");
     return TEST_PASS;
 }
 
@@ -161,8 +161,8 @@ static int test_wait4_wrong_pid(void) {
     } else {
         int wstatus = 0;
         pid_t ret = (pid_t)syscall4(SYS_wait4, pid + 100, (long)&wstatus, 0, 0);
-        TEST_ASSERT_EQ(ret, -1, "wait4 with wrong pid should return -1");
-        TEST_ASSERT_EQ(errno, ECHILD, "errno should be ECHILD");
+        TEST_ASSERT_EQ(ret, -ECHILD,
+                       "raw wait4 should return -ECHILD for a non-child pid");
 
         /* Now wait correctly */
         syscall4(SYS_wait4, pid, (long)&wstatus, 0, 0);

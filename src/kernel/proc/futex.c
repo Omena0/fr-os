@@ -101,9 +101,21 @@ long futex_wake_user(u64 address, u32 count)
 
     if (!task || !task->mm)
         return -ESRCH;
+    u32 value;
+
     if ((address & (sizeof(u32) - 1)) ||
-        !user_range_ok(task->mm, address, sizeof(u32)))
+        !user_range_ok(task->mm, address, sizeof(value)))
         return -EFAULT;
+
+    /*
+     * Range checks only exclude kernel addresses and integer overflow; they
+     * do not prove that the word belongs to a mapped user VMA. FUTEX_WAKE
+     * must validate the key just like FUTEX_WAIT, even when there are no
+     * waiters (or count is zero), otherwise unmapped pointers silently pass.
+     */
+    if (copy_from_user(&value, address, sizeof(value)) < 0)
+        return -EFAULT;
+
     return futex_wake_key(task->mm, address, count);
 }
 
