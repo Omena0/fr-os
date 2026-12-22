@@ -941,11 +941,14 @@ struct pipe {
     u32 tail;
     u32 count;
     refcount_t refs;
-    struct task *read_waiter;
-    struct task *write_waiter;
+    struct list_head read_waiters;
+    struct list_head write_waiters;
     bool read_closed;
     bool write_closed;
 };
+
+#define PIPE_WAIT_READ  1
+#define PIPE_WAIT_WRITE 2
 
 static struct pipe *pipe_alloc(void)
 {
@@ -959,8 +962,15 @@ static struct pipe *pipe_alloc(void)
         return NULL;
     }
     spinlock_init(&p->lock);
+    list_init(&p->read_waiters);
+    list_init(&p->write_waiters);
     refcount_set(&p->refs, 2);    /* two ends */
     return p;
+}
+
+static void pipe_get(struct pipe *p)
+{
+    refcount_inc(&p->refs);
 }
 
 static void pipe_put(struct pipe *p)
@@ -971,11 +981,123 @@ static void pipe_put(struct pipe *p)
     kfree(p, sizeof(*p));
 }
 
+/*
+ * Register a blocked task after rechecking the condition under pipe->lock.
+ * Lock order is task->pipe_wait_lock -> pipe->lock. This closes the window
+ * between noticing an empty/full pipe and actually joining its wait queue.
+ */
+static bool pipe_wait_current(struct pipe *p, struct task *task, bool reader)
+{
+    struct list_head *head = reader ? &p->read_waiters : &p->write_waiters;
+    u8 kind = reader ? PIPE_WAIT_READ : PIPE_WAIT_WRITE;
+    bool queued = false;
+
+    spinlock_acquire(&task->pipe_wait_lock);
+    if (task->pipe_wait_pipe) {
+        spinlock_release(&task->pipe_wait_lock);
+        return false;
+    }
+
+    spinlock_acquire(&p->lock);
+    bool still_blocked = reader
+        ? (p->count == 0 && !p->write_closed)
+        : (p->count == PIPE_CAPACITY && !p->read_closed);
+
+    if (still_blocked) {
+        pipe_get(p);
+        task_get(task);
+        task->pipe_wait_pipe = p;
+        task->pipe_wait_kind = kind;
+        list_add_tail(&task->pipe_wait_node, head);
+        sched_prepare_block_current();
+        queued = true;
+    }
+
+    spinlock_release(&p->lock);
+    spinlock_release(&task->pipe_wait_lock);
+
+    if (queued)
+        schedule();
+    return queued;
+}
+
+/*
+ * Wake every registered waiter after dropping pipe->lock before taking a
+ * task's wait lock. The temporary task reference is acquired while the node
+ * is still protected by pipe->lock; cancellation can then safely race with
+ * this hand-off without freeing the task out from under the waker.
+ */
+static void pipe_wake_waiters(struct pipe *p, bool readers)
+{
+    struct list_head *head = readers ? &p->read_waiters : &p->write_waiters;
+    u8 kind = readers ? PIPE_WAIT_READ : PIPE_WAIT_WRITE;
+
+    for (;;) {
+        struct task *task;
+
+        spinlock_acquire(&p->lock);
+        if (list_empty(head)) {
+            spinlock_release(&p->lock);
+            return;
+        }
+
+        task = list_entry(head->next, struct task, pipe_wait_node);
+        task_get(task);             /* temporary reference for this hand-off */
+        list_del_init(&task->pipe_wait_node);
+        spinlock_release(&p->lock);
+
+        spinlock_acquire(&task->pipe_wait_lock);
+        if (task->pipe_wait_pipe == p && task->pipe_wait_kind == kind) {
+            bool wake = !__atomic_load_n(&task->detached, __ATOMIC_ACQUIRE);
+
+            task->pipe_wait_pipe = NULL;
+            task->pipe_wait_kind = 0;
+            spinlock_release(&task->pipe_wait_lock);
+
+            pipe_put(p);            /* release the queue's pipe reference */
+            task_put(task);         /* release the queue's task reference */
+            if (wake)
+                sched_wake(task);
+        } else {
+            spinlock_release(&task->pipe_wait_lock);
+        }
+
+        task_put(task);             /* release the temporary hand-off ref */
+    }
+}
+
+/* Remove a task from a pipe queue before teardown. The queue's references are
+ * owned by whichever side clears pipe_wait_pipe first: wake or cancellation. */
+void pipe_cancel_task(struct task *task)
+{
+    struct pipe *p;
+
+    if (!task)
+        return;
+
+    spinlock_acquire(&task->pipe_wait_lock);
+    p = task->pipe_wait_pipe;
+    if (!p) {
+        spinlock_release(&task->pipe_wait_lock);
+        return;
+    }
+
+    spinlock_acquire(&p->lock);
+    if (task->pipe_wait_node.next != &task->pipe_wait_node)
+        list_del_init(&task->pipe_wait_node);
+    task->pipe_wait_pipe = NULL;
+    task->pipe_wait_kind = 0;
+    spinlock_release(&p->lock);
+    spinlock_release(&task->pipe_wait_lock);
+
+    pipe_put(p);                    /* release queue's pipe reference */
+    task_put(task);                 /* release queue's task reference */
+}
+
 static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
 {
     struct pipe *p = f->private;
     struct task *self = caller();
-    struct task *w;
     bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
 
     if (count == 0)
@@ -994,35 +1116,20 @@ static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
                 p->head = (p->head + 1) % PIPE_CAPACITY;
             }
             p->count -= (u32)avail;
-            /* A writer may be blocked because the buffer was
-             * full; the space just made is enough for it. The
-             * waiter is taken under the lock and woken after
-             * it is dropped: sched_wake can switch, and
-             * switching with the pipe lock held would deadlock
-             * against the writer's own path. */
-            w = p->write_waiter;
-            if (w)
-                task_get(w);
-            p->write_waiter = NULL;
             spinlock_release(&p->lock);
-            if (w) {
-                sched_wake(w);
-                task_put(w);
-            }
+            pipe_wake_waiters(p, false);
             return (ssize_t)avail;
         }
         if (p->write_closed) {
             spinlock_release(&p->lock);
-            return 0;    /* EOF */
+            return 0;
         }
         if (nonblock) {
             spinlock_release(&p->lock);
             return -EAGAIN;
         }
-        p->read_waiter = self;
-        sched_prepare_block_current();
         spinlock_release(&p->lock);
-        schedule();
+        (void)pipe_wait_current(p, self, true);
     }
 }
 
@@ -1030,8 +1137,10 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
 {
     struct pipe *p = f->private;
     struct task *self = caller();
-    struct task *r;
     bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
+
+    if (count == 0)
+        return 0;
 
     for (;;) {
         size_t space;
@@ -1046,15 +1155,8 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
                 p->tail = (p->tail + 1) % PIPE_CAPACITY;
             }
             p->count += (u32)space;
-            r = p->read_waiter;
-            if (r)
-                task_get(r);
-            p->read_waiter = NULL;
             spinlock_release(&p->lock);
-            if (r) {
-                sched_wake(r);
-                task_put(r);
-            }
+            pipe_wake_waiters(p, true);
             return (ssize_t)space;
         }
         if (p->read_closed) {
@@ -1065,10 +1167,8 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
             spinlock_release(&p->lock);
             return -EAGAIN;
         }
-        p->write_waiter = self;
-        sched_prepare_block_current();
         spinlock_release(&p->lock);
-        schedule();
+        (void)pipe_wait_current(p, self, false);
     }
 }
 
@@ -1099,33 +1199,17 @@ static int pipe_release(struct file *f)
 
     if (!p)
         return 0;
+
     spinlock_acquire(&p->lock);
     if (f->f_flags & O_WRONLY)
         p->write_closed = true;
     else
         p->read_closed = true;
-    /* Waking both on close is what turns a blocked reader into an EOF
-     * return and a blocked writer into EPIPE, rather than leaving it
-     * asleep for a write that can never succeed. */
-    struct task *r = p->read_waiter;
-    struct task *w = p->write_waiter;
-
-    if (r)
-        task_get(r);
-    if (w)
-        task_get(w);
-    p->read_waiter = NULL;
-    p->write_waiter = NULL;
     spinlock_release(&p->lock);
 
-    if (r) {
-        sched_wake(r);
-        task_put(r);
-    }
-    if (w) {
-        sched_wake(w);
-        task_put(w);
-    }
+    pipe_wake_waiters(p, true);
+    pipe_wake_waiters(p, false);
+
     pipe_put(p);
     f->private = NULL;
     return 0;

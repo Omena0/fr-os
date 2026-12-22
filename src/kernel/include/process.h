@@ -71,6 +71,7 @@ int fd_dup_min(struct task *t, int oldfd, int minfd, bool cloexec);
 int fd_dup_to(struct task *t, int oldfd, int newfd, bool cloexec);
 void fd_table_close_all(struct task *t);
 void fd_close_on_exec(struct task *t);
+void pipe_cancel_task(struct task *task);
 
 /* --------------------------------------------------------------- fds -------- */
 

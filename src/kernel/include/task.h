@@ -274,6 +274,8 @@ struct sig_resume {
     u64 rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11, rip, rflags, rsp;
 };
 
+struct pipe;
+
 struct task {
     /* --- identity ------------------------------------------------------- */
     u32 pid;
@@ -373,6 +375,11 @@ struct task {
 
     /* --- files ------------------------------------------------------------ */
     struct fd_table *fdtable;
+    /* One active blocking pipe operation per task. */
+    spinlock_t pipe_wait_lock;
+    struct list_head pipe_wait_node;
+    struct pipe *pipe_wait_pipe;
+    u8 pipe_wait_kind;
     struct cred cred;
     /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
      * fork/clone. Reported and validated; not enforced yet. */
