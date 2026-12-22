@@ -812,35 +812,56 @@ void sched_migrate(struct task *t, u32 cpu)
     if (!t)
         return;
 
-    if (cpu >= MAX_CPUS || !sched_runqueues[cpu] ||
-        !cpumask_test(&t->cpumask, cpu))
-        cpu = sched_select_cpu(&t->cpumask, this_cpu_id());
-    if (cpu >= MAX_CPUS)
-        return;
+    /*
+     * rq_cpu is the lock owner for all queued/running tasks. A concurrent
+     * migration or affinity change may move it while we are waiting for that
+     * runqueue, so retry rather than changing membership under a stale lock.
+     * Before a runqueue exists, global_lock is the sole owner.
+     */
+    for (;;) {
+        u32 old_cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *old_rq =
+            old_cpu < MAX_CPUS ? sched_runqueues[old_cpu] : NULL;
+        u64 rq_flags = 0;
+        u64 global_flags;
 
-    u32 old_cpu = t->rq_cpu < MAX_CPUS ? t->rq_cpu : this_cpu_id();
-    struct runqueue *old_rq = sched_runqueues[old_cpu];
+        if (old_rq) {
+            rq_flags = spinlock_irqsave(&old_rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+                continue;
+            }
+        }
 
-    if (!old_rq) {
-        u64 global_flags = spinlock_irqsave(&global_lock);
-        t->rq_cpu = cpu;
+        global_flags = spinlock_irqsave(&global_lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            continue;
+        }
+
+        if (cpu >= MAX_CPUS || !sched_runqueues[cpu] ||
+            !cpumask_test(&t->cpumask, cpu))
+            cpu = sched_select_cpu(&t->cpumask, old_cpu);
+        if (cpu >= MAX_CPUS) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            return;
+        }
+
+        if (old_rq && t->on_rq)
+            rq_dequeue_locked(old_rq, t);
+
+        __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
         global_push_locked(t);
+
         spinlock_unlock_irqrestore(&global_lock, global_flags);
+        if (old_rq)
+            spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
         return;
     }
-
-    /* Maintain the global lock order used by enqueue and removal: rq->global. */
-    u64 rq_flags = spinlock_irqsave(&old_rq->lock);
-    u64 global_flags = spinlock_irqsave(&global_lock);
-
-    if (t->on_rq && t->rq_cpu == old_cpu)
-        rq_dequeue_locked(old_rq, t);
-
-    t->rq_cpu = cpu;
-    global_push_locked(t);
-
-    spinlock_unlock_irqrestore(&global_lock, global_flags);
-    spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
 }
 
 int sched_set_affinity(struct task *t, const cpumask_t *mask)
@@ -848,51 +869,73 @@ int sched_set_affinity(struct task *t, const cpumask_t *mask)
     if (!t || !mask || cpumask_empty(mask))
         return -EINVAL;
 
-    u32 destination = sched_select_cpu(mask, t->rq_cpu);
-    if (destination >= MAX_CPUS)
-        return -EINVAL;
-
     u64 single = 0;
+    u32 single_cpu = MAX_CPUS;
     u32 allowed_online = 0;
+
     for (u32 i = 0; i < MAX_CPUS; i++) {
         if (sched_runqueues[i] && cpumask_test(mask, i)) {
             allowed_online++;
-            single = 1ULL << i;
+            single_cpu = i;
         }
     }
-    if (allowed_online != 1)
-        single = 0;
+    if (!allowed_online)
+        return -EINVAL;
+    if (allowed_online == 1 && single_cpu < 64)
+        single = 1ULL << single_cpu;
 
-    u32 old_cpu = t->rq_cpu < MAX_CPUS ? t->rq_cpu : this_cpu_id();
-    struct runqueue *rq = sched_runqueues[old_cpu];
+    /*
+     * Affinity and placement change together under the old runqueue lock.
+     * Re-read rq_cpu after acquiring it so two concurrent affinity/migration
+     * operations cannot update the task while holding different runqueues.
+     */
+    for (;;) {
+        u32 old_cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *old_rq =
+            old_cpu < MAX_CPUS ? sched_runqueues[old_cpu] : NULL;
+        u64 rq_flags = 0;
+        u64 global_flags;
 
-    if (!rq) {
-        u64 global_flags = spinlock_irqsave(&global_lock);
+        if (old_rq) {
+            rq_flags = spinlock_irqsave(&old_rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+                continue;
+            }
+        }
+
+        global_flags = spinlock_irqsave(&global_lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            continue;
+        }
+
+        u32 destination = sched_select_cpu(mask, old_cpu);
+        if (destination >= MAX_CPUS) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            return -EINVAL;
+        }
+
         cpumask_copy(&t->cpumask, mask);
         t->affinity_mask = single;
-        t->rq_cpu = destination;
-        global_push_locked(t);
+
+        if (old_rq && t->on_rq && !cpumask_test(mask, old_cpu))
+            rq_dequeue_locked(old_rq, t);
+
+        if (!cpumask_test(mask, old_cpu)) {
+            __atomic_store_n(&t->rq_cpu, destination, __ATOMIC_RELEASE);
+            global_push_locked(t);
+        }
+
         spinlock_unlock_irqrestore(&global_lock, global_flags);
+        if (old_rq)
+            spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
         return 0;
     }
-
-    u64 rq_flags = spinlock_irqsave(&rq->lock);
-    u64 global_flags = spinlock_irqsave(&global_lock);
-
-    cpumask_copy(&t->cpumask, mask);
-    t->affinity_mask = single;
-
-    if (t->on_rq && !cpumask_test(mask, old_cpu))
-        rq_dequeue_locked(rq, t);
-
-    if (!cpumask_test(mask, old_cpu)) {
-        t->rq_cpu = destination;
-        global_push_locked(t);
-    }
-
-    spinlock_unlock_irqrestore(&global_lock, global_flags);
-    spinlock_unlock_irqrestore(&rq->lock, rq_flags);
-    return 0;
 }
 
 void sched_add(struct task *t)
