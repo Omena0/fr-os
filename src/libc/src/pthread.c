@@ -157,33 +157,28 @@ int pthread_join(pthread_t thread, void **result)
     struct thread_control *control = (struct thread_control *)(uintptr_t)thread;
     uint32_t tid;
 
-    if (!control) {
-        static const char message[] = "pthread_join: null handle\\n";
-        (void)write(2, message, sizeof(message) - 1);
+    if (!control)
         return EINVAL;
-    }
-    if (thread == pthread_self()) {
-        static const char message[] = "pthread_join: self handle\\n";
-        (void)write(2, message, sizeof(message) - 1);
-        return EINVAL;
-    }
+    /*
+     * pthread_t is an opaque control-block pointer in this implementation.
+     * pthread_self() is a kernel TID for the initial thread, so comparing the
+     * two representations can spuriously reject a valid join handle.
+     * Worker threads have their own control pointer in TLS; that is the
+     * representation we can compare here to detect a genuine self-join.
+     */
+    if (current_thread == control)
+        return EDEADLK;
 
     while ((tid = __atomic_load_n(&control->tid, __ATOMIC_ACQUIRE)) != 0) {
         int err = futex_wait_word(&control->tid, tid);
 
-        if (err && err != EAGAIN && err != EINTR) {
-            static const char message[] = "pthread_join: futex wait error\\n";
-            (void)write(2, message, sizeof(message) - 1);
+        if (err && err != EAGAIN && err != EINTR)
             return err;
-        }
     }
 
     int status = 0;
-    if (waitpid(control->kernel_tid, &status, 0) < 0) {
-        static const char message[] = "pthread_join: waitpid error\\n";
-        (void)write(2, message, sizeof(message) - 1);
+    if (waitpid(control->kernel_tid, &status, 0) < 0)
         return errno ? errno : ESRCH;
-    }
     if (result)
         *result = control->result;
     if (control->tls_region)
