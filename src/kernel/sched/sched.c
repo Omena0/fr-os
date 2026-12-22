@@ -962,28 +962,48 @@ void sched_remove(struct task *t)
     if (!t)
         return;
 
-    u32 cpu = t->rq_cpu < MAX_CPUS ? t->rq_cpu : 0;
-    struct runqueue *rq = sched_runqueues[cpu];
-
     /*
-     * Match the enqueue/affinity order: runqueue first, migration list second.
-     * The old global->runqueue order could deadlock against rq_enqueue_locked()
-     * or sched_set_affinity() on another CPU.
+     * rq_cpu identifies the lock that serializes this task's queue
+     * membership. Migration may change it while we wait for the sampled
+     * runqueue, so retry rather than removing under a stale lock.
      */
-    if (!rq) {
-        global_unlink(t);
+    for (;;) {
+        u32 cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *rq =
+            cpu < MAX_CPUS ? sched_runqueues[cpu] : NULL;
+        u64 rq_flags = 0;
+        u64 global_flags;
+
+        if (rq) {
+            rq_flags = spinlock_irqsave(&rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+                spinlock_unlock_irqrestore(&rq->lock, rq_flags);
+                continue;
+            }
+        }
+
+        /*
+         * Maintain the global lock order used by enqueue, migration and
+         * affinity updates: runqueue first, migration list second. Before
+         * runqueues exist, global_lock alone owns placement.
+         */
+        global_flags = spinlock_irqsave(&global_lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (rq)
+                spinlock_unlock_irqrestore(&rq->lock, rq_flags);
+            continue;
+        }
+
+        if (rq && t->on_rq)
+            rq_dequeue_locked(rq, t);
+        global_unlink_locked(t);
+
+        spinlock_unlock_irqrestore(&global_lock, global_flags);
+        if (rq)
+            spinlock_unlock_irqrestore(&rq->lock, rq_flags);
         return;
     }
-
-    u64 rq_flags = spinlock_irqsave(&rq->lock);
-    u64 global_flags = spinlock_irqsave(&global_lock);
-
-    if (t->on_rq && t->rq_cpu == cpu)
-        rq_dequeue_locked(rq, t);
-    global_unlink_locked(t);
-
-    spinlock_unlock_irqrestore(&global_lock, global_flags);
-    spinlock_unlock_irqrestore(&rq->lock, rq_flags);
 }
 
 /*
