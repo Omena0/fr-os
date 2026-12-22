@@ -42,6 +42,7 @@
 #include <uapi/graphics.h>
 #include <uapi/mouse.h>
 #include <uapi/sysinfo.h>
+#include <uapi/mman.h>
 #include <signals.h>
 #include <futex.h>
 #include <audio.h>

@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <uapi/syscall.h>
+#include <uapi/mman.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,11 +20,6 @@ extern "C" {
 
 #define MAP_FAILED ((void *)-1)
 
-#define MADV_NORMAL   0
-#define MADV_RANDOM   1
-#define MADV_SEQUENTIAL 2
-#define MADV_WILLNEED 3
-#define MADV_DONTNEED 4
 
 void *mmap(void *addr, size_t length, int prot, int flags, int fd,
        off_t offset);

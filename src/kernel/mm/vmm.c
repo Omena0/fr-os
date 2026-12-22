@@ -1055,11 +1055,12 @@ void *vmalloc_aligned(size_t size, size_t alignment)
                 goto out_fail;
             vmalloc_blocks[at].end = virt + size;
         }
-        if (block_insert(at, virt, virt + size, true))
+        if (block_insert(at, virt, virt + size, true)) {
             goto out_fail;
+        }
 
-            spinlock_unlock_irqrestore(&vmalloc_lock, flags);
-            return (void *)(uintptr_t)virt;
+        spinlock_unlock_irqrestore(&vmalloc_lock, flags);
+        return (void *)(uintptr_t)virt;
         }
 
         if (attempt == 0 && !vmalloc_grow(size + alignment))
