@@ -586,6 +586,79 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt)
     return phys;
 }
 
+/*
+ * Remove all leaf mappings intersecting [start, end). This walks only page
+ * tables that actually exist, so a huge sparse mmap/munmap range does not turn
+ * into billions of failed four-level lookups while interrupts are disabled.
+ *
+ * Returns true when the table has become empty and its parent may free it.
+ * Large-page leaves are deliberately retained: user VMAs currently use 4 KiB
+ * pages, and splitting a hardware large page requires a separate demotion path.
+ */
+static bool unmap_table_range(phys_addr_t pgd, phys_addr_t table_phys,
+                              unsigned level, virt_addr_t base,
+                              virt_addr_t start, virt_addr_t end)
+{
+    uint64_t *entries = phys_to_virt(table_phys);
+    u64 span = 1ULL << (12 + 9 * (level - 1));
+    bool empty = true;
+
+    for (unsigned i = 0; i < 512; i++) {
+        u64 entry = entries[i];
+        virt_addr_t entry_start = base + (u64)i * span;
+        virt_addr_t entry_end = entry_start + span;
+
+        if (!entry)
+            continue;
+        if (entry_end <= start || entry_start >= end) {
+            empty = false;
+            continue;
+        }
+
+        if (level == 1) {
+            if (entry & (PTE_PRESENT | PTE_PROTNONE)) {
+                entries[i] = 0;
+                tlb_flush_entry(pgd, entry_start);
+                pmm_free_pages(phys_to_page(entry & PTE_ADDR_MASK), 0);
+            } else {
+                empty = false;
+            }
+            continue;
+        }
+
+        if (!(entry & PTE_PRESENT) || (entry & PTE_PS)) {
+            /* No current user mapping path creates large-page leaves. Do not
+             * reinterpret their physical address as a child page table. */
+            empty = false;
+            continue;
+        }
+
+        {
+            phys_addr_t child = entry & PTE_ADDR_MASK;
+            bool child_empty = unmap_table_range(pgd, child, level - 1,
+                                                  entry_start, start, end);
+            if (child_empty) {
+                entries[i] = 0;
+                pmm_free_pages(phys_to_page(child), 0);
+            } else {
+                empty = false;
+            }
+        }
+    }
+
+    return empty;
+}
+
+int vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
+{
+    if (!pgd || end <= start ||
+        !IS_ALIGNED(start, PAGE_SIZE) || !IS_ALIGNED(end, PAGE_SIZE))
+        return -EINVAL;
+
+    (void)unmap_table_range(pgd, pgd, 4, 0, start, end);
+    return 0;
+}
+
 int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot)
 {
     uint64_t *pte = NULL;

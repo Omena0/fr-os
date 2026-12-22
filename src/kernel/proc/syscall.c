@@ -1460,7 +1460,9 @@ static long sc_mmap(struct syscall_regs *r)
         vaddr = (virt_addr_t)addr;
         /* MAP_FIXED replaces whatever is there, which is the whole
          * point and also the whole danger. */
-        mm_remove_vma(mm, vaddr, vaddr + len);
+        rc = mm_remove_vma(mm, vaddr, vaddr + len);
+        if (rc < 0)
+            return rc;
     } else {
         vaddr = mm_find_free(mm, len, PAGE_SIZE);
         if (!vaddr)
@@ -1488,7 +1490,8 @@ static long sc_munmap(struct syscall_regs *r)
 
     if (!mm)
         return -EINVAL;
-    if (len == 0 || (addr & (PAGE_SIZE - 1)))
+    if (len == 0 || (addr & (PAGE_SIZE - 1)) ||
+        len > ~(u64)0 - (PAGE_SIZE - 1))
         return -EINVAL;
     len = ALIGN_UP(len, PAGE_SIZE);
     if (addr + len < addr)
@@ -1866,10 +1869,35 @@ static long sc_getgid(struct syscall_regs *r)
 
 static long sc_madvise(struct syscall_regs *r)
 {
+    struct address_space *mm = syscall_user_mm();
+    virt_addr_t addr = arg0(r);
+    u64 len = arg1(r);
     u64 advice = arg2(r);
-    if (advice != 0 && advice != 4) /* MADV_NORMAL, MADV_DONTNEED */
+    virt_addr_t end;
+
+    if (!mm)
         return -EINVAL;
-    return 0;
+    if (advice != MADV_NORMAL && advice != MADV_DONTNEED)
+        return -EINVAL;
+    if (!len || (addr & (PAGE_SIZE - 1)) ||
+        len > ~(u64)0 - (PAGE_SIZE - 1))
+        return -EINVAL;
+
+    len = ALIGN_UP(len, PAGE_SIZE);
+    if (addr + len < addr)
+        return -EINVAL;
+    end = addr + len;
+
+    if (advice == MADV_DONTNEED)
+        return mm_discard_pages(mm, addr, end);
+
+    {
+        u64 flags = spinlock_irqsave(&mm->lock);
+        struct vma *v = mm_find_vma(mm, addr);
+        bool valid = v && end <= v->end;
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+        return valid ? 0 : -EINVAL;
+    }
 }
 
 /* ======================================================================= */

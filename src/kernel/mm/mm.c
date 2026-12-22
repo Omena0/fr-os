@@ -691,14 +691,37 @@ int mm_remove_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end)
 
     flags = spinlock_irqsave(&mm->lock);
     rc = vma_punch(mm, start, end);
-    if (rc == 0) {
-        for (virt_addr_t addr = start; addr < end; addr += PAGE_SIZE) {
-            phys_addr_t phys = vmm_unmap_page(mm->pgd, addr);
+    if (rc == 0)
+        rc = vmm_unmap_range(mm->pgd, start, end);
+    spinlock_unlock_irqrestore(&mm->lock, flags);
+    return rc;
+}
 
-            if (phys)
-                pmm_free_pages(phys_to_page(phys), 0);
-        }
+/*
+ * Discard resident anonymous pages without removing their VMAs. Subsequent
+ * accesses fault them back as zero-filled pages. The VMA lock serializes this
+ * with page faults, mprotect and munmap.
+ */
+int mm_discard_pages(struct address_space *mm, virt_addr_t start,
+                     virt_addr_t end)
+{
+    struct vma *v;
+    u64 flags;
+    int rc;
+
+    if (!mm || end <= start ||
+        !IS_ALIGNED(start, PAGE_SIZE) || !IS_ALIGNED(end, PAGE_SIZE) ||
+        start >= MM_USER_LIMIT || end > MM_USER_LIMIT)
+        return -EINVAL;
+
+    flags = spinlock_irqsave(&mm->lock);
+    v = mm_find_vma(mm, start);
+    if (!v || start < v->start || end > v->end || !(v->flags & VM_ANON)) {
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+        return -EINVAL;
     }
+
+    rc = vmm_unmap_range(mm->pgd, start, end);
     spinlock_unlock_irqrestore(&mm->lock, flags);
     return rc;
 }

@@ -290,6 +290,7 @@ int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
 
 /* Unmap one page. Returns the physical frame that was mapped, or 0. */
 phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt);
+int vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
 int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot);
 
 /*
@@ -346,6 +347,8 @@ int mm_add_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
            uint32_t prot, uint32_t flags);
 
 int mm_remove_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+int mm_discard_pages(struct address_space *mm, virt_addr_t start,
+                     virt_addr_t end);
 int mm_protect_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
                    uint32_t prot);
 

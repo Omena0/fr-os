@@ -340,8 +340,9 @@ static int test_madvise_dontneed(void) {
     long ret = syscall3(SYS_madvise, (long)addr, PAGE_SIZE, MADV_DONTNEED);
     TEST_ASSERT_EQ(ret, 0, "madvise DONTNEED should succeed");
 
-    /* Page should be zeroed on next access */
-    /* Note: behavior may vary - just test it doesn't crash */
+    /* The mapping remains, but its old contents must not survive. */
+    TEST_ASSERT_EQ(*(volatile char*)addr, 0,
+                   "MADV_DONTNEED should discard the page and zero it on refault");
 
     ret = syscall2(SYS_munmap, (long)addr, PAGE_SIZE);
     TEST_ASSERT_EQ(ret, 0, "munmap should succeed");
