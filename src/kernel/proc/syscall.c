@@ -1226,7 +1226,17 @@ static long sc_pipe(struct syscall_regs *r)
     }
 
     pair = ((u64)(u32)wfd << 32) | (u32)rfd;
-    return copy_to_user(arg0(r), &pair, sizeof(pair)) < 0 ? -EFAULT : 0;
+    if (copy_to_user(arg0(r), &pair, sizeof(pair)) < 0) {
+        /*
+         * Neither descriptor was successfully returned to the caller.
+         * Close both ends so a failed pipe()/pipe2() cannot leak pipe
+         * references or leave unreachable descriptors in a shared table.
+         */
+        fd_close(t, rfd);
+        fd_close(t, wfd);
+        return -EFAULT;
+    }
+    return 0;
 }
 
 static long sc_futex(struct syscall_regs *r)
