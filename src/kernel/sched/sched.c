@@ -989,7 +989,8 @@ void sched_wake(struct task *t)
      * enqueue on a CPU that the task has already migrated away from.
      */
     for (;;) {
-        u32 cpu = t->rq_cpu < MAX_CPUS ? t->rq_cpu : this_cpu_id();
+        u32 observed_cpu = t->rq_cpu;
+        u32 cpu = observed_cpu;
 
         if (cpu >= MAX_CPUS || !sched_runqueues[cpu] ||
             !cpumask_test(&t->cpumask, cpu))
@@ -1003,10 +1004,11 @@ void sched_wake(struct task *t)
 
         /*
          * sched_migrate() and sched_set_affinity() serialize rq_cpu and the
-         * affinity mask with this same lock. If either won the race before
-         * this acquisition, retry using the new destination.
+         * affinity mask with this same lock. Compare against the value used
+         * to choose the lock, not the fallback destination: the latter can
+         * legitimately differ when the old CPU is no longer allowed.
          */
-        if (t->rq_cpu != cpu || !cpumask_test(&t->cpumask, cpu)) {
+        if (t->rq_cpu != observed_cpu || !cpumask_test(&t->cpumask, cpu)) {
             spinlock_unlock_irqrestore(&rq->lock, flags);
             continue;
         }
