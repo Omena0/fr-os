@@ -963,8 +963,18 @@ static void sched_drain_global(struct runqueue *rq)
     while ((t = global_pop(cpu)) != NULL) {
         u64 flags = spinlock_irqsave(&rq->lock);
 
+        /*
+         * global_pop() releases global_lock before this runqueue is acquired.
+         * During that hand-off, a wakeup can enqueue the same task locally, or
+         * a second migration can put it back on the global list. Revalidate
+         * both queue memberships and the destination here; otherwise the
+         * hand-off can insert an already-queued task a second time (corrupting
+         * the runqueue list and its accounting).
+         */
         if (!__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) &&
             __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_RUNNABLE &&
+            __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) == cpu &&
+            !t->on_rq && !t->in_global &&
             cpumask_test(&t->cpumask, cpu)) {
             rq_enqueue_locked(rq, t, false);
         }
