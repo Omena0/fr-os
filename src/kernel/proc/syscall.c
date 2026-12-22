@@ -1356,40 +1356,60 @@ static long sc_brk(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
     u64 want = arg0(r);
+    u64 flags;
+    long result;
 
     if (!mm)
         return -ENOMEM;
-    if (want == 0)
-        return (long)mm->brk;
+
+    flags = spinlock_irqsave(&mm->brk_lock);
+    if (want == 0) {
+        result = (long)mm->brk;
+        goto out;
+    }
+    if (want > ~(u64)0 - (PAGE_SIZE - 1)) {
+        result = (long)mm->brk;
+        goto out;
+    }
 
     want = ALIGN_UP(want, PAGE_SIZE);
-
-    /* Confine brk to the heap VMA only: never shrink below start_brk
-     * (the initial heap base), and never grow past the RLIMIT_DATA bound. */
-    if (want < mm->start_brk)
-        return (long)mm->brk;
+    if (want < mm->start_brk) {
+        result = (long)mm->brk;
+        goto out;
+    }
 
     if (want < mm->brk) {
-        mm_remove_vma(mm, (virt_addr_t)want, (virt_addr_t)mm->brk);
+        int rc = mm_remove_vma(mm, (virt_addr_t)want,
+                               (virt_addr_t)mm->brk);
+        if (rc < 0) {
+            result = (long)mm->brk;
+            goto out;
+        }
         mm->brk = want;
-        return (long)mm->brk;
+        result = (long)mm->brk;
+        goto out;
     }
-    /*
-     * No RLIMIT_DATA yet, so the only bound is one the kernel enforces on
-     * itself: a single brk that would reserve more than this is refused
-     * rather than attempted, because a failed allocation halfway through a
-     * large grow would leave the heap in a state libc cannot reason about.
-     */
-    if (want - mm->brk > (512ULL << 20))
-        return -ENOMEM;
 
-    int rc = mm_add_vma(mm, (virt_addr_t)mm->brk, (virt_addr_t)want,
-                VM_READ | VM_WRITE | VM_USER, VM_ANON);
+    if (want - mm->brk > (512ULL << 20)) {
+        result = -ENOMEM;
+        goto out;
+    }
 
-    if (rc < 0)
-        return rc;
+    {
+        int rc = mm_add_vma(mm, (virt_addr_t)mm->brk, (virt_addr_t)want,
+                            VM_READ | VM_WRITE | VM_USER, VM_ANON);
+        if (rc < 0) {
+            result = rc;
+            goto out;
+        }
+    }
+
     mm->brk = want;
-    return (long)mm->brk;
+    result = (long)mm->brk;
+
+out:
+    spinlock_unlock_irqrestore(&mm->brk_lock, flags);
+    return result;
 }
 
 static long sc_mmap(struct syscall_regs *r)
@@ -1450,8 +1470,12 @@ static long sc_mmap(struct syscall_regs *r)
     rc = mm_add_vma(mm, vaddr, vaddr + len, vmprot, VM_ANON);
     if (rc < 0)
         return rc;
-    if (vaddr + len > mm->mmap_next)
-        mm->mmap_next = vaddr + len;
+    {
+        u64 flags = spinlock_irqsave(&mm->lock);
+        if (vaddr + len > mm->mmap_next)
+            mm->mmap_next = vaddr + len;
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+    }
     return (long)vaddr;
 }
 
@@ -1470,8 +1494,13 @@ static long sc_munmap(struct syscall_regs *r)
     if (addr + len < addr)
         return -EINVAL;
     end = addr + len;
-    if (!mm_find_vma(mm, (virt_addr_t)addr))
-        return -EINVAL;
+    {
+        u64 flags = spinlock_irqsave(&mm->lock);
+        bool valid = mm_find_vma(mm, (virt_addr_t)addr) != NULL;
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+        if (!valid)
+            return -EINVAL;
+    }
     return mm_remove_vma(mm, (virt_addr_t)addr, (virt_addr_t)end);
 }
 
@@ -1481,7 +1510,6 @@ static long sc_mprotect(struct syscall_regs *r)
     u64 addr = arg0(r);
     u64 len = arg1(r);
     u64 prot = arg2(r);
-    struct vma *v;
     uint32_t vmprot = VM_USER;
 
     if (!mm)
@@ -1490,8 +1518,9 @@ static long sc_mprotect(struct syscall_regs *r)
         return -EINVAL;
     if (prot & ~(u64)(PROT_READ | PROT_WRITE | PROT_EXEC))
         return -EINVAL;
-    /* W^X enforcement: reject simultaneous write + execute. */
     if ((prot & PROT_WRITE) && (prot & PROT_EXEC))
+        return -EINVAL;
+    if (len > ~(u64)0 - (PAGE_SIZE - 1))
         return -EINVAL;
     len = ALIGN_UP(len, PAGE_SIZE);
     if (addr + len < addr)
@@ -1504,48 +1533,8 @@ static long sc_mprotect(struct syscall_regs *r)
     if (prot & PROT_EXEC)
         vmprot |= VM_EXEC;
 
-    /*
-     * Only a range that lies inside a single VMA is changed. Splitting a
-     * VMA is a five-line addition to the VMM, which owns the list; until
-     * that exists, a straddling range is refused rather than silently
-     * applied to the wrong region.
-     */
-    u64 flags = spinlock_irqsave(&mm->lock);
-
-    v = mm_find_vma(mm, (virt_addr_t)addr);
-    if (!v || addr < v->start || addr + len > v->end) {
-        spinlock_unlock_irqrestore(&mm->lock, flags);
-        return -EINVAL;
-    }
-    u32 old_prot = v->prot;
-    u32 old_flags = v->flags;
-    virt_addr_t start = v->start;
-    virt_addr_t end = v->end;
-    spinlock_unlock_irqrestore(&mm->lock, flags);
-
-    if (old_prot == vmprot)
-        return 0;
-
-    {
-        int rc = mm_remove_vma(mm, (virt_addr_t)addr,
-                       (virt_addr_t)(addr + len));
-
-        if (rc < 0)
-            return rc;
-    }
-    /* Re-add with the new protection. If that fails the original mapping
-     * is put back, so a failed mprotect leaves the process exactly as it
-     * was rather than with a hole where its code used to be. */
-    {
-        int rc = mm_add_vma(mm, (virt_addr_t)addr,
-                   (virt_addr_t)(addr + len), vmprot, old_flags);
-
-        if (rc < 0) {
-            mm_add_vma(mm, start, end, old_prot, old_flags);
-            return rc;
-        }
-    }
-    return 0;
+    return mm_protect_vma(mm, (virt_addr_t)addr,
+                          (virt_addr_t)(addr + len), vmprot);
 }
 
 /* ----------------------------------------------------- thread-local storage -- */

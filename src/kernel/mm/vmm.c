@@ -558,7 +558,7 @@ int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
             return -1;
     }
 
-    if (*pte & PTE_PRESENT)
+    if (*pte & (PTE_PRESENT | PTE_PROTNONE))
         return -1;  /* remapping an occupied PTE is a caller bug, not a
                  * thing to paper over by overwriting */
 
@@ -577,12 +577,47 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt)
     phys_addr_t table = walk(pgd, virt, 1, &pte);
     phys_addr_t phys;
 
-    if (!table || !pte || !(*pte & PTE_PRESENT))
+    if (!table || !pte ||
+        !(*pte & (PTE_PRESENT | PTE_PROTNONE)))
         return 0;
     phys = *pte & PTE_ADDR_MASK;
     *pte = 0;
     tlb_flush_entry(pgd, virt);
     return phys;
+}
+
+int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot)
+{
+    uint64_t *pte = NULL;
+    phys_addr_t table = walk(pgd, virt, 1, &pte);
+    uint64_t old, entry;
+    phys_addr_t phys;
+
+    if (!table || !pte)
+        return 0;
+    old = *pte;
+    if (!(old & (PTE_PRESENT | PTE_PROTNONE)))
+        return 0;
+
+    phys = old & PTE_ADDR_MASK;
+    if (!(prot & (VM_READ | VM_WRITE | VM_EXEC))) {
+        /*
+         * x86 has no read-disable bit. A non-present entry prevents all
+         * accesses; PTE_PROTNONE retains the physical frame so later mprotect
+         * can restore access without losing the page contents.
+         */
+        entry = phys | PTE_PROTNONE;
+    } else {
+        entry = phys | PTE_PRESENT |
+                ((prot & VM_WRITE) ? PTE_WRITE : 0) |
+                ((prot & VM_USER) ? PTE_USER : 0) |
+                ((prot & VM_EXEC) ? 0 : PTE_NX) |
+                (old & (PTE_ACCESSED | PTE_DIRTY));
+    }
+
+    *pte = entry;
+    tlb_flush_entry(pgd, virt);
+    return 0;
 }
 
 int vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys,

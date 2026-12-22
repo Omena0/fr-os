@@ -329,6 +329,7 @@ struct address_space *mm_create(void)
     memset(mm, 0, sizeof(*mm));
     mm->pgd = pgd;
     spinlock_init(&mm->lock);
+    spinlock_init(&mm->brk_lock);
     list_init(&mm->vma_list);
     mm->vma_count = 0;
 
@@ -386,7 +387,7 @@ static void free_page_table(phys_addr_t table, unsigned level)
     for (unsigned i = 0; i < 512; i++) {
         uint64_t e = entries[i];
 
-        if (!(e & PTE_PRESENT))
+        if (!(e & (PTE_PRESENT | PTE_PROTNONE)))
             continue;
         if (level == 1) {
             pmm_free_pages(phys_to_page(e & PTE_ADDR_MASK), 0);
@@ -690,8 +691,92 @@ int mm_remove_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end)
 
     flags = spinlock_irqsave(&mm->lock);
     rc = vma_punch(mm, start, end);
+    if (rc == 0) {
+        for (virt_addr_t addr = start; addr < end; addr += PAGE_SIZE) {
+            phys_addr_t phys = vmm_unmap_page(mm->pgd, addr);
+
+            if (phys)
+                pmm_free_pages(phys_to_page(phys), 0);
+        }
+    }
     spinlock_unlock_irqrestore(&mm->lock, flags);
     return rc;
+}
+
+/*
+ * Change a protection range contained in one VMA. Metadata splits and resident
+ * PTE updates occur under the same address-space lock so another thread cannot
+ * fault a page using the old permissions between those operations.
+ */
+int mm_protect_vma(struct address_space *mm, virt_addr_t start,
+                   virt_addr_t end, uint32_t prot)
+{
+    struct vma *v, *middle = NULL, *tail = NULL;
+    u64 flags;
+
+    if (!mm || end <= start ||
+        !IS_ALIGNED(start, PAGE_SIZE) || !IS_ALIGNED(end, PAGE_SIZE) ||
+        start >= MM_USER_LIMIT || end > MM_USER_LIMIT)
+        return -EINVAL;
+
+    flags = spinlock_irqsave(&mm->lock);
+    v = mm_find_vma(mm, start);
+    if (!v || start < v->start || end > v->end) {
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+        return -EINVAL;
+    }
+
+    if (start > v->start) {
+        middle = vma_alloc();
+        if (!middle)
+            goto nomem;
+        vma_copy(middle, v);
+    }
+    if (end < v->end) {
+        tail = vma_alloc();
+        if (!tail)
+            goto nomem;
+        vma_copy(tail, v);
+    }
+
+    for (virt_addr_t addr = start; addr < end; addr += PAGE_SIZE)
+        vmm_protect_page(mm->pgd, addr, prot);
+
+    if (middle) {
+        middle->start = start;
+        middle->end = end;
+        middle->prot = prot;
+        v->end = start;
+        list_add(&middle->list, &v->list);
+        mm->vma_count++;
+        if (tail) {
+            tail->start = end;
+            list_add(&tail->list, &middle->list);
+            mm->vma_count++;
+            tail = NULL;
+        }
+        middle = NULL;
+    } else if (tail) {
+        tail->start = end;
+        v->end = end;
+        v->prot = prot;
+        list_add(&tail->list, &v->list);
+        mm->vma_count++;
+        tail = NULL;
+    } else {
+        v->prot = prot;
+    }
+
+    spinlock_unlock_irqrestore(&mm->lock, flags);
+    return 0;
+
+nomem:
+    if (middle)
+        vma_free(middle);
+    if (tail)
+        vma_free(tail);
+    spinlock_unlock_irqrestore(&mm->lock, flags);
+    return -ENOMEM;
 }
 
 virt_addr_t mm_find_free(struct address_space *mm, size_t len, size_t align)
@@ -782,6 +867,10 @@ struct address_space *current_mm(void)
  */
 static bool vma_allows(const struct vma *vma, uint64_t error_code)
 {
+    /* A PROT_NONE VMA must not turn its deliberate non-present PTE into a
+     * demand-zero allocation on the next access. */
+    if (!(vma->prot & (VM_READ | VM_WRITE | VM_EXEC)))
+        return false;
     if ((error_code & PF_WRITE) && !(vma->prot & VM_WRITE))
         return false;
     if ((error_code & PF_FETCH) && !(vma->prot & VM_EXEC))

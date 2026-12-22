@@ -41,7 +41,7 @@
 #define PTE_GLOBAL      (1ULL << 8)
 #define PTE_NX          (1ULL << 63)
 #define PTE_ADDR_MASK   0x000FFFFFFFFFF000ULL
-#define PTE_PROTNONE    (1ULL << 63)
+#define PTE_PROTNONE    (1ULL << 9) /* software marker for retained inaccessible pages */
 
 /* Address-space protection flags, matching the userspace PROT_* values. */
 #define VM_READ    0x1
@@ -146,6 +146,7 @@ struct vma {
 struct address_space {
     phys_addr_t pgd;
     spinlock_t lock;
+    spinlock_t brk_lock;       /* serializes concurrent brk() calls */
     struct list_head vma_list;
     uint64_t vma_count;
 
@@ -289,6 +290,7 @@ int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
 
 /* Unmap one page. Returns the physical frame that was mapped, or 0. */
 phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt);
+int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot);
 
 /*
  * Translate a virtual address through a PML4. Returns the physical address of
@@ -344,6 +346,8 @@ int mm_add_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
            uint32_t prot, uint32_t flags);
 
 int mm_remove_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+int mm_protect_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
+                   uint32_t prot);
 
 /* Find the VMA containing `addr`. Caller must hold mm->lock. */
 struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr);
