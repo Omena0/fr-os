@@ -157,19 +157,28 @@ int pthread_join(pthread_t thread, void **result)
     struct thread_control *control = (struct thread_control *)(uintptr_t)thread;
     uint32_t tid;
 
-    if (!control || thread < 65536u || thread == pthread_self())
+    if (!control || thread < 65536u || thread == pthread_self()) {
+        static const char message[] = "pthread_join: invalid handle\\n";
+        (void)write(2, message, sizeof(message) - 1);
         return EINVAL;
+    }
 
     while ((tid = __atomic_load_n(&control->tid, __ATOMIC_ACQUIRE)) != 0) {
         int err = futex_wait_word(&control->tid, tid);
 
-        if (err && err != EAGAIN && err != EINTR)
+        if (err && err != EAGAIN && err != EINTR) {
+            static const char message[] = "pthread_join: futex wait failed\\n";
+            (void)write(2, message, sizeof(message) - 1);
             return err;
+        }
     }
 
     int status = 0;
-    if (waitpid(control->kernel_tid, &status, 0) < 0)
+    if (waitpid(control->kernel_tid, &status, 0) < 0) {
+        static const char message[] = "pthread_join: waitpid failed\\n";
+        (void)write(2, message, sizeof(message) - 1);
         return errno ? errno : ESRCH;
+    }
     if (result)
         *result = control->result;
     if (control->tls_region)
