@@ -671,8 +671,16 @@ def run_boot(root, image, log, errlog, timeout, allow_tcg, extra_args,
                                     command_reached = True
                                     break
                                 if "==================== SUMMARY ====================" in text:
-                                    test_summary = _parse_summary(text)
-                                    break
+                                    parsed_summary = _parse_summary(text)
+                                    # The heading is written before the two
+                                    # counter lines. Do not stop the guest (or
+                                    # snapshot a partial summary) until both
+                                    # lines have actually reached the serial log.
+                                    if (parsed_summary is not None
+                                            and parsed_summary["suites"] is not None
+                                            and parsed_summary["tests"] is not None):
+                                        test_summary = parsed_summary
+                                        break
                                 time.sleep(0.05)
 
                     break
@@ -790,10 +798,12 @@ def print_runtime_tests(info, text):
         return "skip"
     print("=== Runtime tests ===")
 
-    # Print suite result lines found before the summary
+    # Print suite summaries and individual failure diagnostics. The
+    # latter are the only lines that identify the failing test and assertion;
+    # suppressing them made a failing CI run impossible to diagnose remotely.
     for i in range(summary_idx):
-        if "=== Suite " in lines[i]:
-            print(f"  {lines[i][:160]}")
+        if "=== Suite " in lines[i] or "[FAIL]" in lines[i]:
+            print(f"  {lines[i][:240]}")
 
     # Print the summary block
     for j in range(summary_idx, min(summary_idx + 4, len(lines))):
