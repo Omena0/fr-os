@@ -40,6 +40,7 @@ struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags)
     f->private = private;
     f->f_flags = flags;
     f->f_pos = 0;
+    spinlock_init(&f->pos_lock);
     refcount_set(&f->refs, 1);
     /* A synthetic inode. There is no filesystem yet, so the number only has
      * to be stable and distinct per open object, which the address is. */

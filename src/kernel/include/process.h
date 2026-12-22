@@ -13,6 +13,7 @@
 #include <types.h>
 #include <stdbool.h>
 #include <io.h>
+#include <spinlock.h>
 #include <list.h>
 #include <task.h>
 #include <vmm.h>
@@ -38,6 +39,7 @@ struct file_ops {
 
 struct file {
     u64 f_pos;
+    spinlock_t pos_lock;   /* serializes shared open-file-description offsets */
     u32 f_flags;
     refcount_t refs;
     const struct file_ops *ops;

@@ -214,10 +214,12 @@ static int frfs_lookup(const struct fs_inode *dir, const char *name,
         r = frfs_read_block(b, block);
         if (r < 0)
             return r;
-        if (within >= frfs.block_size)
-            break;
+        if (within > frfs.block_size - sizeof(*de))
+            return -EIO;
         de = (struct frfs_dirent *)(block + within);
-        if (de->rec_len < sizeof(*de) || within + de->rec_len > frfs.block_size)
+        if (de->rec_len < sizeof(*de) ||
+            de->rec_len > frfs.block_size - within ||
+            de->name_len > de->rec_len - sizeof(*de))
             return -EIO;
         if (de->ino && de->name_len == name_len &&
             memcmp(de->name, name, name_len) == 0)
@@ -389,16 +391,19 @@ static int fs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
         r = frfs_read_block(b, block);
         if (r < 0)
             return r;
+        if (within > frfs.block_size - sizeof(*de))
+            return -EIO;
         de = (struct frfs_dirent *)(block + within);
         if (de->rec_len < sizeof(*de) ||
-            within + de->rec_len > frfs.block_size)
+            de->rec_len > frfs.block_size - within ||
+            de->name_len > de->rec_len - sizeof(*de))
             return -EIO;
         if (de->ino == 0) {
             pos += de->rec_len;
             f->f_pos = pos;
             continue;
         }
-        if (sizeof(*out) + de->name_len > cap)
+        if (sizeof(*out) + (size_t)de->name_len + 1 > cap)
             return -EINVAL;
         out->d_ino = de->ino;
         out->d_off = (s64)(pos + de->rec_len);
@@ -410,6 +415,7 @@ static int fs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
         f->f_pos = pos + de->rec_len;
         return 1;
     }
+    f->f_pos = pos;
     return 0;
 }
 

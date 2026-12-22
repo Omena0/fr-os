@@ -523,10 +523,14 @@ static long sc_open(struct syscall_regs *r)
 {
     char path[256];
     u32 flags = (u32)arg1(r);
+    const u32 supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC |
+                          O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
     struct fs_inode in;
     struct file *f;
     int fd;
 
+    if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE)
+        return -EINVAL;
     if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
         return -EFAULT;
 
@@ -537,7 +541,18 @@ static long sc_open(struct syscall_regs *r)
          * where the caller can see why, rather than at the first write. */
         if ((flags & O_ACCMODE) != O_RDONLY)
             return -EROFS;
-        f = fs_open_inode(&in, flags);
+        if ((flags & O_EXCL) && (flags & O_CREAT))
+            return -EEXIST;
+        if (flags & O_TRUNC)
+            return -EROFS;
+
+        /*
+         * Creation, directory selection and close-on-exec are open-time
+         * controls, not file status flags. Keep only status flags in the
+         * shared open-file description and store CLOEXEC on the descriptor.
+         */
+        f = fs_open_inode(&in, flags & ~(O_CLOEXEC | O_DIRECTORY |
+                                         O_CREAT | O_EXCL | O_TRUNC));
         if (!f)
             return -ENOMEM;
         fd = fd_install(caller(), f);
@@ -545,7 +560,13 @@ static long sc_open(struct syscall_regs *r)
             file_put(f);
             return fd;
         }
-        file_get(f);
+        if (flags & O_CLOEXEC) {
+            long rc = fd_set_flags(caller(), fd, FD_CLOEXEC);
+            if (rc < 0) {
+                fd_close(caller(), fd);
+                return rc;
+            }
+        }
         return fd;
     }
     return -ENOENT;
@@ -636,8 +657,13 @@ static long file_read(struct task *t, int fd, u64 buf, size_t count)
         rc = 0;
     else if (user_write_range_prepare(t->mm, buf, count) < 0)
         rc = -EFAULT;
-    else
+    else if (fs_file_is_fs(f)) {
+        spinlock_acquire(&f->pos_lock);
         rc = file_io(t, f, buf, count, false);
+        spinlock_release(&f->pos_lock);
+    } else {
+        rc = file_io(t, f, buf, count, false);
+    }
 
     file_put(f);
     return rc;
@@ -678,14 +704,51 @@ static long sc_write(struct syscall_regs *r)
 static long sc_lseek(struct syscall_regs *r)
 {
     struct file *f = fd_get(caller(), (int)(s32)arg0(r));
+    s64 offset = (s64)arg1(r);
+    u64 base, target;
+    u32 whence = (u32)arg2(r);
     long rc;
 
     if (!f)
         return -EBADF;
-    if (arg2(r) != 0 && arg2(r) != 1 && arg2(r) != 2)
+    if (whence > 2) {
         rc = -EINVAL;
+        goto out;
+    }
+    if (!fs_file_is_fs(f)) {
+        rc = -ESPIPE;
+        goto out;
+    }
+
+    spinlock_acquire(&f->pos_lock);
+    if (whence == 0)
+        base = 0;
+    else if (whence == 1)
+        base = f->f_pos;
     else
-        rc = -ESPIPE; /* Current descriptors are not seekable. */
+        base = ((struct fs_inode *)f->private)->size;
+
+    if (offset < 0) {
+        u64 magnitude = (u64)(-(offset + 1)) + 1;
+        if (magnitude > base) {
+            spinlock_release(&f->pos_lock);
+            rc = -EINVAL;
+            goto out;
+        }
+        target = base - magnitude;
+    } else {
+        if ((u64)offset > 0x7fffffffffffffffULL - base) {
+            spinlock_release(&f->pos_lock);
+            rc = -EOVERFLOW;
+            goto out;
+        }
+        target = base + (u64)offset;
+    }
+
+    f->f_pos = target;
+    spinlock_release(&f->pos_lock);
+    rc = (long)target;
+out:
     file_put(f);
     return rc;
 }
@@ -814,12 +877,14 @@ static long sc_getdents(struct syscall_regs *r)
         return -ENOTDIR;
     }
 
+    spinlock_acquire(&f->pos_lock);
     while ((size_t)total < count) {
         struct kdirent *de = (struct kdirent *)buf;
         u64 saved = f->f_pos;
         int ret = f->ops->readdir(f, de, sizeof(buf));
 
         if (ret < 0) {
+            f->f_pos = saved;
             total = total ? total : ret;
             break;
         }
@@ -834,12 +899,14 @@ static long sc_getdents(struct syscall_regs *r)
             break;
         }
         if (copy_to_user(user + (u64)total, buf, de->d_reclen) < 0) {
+            f->f_pos = saved;
             total = total ? total : -EFAULT;
             break;
         }
         total += de->d_reclen;
     }
 
+    spinlock_release(&f->pos_lock);
     file_put(f);
     return total;
 }
