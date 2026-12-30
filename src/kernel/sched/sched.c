@@ -1078,7 +1078,7 @@ static void sched_wake_task(struct task *t, bool preempt_current)
                 __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
             if (__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) ||
                 (state != TASK_BLOCKED && state != TASK_NEW &&
-                 state != TASK_RUNNABLE)) {
+                 state != TASK_RUNNABLE && state != TASK_STOPPED)) {
                 spinlock_unlock_irqrestore(&global_lock, global_flags);
                 return;
             }
@@ -1106,7 +1106,7 @@ static void sched_wake_task(struct task *t, bool preempt_current)
         bool detached = __atomic_load_n(&t->detached, __ATOMIC_ACQUIRE);
         if (detached ||
             (state != TASK_BLOCKED && state != TASK_NEW &&
-             state != TASK_RUNNABLE)) {
+             state != TASK_RUNNABLE && state != TASK_STOPPED)) {
             spinlock_unlock_irqrestore(&rq->lock, flags);
             return;
         }
@@ -1164,6 +1164,11 @@ static void sched_wake_task(struct task *t, bool preempt_current)
 void sched_wake(struct task *t)
 {
     sched_wake_task(t, true);
+}
+
+void sched_wake_nopreempt(struct task *t)
+{
+    sched_wake_task(t, false);
 }
 
 void sched_interrupt_sleep(struct task *t)
@@ -1373,10 +1378,15 @@ void schedule(void)
 		 * happens to fire. Hand it the CPU to the idle task instead;
 		 * the wakeup that unblocks this task is what switches back.
 		 *
+		 * A stopped task (job control) is the same situation: the stop
+		 * must take the task off the CPU for the full SIGSTOP/SIGCONT
+		 * interval, and returning here would let the stopped task keep
+		 * running to its exit instead.
+		 *
 		 * A resumed task returns from context_switch() below; it does not
 		 * come through this no-next path.
 		 */
-		if (prev->state != TASK_BLOCKED)
+		if (prev->state != TASK_BLOCKED && prev->state != TASK_STOPPED)
 			return;
 		klog_emit(KLOG_DEBUG, "sched",
 			  "schedule: blocked prev pid=%u yields cpu to idle",

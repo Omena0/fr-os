@@ -98,9 +98,15 @@ What exists today, measured against the sections above:
   SIGTRAP) are raised by the exception layer and take the same path.
 - **Default actions.** Terminate for most signals; the process then reports the
   signal number through `wait4` (`WIFSIGNALED`, `WTERMSIG`). Ignored by default:
-  SIGCHLD, SIGCONT, SIGURG, SIGWINCH. The stop signals (SIGSTOP, SIGTSTP,
-  SIGTTIN, SIGTTOU) are also ignored by default, because there is no job control
-  yet.
+  SIGCHLD, SIGURG, SIGWINCH. The stop signals (SIGSTOP, SIGTSTP, SIGTTIN,
+  SIGTTOU) default to stopping the task; SIGCONT resumes a stopped task and,
+  for a running task, is a no-op discard.
+- **Stop and continue.** A stop-default signal (SIGSTOP, or a caught-able stop
+  with the default disposition) parks the task off the CPU in `TASK_STOPPED`;
+  the task reports the stop through `wait4` with `WUNTRACED` (status
+  `WIFSTOPPED`/`WSTOPSIG`) and stays stopped until a SIGCONT. SIGCONT wakes it,
+  `wait4(... WCONTINUED)` reports the resume, and continue drops any pending
+  stop signals. SIGKILL wakes a stopped task so it can be terminated.
 - **Handlers.** A handler is entered with its return address set to the libc
   restorer, which issues `rt_sigreturn`. The handler's signal is blocked during
   the call unless `SA_NODEFER`; `sa_mask` is added to the mask; `SA_RESETHAND`
@@ -126,7 +132,10 @@ Not implemented yet, so the sections above are not yet true for these:
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
   and the old mask, plus (for `SA_SIGINFO`) a staged `siginfo_t` and an opaque
   context. It has no `sigframe.sa`, `ucontext_t` fields or guard word.
-- **Job control.** Stop and continue are not implemented.
+- **TTY job control.** Stop/continue signals work, and `wait4` reports them, but
+  the terminal does not yet deliver stop signals (`ISIG` on ^Z/^C), and there is
+  no foreground-process-group tracking (`tcsetpgrp`/`TIOCSPGRP`), so the tty
+  never sends SIGTTIN/SIGTTOU/SIGTSTP on its own.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
   is a single pending bit, and `siginfo_t.si_value` does not exist.
 - **Other sending calls.** `tkill(tid, sig)` targets one live thread, accepts

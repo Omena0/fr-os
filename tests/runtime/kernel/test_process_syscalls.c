@@ -638,6 +638,64 @@ static int test_siginfo_handlers(void) {
     return TEST_PASS;
 }
 
+static int test_wait4_stop_continue(void) {
+    pid_t pid;
+    int wstatus = 0;
+    long r;
+
+    pid = (pid_t)syscall1(SYS_fork, 0);
+    TEST_ASSERT(pid >= 0, "fork should not fail");
+    if (pid == 0) {
+        /* Stop ourselves; after SIGCONT, stay alive briefly so the parent can
+         * observe the continuation, then exit 9. */
+        raise(SIGSTOP);
+        for (int i = 0; i < 300; i++) {
+            struct timespec d = { 0, 1000000 };
+
+            nanosleep(&d, NULL);
+        }
+        syscall1(SYS_exit, 9);
+    }
+
+    /* Without WUNTRACED a stopped child is not a reportable event, even with
+     * WNOHANG. (Whatever the child's state, this must not fail or hang.) */
+    r = syscall4(SYS_wait4, pid, (long)&wstatus, WNOHANG, 0);
+    TEST_ASSERT(r == 0 || r == pid,
+                "WNOHANG wait4 must report nothing or an exit, never an error");
+
+    /* WUNTRACED blocks until the child stops and then reports the stop once. */
+    memset(&wstatus, 0, sizeof(wstatus));
+    r = syscall4(SYS_wait4, pid, (long)&wstatus, WUNTRACED, 0);
+    TEST_ASSERT_EQ(r, pid, "wait4(WUNTRACED) should report the stopped child");
+    TEST_ASSERT_EQ(wstatus & 0xFF, 0x7F,
+                "the status should say the child stopped");
+    TEST_ASSERT_EQ(WSTOPSIG(wstatus), SIGSTOP,
+                   "the stopping signal should be SIGSTOP");
+
+    /* A second WUNTRACED wait must not repeat the same stop. */
+    memset(&wstatus, 0, sizeof(wstatus));
+    wstatus = 0x01010101;   /* poison: it must be left untouched */
+    r = syscall4(SYS_wait4, pid, (long)&wstatus, WUNTRACED | WNOHANG, 0);
+    TEST_ASSERT_EQ(r, 0, "the stop should not be reported twice");
+    TEST_ASSERT_EQ(wstatus, 0x01010101, "no report means no status write");
+
+    /* Continue the child; WCONTINUED reports the resume. */
+    TEST_ASSERT_EQ(kill(pid, SIGCONT), 0, "SIGCONT should succeed");
+    memset(&wstatus, 0, sizeof(wstatus));
+    r = syscall4(SYS_wait4, pid, (long)&wstatus, WCONTINUED, 0);
+    TEST_ASSERT_EQ(r, pid, "wait4(WCONTINUED) should report the continued child");
+    TEST_ASSERT(WIFCONTINUED(wstatus), "the status should say the child continued");
+
+    /* The child runs to its exit; reap it. */
+    memset(&wstatus, 0, sizeof(wstatus));
+    r = syscall4(SYS_wait4, pid, (long)&wstatus, 0, 0);
+    TEST_ASSERT_EQ(r, pid, "wait4 should reap the child");
+    TEST_ASSERT(WIFEXITED(wstatus), "the child should have exited normally");
+    TEST_ASSERT_EQ(WEXITSTATUS(wstatus), 9, "the child should exit 9");
+
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -1060,6 +1118,7 @@ struct test_suite test_process_syscalls = {
         { "blocking_read_interrupted_by_signal", test_blocking_read_interrupted_by_signal, false },
         { "sigaltstack_runs_on_alt", test_sigaltstack_runs_on_alt, false },
         { "siginfo_handlers", test_siginfo_handlers, false },
+        { "wait4_stop_continue", test_wait4_stop_continue, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -1120,5 +1179,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 66,
+    .num_cases = 67,
 };

@@ -163,6 +163,12 @@ void sched_block_current(void);
 /* Make a blocked task runnable again, with the I/O boost applied. */
 void sched_wake(struct task *t);
 
+/* Like sched_wake, but never preempts the current task. Used when the waker
+ * must stay on the CPU until it has published its own new state (e.g. a task
+ * stopping itself and waking its parent: preempting here lets the parent
+ * rescan before the stop is visible and lose the wakeup). */
+void sched_wake_nopreempt(struct task *t);
+
 /* Put a fresh or reparented task on a run queue. */
 void sched_add(struct task *t);
 

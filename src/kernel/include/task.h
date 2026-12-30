@@ -105,6 +105,7 @@ typedef enum {
     TASK_RUNNABLE,     /* on a run queue, waiting for the CPU */
     TASK_RUNNING,      /* the task on this CPU right now */
     TASK_BLOCKED,      /* sleeping on a timer, I/O, or a child */
+    TASK_STOPPED,      /* stopped by SIGSTOP/TSTP/TTIN/TTOU; SIGCONT resumes */
     TASK_ZOMBIE,       /* exited, exit status not yet reaped */
     TASK_DEAD,         /* reaped or detached; the object is on its way out */
 } task_state_t;
@@ -398,6 +399,14 @@ struct task {
     u32 ss_flags;
     /* Signal that ended the process, or 0. wait4 reports it as a signal death. */
     int term_signal;
+    /* Stop/continue state for job control. stop_signal is the signal that
+     * stopped the task (wait4's WIFSTOPPED status); stop_reported is set once
+     * wait4(WUNTRACED) has reported the stop, and continue_pending announces
+     * a SIGCONT that WCONTINUED has not yet reported. task_alloc zeroes all
+     * three. */
+    int stop_signal;
+    bool stop_reported;
+    bool continue_pending;
     /* A redirect recorded by signal delivery on an interrupt exit. The exit
      * path copies it into the CPU-saved frame; dispatch never writes the frame. */
     struct sig_resume sig_resume;

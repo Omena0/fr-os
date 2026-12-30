@@ -657,6 +657,10 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
 
     for (;;) {
         struct task *reaped = NULL;
+        struct task *stopped = NULL;
+        struct task *continued = NULL;
+        int report_status = 0;
+        u32 report_pid = 0;
 
         u64 flags = spinlock_irqsave(&task_all_lock);
         struct list_head *pos;
@@ -674,6 +678,35 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
             reaped = c;
             break;
         }
+
+        /* An exit beats a stop or a continue: report a zombie first. Only when
+         * no child is ready to reap, report a WUNTRACED stop or a WCONTINUED
+         * resume. These do not remove the child; they latch the event so it is
+         * reported once per stop/continue. */
+        if (!reaped) {
+            list_for_each(pos, &me->children) {
+                struct task *c = list_entry(pos, struct task, sibling);
+
+                if (!child_matches(me, c, pid))
+                    continue;
+                if ((options & WUNTRACED) && c->state == TASK_STOPPED &&
+                    !c->stop_reported) {
+                    c->stop_reported = true;
+                    report_status = ((c->stop_signal & 0x7f) << 8) | 0x7f;
+                    report_pid = (u32)c->pid;
+                    stopped = c;
+                    break;
+                }
+                if ((options & WCONTINUED) && c->continue_pending &&
+                    c->state != TASK_STOPPED && c->state != TASK_ZOMBIE) {
+                    c->continue_pending = false;
+                    report_status = 0xffff;
+                    report_pid = (u32)c->pid;
+                    continued = c;
+                    break;
+                }
+            }
+        }
         /*
          * Stay under task_all_lock until the task is off the run queue. A
          * child that becomes a zombie between the scan above and
@@ -682,7 +715,7 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
          * wake it. task_exit_current() takes the same lock before walking
          * the children, so this closes the window.
          */
-        if (!reaped && !(options & WNOHANG)) {
+        if (!reaped && !stopped && !continued && !(options & WNOHANG)) {
             /*
              * A pending, unblocked signal with an action interrupts the
              * wait, exactly as it interrupts a nanosleep. Check before and
@@ -709,6 +742,33 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
             continue;
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+        if (stopped || continued) {
+            /* WUNTRACED (stop) or WCONTINUED (resume) report. The child is
+             * not reaped; only its event is latched, so the next stop/continue
+             * is reported again. */
+            int status = report_status;
+            u32 rp = report_pid;
+
+            if (wstatus) {
+                long rc = copy_to_user(wstatus, &status, sizeof(status));
+
+                if (rc < 0) {
+                    u64 restore_flags = spinlock_irqsave(&task_all_lock);
+
+                    if (stopped)
+                        stopped->stop_reported = false;
+                    else
+                        continued->continue_pending = true;
+                    spinlock_unlock_irqrestore(&task_all_lock, restore_flags);
+                    return rc;
+                }
+            }
+            klog_emit(KLOG_DEBUG, "process",
+                      "sys_wait4: reported pid=%u status=%#x %s",
+                      rp, status, stopped ? "stopped" : "continued");
+            return (long)rp;
+        }
 
         if (reaped) {
             /*

@@ -77,8 +77,11 @@ extern pid_t  wait4(pid_t pid, int *wstatus, int options, void *rusage);
 #define WCONTINUED  8
 #define WIFEXITED(wstatus)   (((wstatus) & 0xFF) == 0)
 #define WEXITSTATUS(wstatus)  (((wstatus) & 0xFF00) >> 8)
-#define WIFSIGNALED(wstatus)  (((wstatus) & 0xFF) > 0 && ((wstatus) & 0xFF) <= 0x7F)
+#define WIFSIGNALED(wstatus)  (((wstatus) & 0x7F) > 0 && ((wstatus) & 0x7F) < 0x7F)
 #define WTERMSIG(wstatus)     ((wstatus) & 0x7F)
+#define WIFSTOPPED(wstatus)   (((wstatus) & 0xFF) == 0x7F)
+#define WSTOPSIG(wstatus)     (((wstatus) >> 8) & 0xFF)
+#define WIFCONTINUED(wstatus) ((wstatus) == 0xFFFF)
 
 extern void    _exit(int status) __attribute__((noreturn));
 

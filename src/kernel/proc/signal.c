@@ -6,6 +6,7 @@
  * action happens when the task returns to user mode.
  */
 #include <types.h>
+#include <klog.h>
 #include <kstring.h>
 #include <task.h>
 #include <sched.h>
@@ -67,16 +68,27 @@ static bool sig_is_fault(int sig)
     return (SIG_BIT(sig) & SIG_FAULT_MASK) != 0;
 }
 
-/* Default action is ignore for these. There is no job control yet, so the
- * stop signals are ignored too, rather than stopping a process nothing can
- * continue. */
+/* Default action is ignore for these. SIGCHLD, SIGURG and SIGWINCH are the
+ * classic ignore-by-default signals. The stop and continue signals are *not* in
+ * this list: SIGCONT's default resumes a stopped task, and the stop signals'
+ * default stops the task (handled separately in signal_deliver). */
 static bool sig_default_ignored(int sig)
 {
     switch (sig) {
     case SIGCHLD:
-    case SIGCONT:
     case SIGURG:
     case SIGWINCH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Default action is to stop the task (job control). SIGSTOP is uncatchable;
+ * the others can be caught, in which case they run a handler instead. */
+static bool sig_stops_default(int sig)
+{
+    switch (sig) {
     case SIGSTOP:
     case SIGTSTP:
     case SIGTTIN:
@@ -132,6 +144,47 @@ void signal_send(struct task *t, int sig)
 {
     if (!t || !sig_in_range(sig))
         return;
+
+    /* A stopped task cannot run delivery, so signals that must act on it now
+     * have to reach it: SIGCONT resumes it (and is then delivered for its
+     * handler, or discarded by the default action), and SIGKILL wakes it so
+     * delivery can terminate it. */
+    if (sig == SIGCONT || sig == SIGKILL) {
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED) {
+            int wake_parent = 0;
+
+            if (sig == SIGCONT) {
+                /* Continue discards pending stop signals, as POSIX requires. */
+                __atomic_fetch_and(&t->sig_pending,
+                                   ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
+                                     SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)),
+                                   __ATOMIC_SEQ_CST);
+                t->stop_signal = 0;
+                t->continue_pending = true;
+            }
+            if (t->parent && t->parent != t) {
+                struct task *p = task_find_by_pid(t->parent->pid);
+
+                if (p) {
+                    if (p->state == TASK_BLOCKED)
+                        wake_parent = 1;
+                    task_put(p);
+                }
+            }
+            __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+            sched_wake(t);
+            if (wake_parent && t->parent && t->parent != t) {
+                struct task *p = task_find_by_pid(t->parent->pid);
+
+                if (p) {
+                    sched_wake(p);
+                    task_put(p);
+                }
+            }
+            return;
+        }
+    }
+
     __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
     if (signal_has_unblocked_action(t)) {
         if (t->sleeping) {
@@ -257,6 +310,58 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     *r->rflags &= ~RFLAGS_DF;
 }
 
+/*
+ * Stop the current task (the default action of SIGSTOP, SIGTSTP, SIGTTIN and
+ * SIGTTOU). Publish the stop state, wake a parent blocked in wait4 so it can
+ * report WUNTRACED, then go off the CPU. This function returns only when a
+ * SIGCONT (or SIGKILL) resumes the task; the caller then treats delivery as
+ * complete for the stop signal.
+ */
+static void sig_stop_current(struct task *t, int sig)
+{
+    struct task *parent = NULL;
+    int parent_state = -1;
+    u64 flags;
+
+    /*
+     * Publish the stopped state and take the child off the run queue under
+     * task_all_lock, exactly like task_exit_current() publishes a zombie.
+     * Only then wake a parent blocked in wait4. If the parent is woken
+     * first, it rescans while this task is still TASK_RUNNING, re-blocks,
+     * and this later STOPPED publication never wakes it again — a lost
+     * wakeup that leaves the child stopped-but-unreported forever.
+     */
+    flags = spinlock_irqsave(&task_all_lock);
+    t->stop_signal = sig;
+    t->stop_reported = false;
+    __atomic_store_n(&t->state, TASK_STOPPED, __ATOMIC_RELEASE);
+    sched_remove(t);
+    klog_emit(KLOG_WARN, "signal", "STOPTRACE: stopping pid=%u sig=%d parent=%p",
+              t->pid, sig, (void *)t->parent);
+    if (t->parent && t->parent != t) {
+        struct list_head *pos;
+
+        list_for_each(pos, &task_all_list) {
+            struct task *c = list_entry(pos, struct task, all_node);
+
+            if (c == t->parent && !c->reaped) {
+                parent = c;
+                task_get(parent);
+                parent_state = (int)parent->state;
+                break;
+            }
+        }
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+    if (parent && parent_state == TASK_BLOCKED)
+        sched_wake_nopreempt(parent);
+    if (parent)
+        task_put(parent);
+
+    schedule();
+}
+
 static bool signal_deliver(struct sig_regs *r)
 {
     struct task *t = current_task();
@@ -273,9 +378,21 @@ static bool signal_deliver(struct sig_regs *r)
         __atomic_fetch_and(&t->sig_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
         ka = &t->sig_actions[sig];
 
+        /* SIGCONT's default on a running task is to discard it. A stopped
+         * task is already resumed at send time (signal_send), so the bit here
+         * is only ever a "nothing to do" for a running task, or a handler. */
+        if (sig == SIGCONT &&
+            (ka->sa_handler == SIGACT_DFL || ka->sa_handler == SIGACT_IGN))
+            continue;
+
         if (ka->sa_handler == SIGACT_IGN && !sig_is_fault(sig))
             continue;
         if (ka->sa_handler == SIGACT_DFL || ka->sa_handler == SIGACT_IGN) {
+            if (!sig_is_fault(sig) && sig_stops_default(sig)) {
+                sig_stop_current(t, sig);
+                /* We only get here again after SIGCONT resumed us. */
+                return false;
+            }
             if (!sig_is_fault(sig) && sig_default_ignored(sig))
                 continue;
             sig_terminate(t, sig);
