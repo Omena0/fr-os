@@ -180,6 +180,7 @@ List of rules explicitly specified by the user:
   will be implemented at some point. It will be A LOT easier to create new systems if all
   the existing systems are ready for it.
 - Don't be lazy in general. This is a big project, I know. It won't finish itself.
+- Take pride in writing beautiful code.
 
 ## Kernel conventions
 
