@@ -13,6 +13,7 @@
 #define UAPI_SIGNAL_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #define NSIG 65
 
@@ -75,5 +76,21 @@ struct kernel_sigaction {
     uint64_t sa_restorer;
     uint64_t sa_mask;
 };
+
+/* sigaltstack(2). Mirrors Linux's stack_t layout so ported libc works. */
+#define SS_ONSTACK  1u
+#define SS_DISABLE  2u
+
+/* The minimum and default signal stack sizes from <signal.h>/<bits/sigstack.h>. */
+#define MINSIGSTKSZ 4096u
+#define SIGSTKSZ    8192u
+
+struct sigaltstack {
+    void    *ss_sp;
+    int      ss_flags;
+    size_t   ss_size;
+};
+
+typedef struct sigaltstack stack_t;
 
 #endif /* UAPI_SIGNAL_H */

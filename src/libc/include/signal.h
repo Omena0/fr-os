@@ -40,6 +40,7 @@ sighandler_t signal(int sig, sighandler_t handler);
 int kill(pid_t pid, int sig);
 int tkill(pid_t tid, int sig);
 int raise(int sig);
+int sigaltstack(const stack_t *ss, stack_t *oss);
 
 #ifdef __cplusplus
 }

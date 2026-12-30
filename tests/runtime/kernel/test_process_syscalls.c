@@ -511,8 +511,91 @@ static int test_blocking_read_interrupted_by_signal(void) {
     TEST_ASSERT_EQ(wr, pid, "wait4 should collect the interrupted reader");
     TEST_ASSERT(WIFEXITED(status), "the reader should exit normally");
     TEST_ASSERT_EQ(WEXITSTATUS(status), 0,
-                   "blocking read should return EINTR when interrupted by a signal");
+                    "blocking read should return EINTR when interrupted by a signal");
     restore_default(SIGUSR1);
+    return TEST_PASS;
+}
+
+static volatile int alt_hits;
+static volatile uintptr_t alt_handler_sp;
+
+static void alt_stack_handler(int sig)
+{
+    (void)sig;
+    volatile uintptr_t probe = (uintptr_t)&probe;
+
+    alt_handler_sp = probe;
+    alt_hits++;
+}
+
+static int test_sigaltstack_runs_on_alt(void)
+{
+    static unsigned char alt_storage[SIGSTKSZ] __attribute__((aligned(16)));
+    struct sigaction act;
+    stack_t ss, oss;
+
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = alt_stack_handler;
+    act.sa_flags = SA_ONSTACK;
+    sigemptyset(&act.sa_mask);
+    TEST_ASSERT_EQ(sigaction(SIGUSR2, &act, 0), 0,
+                   "installing an SA_ONSTACK handler should succeed");
+
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_sp = alt_storage;
+    ss.ss_size = sizeof(alt_storage);
+    ss.ss_flags = 0;
+    TEST_ASSERT_EQ(sigaltstack(&ss, NULL), 0,
+                   "sigaltstack should accept the alternate stack");
+
+    memset(&oss, 0, sizeof(oss));
+    TEST_ASSERT_EQ(sigaltstack(NULL, &oss), 0, "sigaltstack query should succeed");
+    TEST_ASSERT_EQ((uintptr_t)oss.ss_sp, (uintptr_t)alt_storage,
+                   "query should return the configured stack");
+    TEST_ASSERT_EQ(oss.ss_size, sizeof(alt_storage),
+                   "query should return the configured size");
+    TEST_ASSERT_EQ(oss.ss_flags, 0,
+                   "the task is not on the alternate stack yet");
+
+    alt_hits = 0;
+    alt_handler_sp = 0;
+    TEST_ASSERT_EQ(raise(SIGUSR2), 0, "raise should deliver the signal");
+    TEST_ASSERT_EQ(alt_hits, 1, "the SA_ONSTACK handler should run once");
+    TEST_ASSERT(alt_handler_sp >= (uintptr_t)alt_storage &&
+                alt_handler_sp < (uintptr_t)alt_storage + sizeof(alt_storage),
+                "the SA_ONSTACK handler should have run on the alternate stack");
+
+    memset(&oss, 0, sizeof(oss));
+    TEST_ASSERT_EQ(sigaltstack(NULL, &oss), 0, "second query should succeed");
+    TEST_ASSERT_EQ(oss.ss_flags, 0,
+                   "SS_ONSTACK should clear once the handler returns");
+
+    /* A handler without SA_ONSTACK must keep running on the main stack. */
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = alt_stack_handler;
+    act.sa_flags = 0;
+    sigemptyset(&act.sa_mask);
+    TEST_ASSERT_EQ(sigaction(SIGUSR2, &act, 0), 0,
+                   "installing a plain handler should succeed");
+    alt_handler_sp = 0;
+    TEST_ASSERT_EQ(raise(SIGUSR2), 0, "raise should deliver the signal");
+    TEST_ASSERT(alt_handler_sp != 0 &&
+                (alt_handler_sp < (uintptr_t)alt_storage ||
+                 alt_handler_sp >= (uintptr_t)alt_storage + sizeof(alt_storage)),
+                "a plain handler should run on the main stack, not the alternate");
+
+    /* Restore the default and disable the alternate stack. */
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = SIG_DFL;
+    TEST_ASSERT_EQ(sigaction(SIGUSR2, &act, 0), 0, "restoring SIGUSR2 should succeed");
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_flags = SS_DISABLE;
+    TEST_ASSERT_EQ(sigaltstack(&ss, NULL), 0, "disabling the alt stack should succeed");
+    memset(&oss, 0, sizeof(oss));
+    TEST_ASSERT_EQ(sigaltstack(NULL, &oss), 0, "query after disable should succeed");
+    TEST_ASSERT_EQ(oss.ss_flags & SS_DISABLE, SS_DISABLE,
+                   "a disabled alternate stack should report SS_DISABLE");
+
     return TEST_PASS;
 }
 
@@ -936,6 +1019,7 @@ struct test_suite test_process_syscalls = {
         { "nanosleep_interrupted_by_signal", test_nanosleep_interrupted_by_signal, false },
         { "wait4_interrupted_by_signal", test_wait4_interrupted_by_signal, false },
         { "blocking_read_interrupted_by_signal", test_blocking_read_interrupted_by_signal, false },
+        { "sigaltstack_runs_on_alt", test_sigaltstack_runs_on_alt, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -996,5 +1080,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 64,
+    .num_cases = 65,
 };

@@ -11,6 +11,7 @@ extern int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset);
 extern int sys_rt_sigpending(sigset_t *set);
 extern int sys_kill(pid_t pid, int sig);
 extern int sys_tkill(pid_t tid, int sig);
+extern int sys_sigaltstack(const stack_t *ss, stack_t *oss);
 extern void __restore_rt(void);
 extern pid_t getpid(void);
 
@@ -127,4 +128,9 @@ int tkill(pid_t tid, int sig)
 int raise(int sig)
 {
     return kill(getpid(), sig);
+}
+
+int sigaltstack(const stack_t *ss, stack_t *oss)
+{
+    return sys_sigaltstack(ss, oss);
 }

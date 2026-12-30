@@ -82,6 +82,7 @@
 #define SYS_get_tls_size   28u
 #define SYS_get_init_cmd   29u
 #define SYS_tkill          30u
+#define SYS_sigaltstack    31u
 
 /* Memory management. */
 #define SYS_mmap         32u

@@ -105,19 +105,22 @@ What exists today, measured against the sections above:
   restorer, which issues `rt_sigreturn`. The handler's signal is blocked during
   the call unless `SA_NODEFER`; `sa_mask` is added to the mask; `SA_RESETHAND`
   restores the default disposition on entry.
+- **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
+  remaining interval, and delivers the handler. A blocking `wait4` is woken by a
+  signal and returns `EINTR` (a caught signal interrupts the wait, as in POSIX
+  without `SA_RESTART`). A blocking console `read` is likewise woken and returns
+  `EINTR`; the tty clears its reader claim and the caller re-reads after the
+  handler.
+- **Alternate signal stack.** `sigaltstack` sets the per-task alternate stack,
+  and `SA_ONSTACK` handlers run on it with `SS_ONSTACK` reported while on it.
+  `sigaltstack` rejects changes while the task is executing a handler there and
+  reports `SS_DISABLE` once disabled.
 
 Not implemented yet, so the sections above are not yet true for these:
 
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
   and the old mask. It has no `sigframe.sa`, `siginfo_t`, `ucontext_t` or guard
   word, so `SA_SIGINFO` handlers receive no `siginfo_t`.
-- **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
-  remaining interval, and delivers the handler. A blocking `wait4` is now woken
-  by a signal and returns `EINTR` (a caught signal interrupts the wait, as in
-  POSIX without `SA_RESTART`). A blocking console `read` is likewise woken and
-  returns `EINTR`; the tty clears its reader claim and the caller re-reads
-  after the handler.
-- **`sigaltstack`, `SA_ONSTACK`.** Handlers always run on the interrupted stack.
 - **Job control.** Stop and continue are not implemented.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
   is a single pending bit, and `siginfo_t.si_value` does not exist.

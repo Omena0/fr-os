@@ -153,12 +153,32 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     struct sig_saved s;
     u64 handler = ka->sa_handler;
     u64 restorer = ka->sa_restorer;
-    u64 top, frame, entry_sp;
+    u64 base, top, frame, entry_sp;
+    bool on_alt = false;
 
     if (!(ka->sa_flags & SA_RESTORER) || restorer == 0)
         sig_terminate(t, SIGSEGV);
     if (*r->rsp < SIG_RED_ZONE + SIG_FRAME_BYTES + 8)
         sig_terminate(t, SIGSEGV);
+
+    /* SA_ONSTACK runs the handler on the task's alternate stack when it is
+     * configured and the task is not already running a handler there. Once we
+     * are on the alternate stack, *r->rsp already points into it, so a nested
+     * delivery keeps growing down through it rather than re-entering the top. */
+    base = *r->rsp;
+    if ((ka->sa_flags & SA_ONSTACK) && t->ss_size && t->ss_sp &&
+        !(t->ss_flags & SS_ONSTACK)) {
+        base = t->ss_sp + t->ss_size;
+        on_alt = true;
+    }
+    top = (base - SIG_RED_ZONE) & ~0xFULL;
+    frame = top - SIG_FRAME_BYTES;
+    entry_sp = frame - 8;
+    if (on_alt) {
+        if (frame < t->ss_sp || entry_sp < t->ss_sp)
+            sig_terminate(t, SIGSEGV);
+        t->ss_flags |= SS_ONSTACK;
+    }
 
     s.rax = *r->rax;
     s.rdi = *r->rdi;
@@ -176,9 +196,6 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
 
     /* The handler is entered as if called: its return address (the restorer)
      * sits at entry_sp, and entry_sp + 8 is the saved context. */
-    top = (*r->rsp - SIG_RED_ZONE) & ~0xFULL;
-    frame = top - SIG_FRAME_BYTES;
-    entry_sp = frame - 8;
 
     if (copy_to_user(frame, &s, sizeof(s)) < 0)
         sig_terminate(t, SIGSEGV);
@@ -328,7 +345,61 @@ long sys_rt_sigreturn(struct syscall_regs *regs)
     regs->r11 = regs->rflags;
     regs->rsp = s.rsp;
     t->sig_mask = s.blocked & ~SIG_UNBLOCKABLE;
+    /* Leaving a handler that ran on the alternate stack. */
+    t->ss_flags &= ~SS_ONSTACK;
     return (long)s.rax;
+}
+
+long sys_sigaltstack(const struct sigaltstack *user_ss,
+                     const struct sigaltstack *user_oss)
+{
+    struct task *t = current_task();
+    struct sigaltstack nss;
+    struct sigaltstack oss;
+
+    if (!t)
+        return -ESRCH;
+
+    oss.ss_sp = (void *)(uintptr_t)t->ss_sp;
+    oss.ss_size = (size_t)t->ss_size;
+    oss.ss_flags = (int)(t->ss_flags & SS_ONSTACK);
+    if (!t->ss_sp && !t->ss_size)
+        oss.ss_flags |= SS_DISABLE;
+
+    if (user_oss) {
+        if (copy_to_user((u64)(uintptr_t)user_oss, &oss, sizeof(oss)) < 0)
+            return -EFAULT;
+    }
+
+    if (!user_ss)
+        return 0;
+
+    if (copy_from_user(&nss, (u64)(uintptr_t)user_ss, sizeof(nss)) < 0)
+        return -EFAULT;
+
+    if (nss.ss_flags == SS_DISABLE) {
+        /* Cannot disable or replace the stack we are currently running on. */
+        if (t->ss_flags & SS_ONSTACK)
+            return -EPERM;
+        t->ss_sp = 0;
+        t->ss_size = 0;
+        t->ss_flags = 0;
+        return 0;
+    }
+    if (nss.ss_flags != 0)
+        return -EINVAL;
+    if (t->ss_flags & SS_ONSTACK)
+        return -EPERM;
+    if (!nss.ss_sp || nss.ss_size < MINSIGSTKSZ)
+        return -EINVAL;
+    if ((uintptr_t)nss.ss_sp > USER_ADDR_LIMIT ||
+        nss.ss_size > USER_ADDR_LIMIT - (uintptr_t)nss.ss_sp)
+        return -EINVAL;
+
+    t->ss_sp = (u64)(uintptr_t)nss.ss_sp;
+    t->ss_size = nss.ss_size;
+    t->ss_flags = 0;
+    return 0;
 }
 
 static bool sig_may_send(const struct task *from, const struct task *to)

@@ -390,6 +390,12 @@ struct task {
     struct kernel_sigaction sig_actions[NSIG];
     u64 sig_mask;
     u64 sig_pending;
+    /* Alternate signal stack (sigaltstack). Zeroed by task_alloc: the default
+     * is "no alternate stack". SS_ONSTACK in ss_flags records that the task is
+     * currently executing a handler on it. */
+    u64 ss_sp;
+    u64 ss_size;
+    u32 ss_flags;
     /* Signal that ended the process, or 0. wait4 reports it as a signal death. */
     int term_signal;
     /* A redirect recorded by signal delivery on an interrupt exit. The exit
