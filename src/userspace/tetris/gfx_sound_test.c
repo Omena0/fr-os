@@ -30,6 +30,7 @@ int main(void)
 {
     int old_flags;
     long start = now_ms();
+    unsigned long frame = 0;
 
     if (gfx_open(&canvas) < 0) {
         return 1;
@@ -73,6 +74,7 @@ int main(void)
 
         if (gfx_present(&canvas) < 0)
             break;
+        printf("gfx_sound_test: frame=%lu x=%d\n", frame++, x);
 
         struct timespec ts = { 0, 16 * 1000000L };
         nanosleep(&ts, NULL);
