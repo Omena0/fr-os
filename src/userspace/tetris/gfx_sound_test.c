@@ -29,8 +29,7 @@ static long now_ms(void)
 int main(void)
 {
     int old_flags;
-    long last = now_ms();
-    int frame = 0;
+    long start = now_ms();
 
     if (gfx_open(&canvas) < 0) {
         return 1;
@@ -56,23 +55,24 @@ int main(void)
     sound_init(22050);
     sound_play(notes, sizeof(notes) / sizeof(notes[0]), true);
 
-    while (frame < 600) {
-        long now = now_ms();
-        int elapsed = (int)(now - last);
-        last = now;
+    while (now_ms() - start < 15000) {
+        long elapsed = now_ms() - start;
+        int max_x = (int)canvas.width - 40;
+        int x = 0;
 
-        gfx_clear(&canvas, color);
-        
-        int x = (frame * 2) % canvas.width;
-        gfx_fill_rect(&canvas, x, canvas.height / 2 - 20, 40, 40, 
-                      gfx_rgb(&canvas, 255, 100, 100));
-        
-        int present_rc = gfx_present(&canvas);
-        if (present_rc < 0) {
-            break;
+        if (max_x > 0) {
+            long travel = elapsed * 720 / 1000;
+            long cycle = (long)max_x * 2;
+            long phase = travel % cycle;
+            x = (int)(phase <= max_x ? phase : cycle - phase);
         }
 
-        frame++;
+        gfx_clear(&canvas, color);
+        gfx_fill_rect(&canvas, x, (int)canvas.height / 2 - 20, 40, 40,
+                      gfx_rgb(&canvas, 255, 100, 100));
+
+        if (gfx_present(&canvas) < 0)
+            break;
 
         struct timespec ts = { 0, 16 * 1000000L };
         nanosleep(&ts, NULL);
