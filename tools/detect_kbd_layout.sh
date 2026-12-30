@@ -50,6 +50,6 @@ if [ -z "$layout" ]; then
 fi
 
 # 5. Anything else is the US layout this kernel used to hard-code.
-[ -n "$layout" ] || layout=us
+[ -n "$layout" ] || layout=fi
 
 printf '%s\n' "$layout"
