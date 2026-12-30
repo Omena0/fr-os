@@ -19,6 +19,18 @@
 #include <unistd.h>
 #include "lineedit.h"
 
+/* Command history. A small fixed ring of complete lines; Up/Down walk it, and
+ * the in-progress line is parked in a draft slot while walking so Down past
+ * the newest entry brings it back. */
+#define HIST_MAX       32
+#define HIST_LINE_MAX  512
+
+static char hist[HIST_MAX][HIST_LINE_MAX];
+static char hist_draft[HIST_LINE_MAX];
+static int hist_count;          /* number of committed entries */
+static int hist_cursor;         /* 0..hist_count, hist_count = fresh line */
+static bool draft_held;         /* the draft slot holds the fresh line */
+
 static void line_draw_plain(const char *prompt, const char *line, size_t len)
 {
     fputs("\r", stdout);
@@ -59,6 +71,72 @@ static void line_delete(char *line, size_t *len, size_t *pos,
         *pos -= to - from;
     else if (*pos > from)
         *pos = from;
+}
+
+static void hist_commit(const char *line, size_t len)
+{
+    if (len == 0)
+        return;
+    if (len >= HIST_LINE_MAX)
+        len = HIST_LINE_MAX - 1;
+    /* Skip a repeat of the newest entry. */
+    if (hist_count > 0 && strcmp(hist[hist_count - 1], line) == 0)
+        return;
+    if (hist_count < HIST_MAX) {
+        memcpy(hist[hist_count], line, len);
+        hist[hist_count][len] = '\0';
+        hist_count++;
+    } else {
+        /* Ring full: drop the oldest and shift. */
+        memmove(hist[0], hist[1], sizeof(hist[0]) * (HIST_MAX - 1));
+        memcpy(hist[HIST_MAX - 1], line, len);
+        hist[HIST_MAX - 1][len] = '\0';
+    }
+    hist_cursor = hist_count;
+    draft_held = false;
+}
+
+/* Load a history entry into the edit buffer, resetting the cursor to the end,
+ * and redraw. `hist[hist_cursor]` is the entry to show. */
+static void hist_load(char *line, size_t *len, size_t *pos, const char *prompt)
+{
+    size_t n = strnlen(hist[hist_cursor], HIST_LINE_MAX - 1);
+
+    memcpy(line, hist[hist_cursor], n);
+    line[n] = '\0';
+    *len = n;
+    *pos = n;
+    line_redraw(prompt, line, *len, *pos);
+}
+
+/* Move one word left: back over the separator, then the word itself, stopping
+ * on a UTF-8 character boundary like the word delete does. */
+static void line_word_left(const char *line, size_t *pos)
+{
+    size_t p = *pos;
+
+    while (p > 0 && line[p - 1] == ' ')
+        p--;
+    while (p > 0 && (line[p - 1] & 0xC0) == 0x80)
+        p--;
+    while (p > 0 && line[p - 1] != ' ')
+        p--;
+    *pos = p;
+}
+
+/* Move one word right: skip the separator, then the word, and land on a
+ * UTF-8 character boundary at the start of the following word. */
+static void line_word_right(const char *line, size_t len, size_t *pos)
+{
+    size_t p = *pos;
+
+    while (p < len && line[p] == ' ')
+        p++;
+    while (p < len && line[p] != ' ')
+        p++;
+    while (p < len && (line[p] & 0xC0) == 0x80)
+        p++;
+    *pos = p;
 }
 
 static int read_byte(void)
@@ -121,17 +199,59 @@ static bool handle_csi(char *line, size_t *len, size_t *pos,
                 line_redraw(prompt, line, *len, *pos);
             }
         } else if (c == 'A' || c == 'B') {
-            /* No history. */
+            /* Up/Down: walk the command history. The first time Up is pressed
+             * from a fresh line, park the in-progress text in the draft slot
+             * so Down past the newest entry restores it. */
+            if (!hist_count)
+                goto csi_done;
+
+            if (hist_cursor == hist_count && !draft_held) {
+                size_t d = *len < HIST_LINE_MAX - 1 ? *len
+                                                    : HIST_LINE_MAX - 1;
+
+                memcpy(hist_draft, line, d);
+                hist_draft[d] = '\0';
+                draft_held = true;
+            }
+
+            if (c == 'A' && hist_cursor > 0) {
+                hist_cursor--;
+            } else if (c == 'B' && hist_cursor < hist_count) {
+                hist_cursor++;
+            }
+
+            if (hist_cursor == hist_count) {
+                if (draft_held) {
+                    size_t n = strlen(hist_draft);
+
+                    memcpy(line, hist_draft, n);
+                    line[n] = '\0';
+                    *len = n;
+                    *pos = n;
+                    line_redraw(prompt, line, *len, *pos);
+                }
+            } else {
+                hist_load(line, len, pos, prompt);
+            }
         } else if (c == 'C') {
-            if (*pos < *len) {
+            /* Ctrl modifier (param 1;5 or lone 5) moves one word right. */
+            bool ctrl = (np >= 2 && params[1] == 5) ||
+                        (np == 1 && params[0] == 5);
+
+            if (ctrl)
+                line_word_right(line, *len, pos);
+            else if (*pos < *len)
                 (*pos)++;
-                line_redraw(prompt, line, *len, *pos);
-            }
+            line_redraw(prompt, line, *len, *pos);
         } else if (c == 'D') {
-            if (*pos > 0) {
+            bool ctrl = (np >= 2 && params[1] == 5) ||
+                        (np == 1 && params[0] == 5);
+
+            if (ctrl)
+                line_word_left(line, pos);
+            else if (*pos > 0)
                 (*pos)--;
-                line_redraw(prompt, line, *len, *pos);
-            }
+            line_redraw(prompt, line, *len, *pos);
         } else if (c == 'H') {
             *pos = 0;
             line_redraw(prompt, line, *len, *pos);
@@ -139,6 +259,7 @@ static bool handle_csi(char *line, size_t *len, size_t *pos,
             *pos = *len;
             line_redraw(prompt, line, *len, *pos);
         }
+csi_done:
         return true;
     }
 }
@@ -164,6 +285,7 @@ int line_edit(const char *prompt, char *line, size_t max)
             line_draw_plain(prompt, line, len);
             fputs("\033[0m\033[?25h\n", stdout);
             fflush(stdout);
+            hist_commit(line, len);
             return (int)len;
         }
         if (c == '\b' || c == 0x7f) {                /* Backspace */

@@ -5,7 +5,7 @@
  * lines from stdin and runs them. There are no builtins beyond "cd" and
  * "exit": echo, ls, cat and the rest are ordinary programs in /bin, so
  * installing a file there is all it takes to add a command. The line editor
- * lives in lineedit.c.
+ * lives in lineedit.c and recalls previous commands with Up/Down.
  *
  * The parser is deliberately small: whitespace separates words, single and
  * double quotes group them, and a backslash quotes the next character. That is

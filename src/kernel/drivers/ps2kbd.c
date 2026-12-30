@@ -406,11 +406,13 @@ static void keyboard_scancode(uint8_t sc)
         }
         if (!make)
             return;
+        /* Plain arrows are ESC [ A/B/C/D; Ctrl+arrow carries the modifier as
+         * ESC [ 1 ; 5 X so the line editor can move by word. */
         switch (code) {
-        case 0x48: seq = "\033[A"; break;   /* up */
-        case 0x50: seq = "\033[B"; break;   /* down */
-        case 0x4D: seq = "\033[C"; break;   /* right */
-        case 0x4B: seq = "\033[D"; break;   /* left */
+        case 0x48: seq = ctrl_held ? "\033[1;5A" : "\033[A"; break;   /* up */
+        case 0x50: seq = ctrl_held ? "\033[1;5B" : "\033[B"; break;   /* down */
+        case 0x4D: seq = ctrl_held ? "\033[1;5C" : "\033[C"; break;   /* right */
+        case 0x4B: seq = ctrl_held ? "\033[1;5D" : "\033[D"; break;   /* left */
         case 0x1C:                          /* keypad Enter */
             if (keyboard_callback)
                 keyboard_callback('\n');
