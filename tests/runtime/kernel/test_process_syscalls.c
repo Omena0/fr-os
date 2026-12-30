@@ -463,6 +463,59 @@ static int test_wait4_interrupted_by_signal(void) {
     return TEST_PASS;
 }
 
+static int test_blocking_read_interrupted_by_signal(void) {
+    pid_t pid;
+    int status = 0;
+    long wr = 0;
+
+    /* A forked child blocks in read(0). A SIGUSR1 from us must make the
+     * blocking read return -1/errno=EINTR and run the handler. No console
+     * input is injected, so the read has nothing to return data and stays
+     * blocking until the signal. */
+    pid = (pid_t)syscall1(SYS_fork, 0);
+    TEST_ASSERT(pid >= 0, "fork should not fail");
+    if (pid == 0) {
+        char c;
+        ssize_t rc;
+
+        TEST_ASSERT_EQ(install_count_handler(SIGUSR1), 0,
+                       "installing a handler should succeed");
+        errno = 0;
+        rc = read(0, &c, 1);
+        syscall1(SYS_exit, (rc == -1 && errno == EINTR && sig_hits == 1) ? 0 : 1);
+    }
+
+    {
+        struct timespec d = { 0, 100000000 };
+
+        nanosleep(&d, NULL);
+    }
+    TEST_ASSERT_EQ(kill(pid, SIGUSR1), 0, "sending SIGUSR1 to the reader should succeed");
+
+    /* Reap with WNOHANG so a regression cannot hang the whole suite; the
+     * reader should have exited as soon as the signal arrived. */
+    for (int tries = 0; tries < 40; tries++) {
+        wr = syscall4(SYS_wait4, pid, (long)&status, WNOHANG, 0);
+        if (wr == pid)
+            break;
+        {
+            struct timespec d = { 0, 50000000 };
+
+            nanosleep(&d, NULL);
+        }
+    }
+    if (wr != pid) {
+        kill(pid, SIGKILL);
+        syscall4(SYS_wait4, pid, (long)&status, 0, 0);
+    }
+    TEST_ASSERT_EQ(wr, pid, "wait4 should collect the interrupted reader");
+    TEST_ASSERT(WIFEXITED(status), "the reader should exit normally");
+    TEST_ASSERT_EQ(WEXITSTATUS(status), 0,
+                   "blocking read should return EINTR when interrupted by a signal");
+    restore_default(SIGUSR1);
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -882,6 +935,7 @@ struct test_suite test_process_syscalls = {
         { "tkill_self_and_errors", test_tkill_self_and_errors, false },
         { "nanosleep_interrupted_by_signal", test_nanosleep_interrupted_by_signal, false },
         { "wait4_interrupted_by_signal", test_wait4_interrupted_by_signal, false },
+        { "blocking_read_interrupted_by_signal", test_blocking_read_interrupted_by_signal, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -942,5 +996,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 63,
+    .num_cases = 64,
 };

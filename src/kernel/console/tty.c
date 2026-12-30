@@ -22,9 +22,11 @@
 #include <klog.h>
 #include <kstring.h>
 #include <sched.h>
+#include <signals.h>
 #include <spinlock.h>
 #include <tty.h>
 #include <types.h>
+#include <uapi/errno.h>
 #include <cpu_features.h>
 #include <drivers/serial.h>
 #include <drivers/ps2kbd.h>
@@ -601,6 +603,27 @@ static void canon_feed(u8 c, const struct termios *t, u8 *echo, size_t *elen)
 }
 
 /*
+ * Called when a blocked reader wakes. If the wake came from a pending,
+ * unblocked signal with an action, clear our tty_waiter claim and report
+ * -EINTR so the read syscall surfaces the interruption (the caller re-reads
+ * after the handler). Returns 0 when the wake was an input wake and the read
+ * should keep looping. Compares tty_waiter defensively: a byte delivered by
+ * an interrupt already cleared it.
+ */
+static size_t tty_read_interrupted(struct task *me)
+{
+    u64 flags;
+
+    if (!me || !signal_has_unblocked_action(me))
+        return 0;
+    flags = spinlock_irqsave(&in_lock);
+    if (tty_waiter == me)
+        tty_waiter = NULL;
+    spinlock_unlock_irqrestore(&in_lock, flags);
+    return (size_t)(-EINTR);
+}
+
+/*
  * The canonical read. Returns at most one buffered line's worth of bytes, a
  * partial line if count is smaller, or 0 at end of file. A reader that asks to
  * block sleeps until a line is complete; without block it returns 0 at once.
@@ -662,6 +685,12 @@ static size_t tty_read_canon(char *buf, size_t count, bool block)
         if (elen)
             tty_write((const char *)echo, elen);
         schedule();
+        {
+            size_t intr = tty_read_interrupted(me);
+
+            if (intr)
+                return intr;
+        }
     }
 }
 
@@ -748,6 +777,12 @@ size_t tty_read(char *buf, size_t count, bool block)
             sched_prepare_block_current();
             spinlock_unlock_irqrestore(&in_lock, flags);
             schedule();
+            {
+                size_t intr = tty_read_interrupted(me);
+
+                if (intr)
+                    return intr;
+            }
             continue;
         }
         spinlock_unlock_irqrestore(&in_lock, flags);

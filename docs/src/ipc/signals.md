@@ -114,8 +114,9 @@ Not implemented yet, so the sections above are not yet true for these:
 - **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
   remaining interval, and delivers the handler. A blocking `wait4` is now woken
   by a signal and returns `EINTR` (a caught signal interrupts the wait, as in
-  POSIX without `SA_RESTART`). A blocking console `read` is not yet woken by
-  signals; it still sees a signal only after its wait condition completes.
+  POSIX without `SA_RESTART`). A blocking console `read` is likewise woken and
+  returns `EINTR`; the tty clears its reader claim and the caller re-reads
+  after the handler.
 - **`sigaltstack`, `SA_ONSTACK`.** Handlers always run on the interrupted stack.
 - **Job control.** Stop and continue are not implemented.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
