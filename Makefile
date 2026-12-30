@@ -95,7 +95,7 @@ DISK := build/os.img
 # the build.
 FS_DIR := filesystem
 FS_IMAGE := build/fs.img
-FS_PROGRAM_NAMES := init $(USERSPACE_NAMES)
+FS_PROGRAM_NAMES := init $(USERSPACE_NAMES) gfx_sound_test
 FS_BIN := $(addprefix $(FS_DIR)/bin/,$(FS_PROGRAM_NAMES))
 FS_SOURCES := $(shell find $(FS_DIR) -type f 2>/dev/null | sort)
 
@@ -218,6 +218,21 @@ $(foreach src,$(USERSPACE_PROGRAM_SRC), \
     $(eval $(call USERSPACE_PROGRAM_RULE,$(src), \
         $(filter $(OBJ)/userspace/$(notdir $(patsubst %/,%,$(dir $(src))))/%, \
                  $(USERSPACE_LIB_OBJ)))))
+
+# gfx_sound_test is a boot-time graphics/sound smoke program used by
+# tests/gfx_sound_smoke.py. Its source lives in tests/ rather than
+# src/userspace/ because it is a test harness, not a userland program; keep
+# the same build flags and the fs/bin install rule so tools/gfx_sound_smoke.py
+# still finds bin/gfx_sound_test.
+GFX_TEST_SRC := tests/gfx_sound_test.c
+
+$(BUILD)/gfx_sound_test.elf: $(GFX_TEST_SRC) $(LIBC_OBJ) $(BUILD)/libc.a \
+        src/include/version.h $(VERIFY_ISA_PY)
+	@mkdir -p $(dir $@)
+	$(HOST_CC_64) $(USER_CFLAGS) $(USER_LDFLAGS) -o $@ $< \
+		$(BUILD)/libc.a $(KERNEL_VERSION_DEFS)
+	$(HOST_OBJCOPY) $(STRIP_ALL) $@
+	@$(MAKE) --no-print-directory verify-isa PROFILE=user FILE=$@
 
 # The initrd is the bootstrap, not the root filesystem: it carries init and
 # hello, which is enough to reach a shell and prove a second program can run.
