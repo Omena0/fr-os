@@ -9,12 +9,17 @@
  *   data_block_start.. data blocks, 12 direct per inode plus one single
  *                      indirect block
  *
- * The mount is read-only: open(2) and exec work, write(2) returns EROFS. The
- * interface in fs.h is what a writer, an ext4 driver or a page cache plugs
- * into; none of them has to know this layout.
+ * This file is both the volume scanner (fs_mount_root, which identifies a
+ * device carrying an FrFS superblock) and the VFS driver (vfs_init_frfs +
+ * frfs_mount), which publishes the same tree as vfs_inodes. The mount is
+ * read-only: the inode op table has no create/mkdir/write, so write(2) and
+ * open-for-write return EROFS. The VFS layer (vfs.h) is what the syscalls talk
+ * to; this driver is how FrFS fills it in. An ext4 driver or a page cache
+ * plugs into the same interface and none of them has to know this layout.
  */
 #include <block.h>
 #include <fs.h>
+#include <vfs.h>
 #include <klog.h>
 #include <kstring.h>
 #include <sched.h>
@@ -280,7 +285,9 @@ bool fs_mounted(void)
     return frfs_mounted;
 }
 
-int fs_mount_root(void)
+/* Scan the block devices for one carrying an FrFS superblock and fill the
+ * `frfs` geometry globals. Returns 0 and sets frfs_mounted, or -errno. */
+static int frfs_scan(void)
 {
     u8 sb[BLOCK_SECTOR_SIZE];
     struct frfs_superblock s;
@@ -326,40 +333,12 @@ int fs_mount_root(void)
     return -ENOENT;
 }
 
-/* ------------------------------------------------------------- file ops ---- */
-
-static ssize_t fs_file_read(struct file *f, void *buf, size_t count)
+int fs_mount_root(void)
 {
-    struct fs_inode *in = f->private;
-    ssize_t n;
-
-    if (!in || !(in->mode & FS_IFREG))
-        return -EISDIR;
-    if (f->f_pos >= in->size)
-        return 0;
-    n = fs_read_inode_data(in, f->f_pos, buf, count);
-    if (n > 0)
-        f->f_pos += (u64)n;
-    return n;
+    return frfs_scan();
 }
 
-static ssize_t fs_file_write(struct file *f, const void *buf, size_t count)
-{
-    (void)f;
-    (void)buf;
-    (void)count;
-    return -EROFS;
-}
-
-static int fs_file_stat(struct file *f, struct kstat *st)
-{
-    struct fs_inode *in = f->private;
-
-    return fs_inode_stat(in, st);
-}
-
-/* Fill a kstat from an inode's metadata. Shared by fstat (via fs_file_stat)
- * and the path-based stat/lstat syscalls. */
+/* Fill a kstat from an inode's metadata (stat, lstat, fstat). */
 int fs_inode_stat(const struct fs_inode *in, struct kstat *st)
 {
     if (!in)
@@ -374,25 +353,93 @@ int fs_inode_stat(const struct fs_inode *in, struct kstat *st)
     return 0;
 }
 
-static int fs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
+/* =============================================== VFS driver (frfs) ==========
+ *
+ * The syscalls and exec speak to the VFS (vfs.h); this is that driver. It
+ * keeps the block-level reading primitives above and re-publishes each on-disk
+ * inode as a vfs_inode whose i_private is a copy of the on-disk metadata.
+ * Read-only: the inode op table has no create/mkdir/write, so write attempts
+ * fail with EROFS from the shared vfs_file_ops.
+ */
+
+static struct vfs_super *frfs_vfs_sb;
+static const struct inode_ops frfs_inode_ops;
+
+/* Build a vfs_inode wrapping on-disk metadata `src` on superblock `sb`.
+ * Returns a new-ref inode or NULL. */
+static struct vfs_inode *frfs_vfs_mkinode(struct vfs_super *sb,
+                                          const struct fs_inode *src)
 {
-    struct fs_inode *in = f->private;
+    struct fs_inode *copy = kmalloc(sizeof(*copy));
+    struct vfs_inode *in;
+
+    if (!copy)
+        return NULL;
+    *copy = *src;
+    in = vfs_inode_create(sb);
+    if (!in) {
+        kfree(copy, sizeof(*copy));
+        return NULL;
+    }
+    in->mode = src->mode;
+    in->nlink = src->nlink;
+    in->size = src->size;
+    in->blocks = src->blocks;
+    in->ino = src->ino;
+    in->i_private = copy;
+    in->i_ops = &frfs_inode_ops;
+    in->i_fops = &vfs_file_ops;
+    return in;
+}
+
+static int frfs_vfs_lookup(struct vfs_inode *dir, const char *name,
+                           struct vfs_inode **out)
+{
+    struct fs_inode child;
+
+    if (!dir || !(dir->mode & VFS_IFDIR))
+        return -ENOTDIR;
+    if (!dir->i_private)
+        return -ENOENT;
+    if (frfs_lookup(dir->i_private, name, strlen(name), &child) < 0)
+        return -ENOENT;
+    *out = frfs_vfs_mkinode(dir->i_sb, &child);
+    return *out ? 0 : -ENOMEM;
+}
+
+static ssize_t frfs_vfs_read(struct vfs_inode *in, u64 off, void *buf,
+                             size_t len)
+{
+    if (!in || (in->mode & VFS_IFMT) != VFS_IFREG)
+        return -EISDIR;
+    return fs_read_inode_data(in->i_private, off, buf, len);
+}
+
+static int frfs_vfs_getattr(struct vfs_inode *in, struct kstat *st)
+{
+    return fs_inode_stat(in->i_private, st);
+}
+
+static int frfs_vfs_readdir(struct vfs_inode *dir, u64 *pos,
+                            struct kdirent *out, size_t cap)
+{
+    struct fs_inode *in = dir ? dir->i_private : NULL;
     u8 block[4096];
     u8 indirect[4096];
-    u64 pos = f->f_pos;
+    u64 p = *pos;
 
     if (!in || !(in->mode & FS_IFDIR))
         return -ENOTDIR;
 
-    while (pos < in->size) {
-        u32 index = (u32)(pos / frfs.block_size);
-        size_t within = (size_t)(pos % frfs.block_size);
+    while (p < in->size) {
+        u32 index = (u32)(p / frfs.block_size);
+        size_t within = (size_t)(p % frfs.block_size);
         u32 b = inode_block_at(in, index, indirect);
         struct frfs_dirent *de;
         int r;
 
         if (b == 0) {
-            pos = (u64)(index + 1) * frfs.block_size;
+            p = (u64)(index + 1) * frfs.block_size;
             continue;
         }
         r = frfs_read_block(b, block);
@@ -406,70 +453,103 @@ static int fs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
             de->name_len > de->rec_len - sizeof(*de))
             return -EIO;
         if (de->ino == 0) {
-            pos += de->rec_len;
-            f->f_pos = pos;
+            p += de->rec_len;
             continue;
         }
         if (sizeof(*out) + (size_t)de->name_len + 1 > cap)
             return -EINVAL;
         out->d_ino = de->ino;
-        out->d_off = (s64)(pos + de->rec_len);
+        out->d_off = (s64)(p + de->rec_len);
         out->d_reclen = (u16)(sizeof(*out) + de->name_len);
         out->d_type = de->type == 2 ? 4 : 8;   /* DT_DIR : DT_REG */
         out->d_namlen = de->name_len;
         memcpy(out->d_name, de->name, de->name_len);
         out->d_name[de->name_len] = '\0';
-        f->f_pos = pos + de->rec_len;
+        *pos = p + de->rec_len;
         return 1;
     }
-    f->f_pos = pos;
     return 0;
 }
 
-static int fs_file_release(struct file *f)
+static void frfs_vfs_iput(struct vfs_inode *in)
 {
-    if (f->private)
-        kfree(f->private, sizeof(struct fs_inode));
-    f->private = NULL;
-    return 0;
+    if (in && in->i_private)
+        kfree(in->i_private, sizeof(struct fs_inode));
+    in->i_private = NULL;
 }
 
-static const struct file_ops frfs_file_ops = {
-    .read = fs_file_read,
-    .write = fs_file_write,
-    .ioctl = NULL,
-    .poll = NULL,
-    .stat = fs_file_stat,
-    .readdir = fs_file_readdir,
-    .release = fs_file_release,
+static const struct inode_ops frfs_inode_ops = {
+    .lookup  = frfs_vfs_lookup,
+    .read    = frfs_vfs_read,
+    .getattr = frfs_vfs_getattr,
+    .readdir = frfs_vfs_readdir,
+    .iput    = frfs_vfs_iput,
 };
 
-const struct file_ops *fs_file_ops(void)
+static int frfs_mount(struct fs_type *fs, const char *devname,
+                      struct vfs_mount **mount_ret)
 {
-    return &frfs_file_ops;
-}
+    struct vfs_super *sb;
+    struct fs_inode root_disk;
+    struct vfs_inode *root;
+    struct vfs_dentry *rootd;
+    struct vfs_mount *mnt;
 
-bool fs_file_is_fs(const struct file *f)
-{
-    return f && f->ops == &frfs_file_ops;
-}
+    (void)fs;
+    (void)devname;
+    if (frfs_scan() < 0)
+        return -ENODEV;
 
-struct file *fs_open_inode(const struct fs_inode *in, u32 flags)
-{
-    struct fs_inode *copy;
-    struct file *f;
-
-    if (!in)
-        return NULL;
-    copy = kmalloc(sizeof(*copy));
-    if (!copy)
-        return NULL;
-    *copy = *in;
-    f = file_alloc(&frfs_file_ops, copy, flags);
-    if (!f) {
-        kfree(copy, sizeof(*copy));
-        return NULL;
+    sb = kmalloc_zeroed(sizeof(*sb));
+    mnt = kmalloc_zeroed(sizeof(*mnt));
+    if (!sb || !mnt) {
+        kfree(sb, sizeof(*sb));
+        kfree(mnt, sizeof(*mnt));
+        return -ENOMEM;
     }
-    f->ino = in->ino;
-    return f;
+    sb->s_magic = FRFS_MAGIC;
+    sb->s_flags = VFS_RDONLY;
+    sb->s_blocksize = frfs.block_size;
+    sb->s_name = "frfs";
+    spinlock_init(&sb->s_lock);
+    list_init(&sb->s_inodes);
+
+    if (frfs_read_inode(frfs.root_ino, &root_disk) < 0) {
+        kfree(sb, sizeof(*sb));
+        kfree(mnt, sizeof(*mnt));
+        return -EIO;
+    }
+    root = frfs_vfs_mkinode(sb, &root_disk);
+    if (!root) {
+        kfree(sb, sizeof(*sb));
+        kfree(mnt, sizeof(*mnt));
+        return -ENOMEM;
+    }
+    rootd = vfs_dentry_create(root, "/", NULL);
+    if (!rootd) {
+        vfs_inode_put(root);
+        kfree(sb, sizeof(*sb));
+        kfree(mnt, sizeof(*mnt));
+        return -ENOMEM;
+    }
+    root->i_dentry = rootd;
+    sb->s_root_inode = root;
+    frfs_vfs_sb = sb;
+
+    mnt->mnt_sb = sb;
+    mnt->mnt_root = rootd;
+    *mount_ret = mnt;
+    return 0;
+}
+
+static struct fs_type frfs_type = {
+    .name  = "frfs",
+    .mount = frfs_mount,
+};
+
+/* Called early in main(); registers the root filesystem driver and mounts the
+ * read-only volume. */
+void vfs_init_frfs(void)
+{
+    vfs_register_type(&frfs_type);
 }

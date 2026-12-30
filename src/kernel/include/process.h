@@ -23,6 +23,7 @@
 /* --------------------------------------------------------------- files ------ */
 
 struct task;
+struct vfs_dentry;
 
 struct file_ops {
     ssize_t (*read)(struct file *f, void *buf, size_t count);
@@ -44,6 +45,7 @@ struct file {
     refcount_t refs;
     const struct file_ops *ops;
     void *private;        /* the backing object: console, pipe, inode */
+    struct vfs_dentry *dentry;  /* path this file was opened through (VFS) */
     struct list_head all_node;   /* on the global open-file list */
     u32 ino;
 };

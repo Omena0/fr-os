@@ -22,6 +22,11 @@ struct list_head {
 
 #define LIST_HEAD_INIT(name) { &(name), &(name) }
 
+#define list_for_each_entry(entry, head, member)                          \
+    for (entry = list_entry((head)->next, typeof(*entry), member);        \
+         &entry->member != (head);                                        \
+         entry = list_entry(entry->member.next, typeof(*entry), member))
+
 static inline void list_init(struct list_head *head)
 {
     head->next = head;

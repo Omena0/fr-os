@@ -35,6 +35,7 @@
 #include <futex.h>
 #include <signals.h>
 #include <fs.h>
+#include <vfs.h>
 #include <uapi/syscall.h>
 #include <uapi/errno.h>
 #include "console.h"
@@ -2095,14 +2096,22 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
      * and remains the fallback for a bare name, which is what the runtime test
      * image relies on when it boots without a filesystem drive.
      */
-    if (fs_mounted()) {
-        struct fs_inode inode;
+    if (vfs_mounted()) {
+        struct vfs_dentry *base = vfs_cwd();
+        struct vfs_dentry *d = NULL;
+        bool is_reg = false;
 
-        if (fs_path_lookup(kpath, &inode) == 0 && (inode.mode & FS_IFREG)) {
+        if (vfs_path_lookup(kpath, base, &d) == 0)
+            is_reg = (d->d_inode->mode & VFS_IFMT) == VFS_IFREG;
+        if (d)
+            vfs_dentry_put(d);
+        vfs_dentry_put(base);
+
+        if (is_reg) {
             void *buf = NULL;
             size_t size = 0;
 
-            if (fs_read_all(&inode, &buf, &size) == 0) {
+            if (vfs_read_all_path(kpath, &buf, &size) == 0) {
                 elf = buf;
                 elf_size = size;
                 fs_image = buf;

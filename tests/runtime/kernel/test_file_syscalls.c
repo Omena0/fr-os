@@ -40,6 +40,7 @@ static inline long syscall4(long n, long a1, long a2, long a3, long a4) {
     return ret;
 }
 
+
 /* O_* flags from uapi/syscall.h */
 #define O_RDONLY    0x0
 #define O_WRONLY    0x1
@@ -71,16 +72,23 @@ static inline long syscall4(long n, long a1, long a2, long a3, long a4) {
 /* ===== open / close ===== */
 
 static int test_open_basic(void) {
-    /* Open returns ENOENT because there's no filesystem, but should not crash */
-    long ret = syscall3(SYS_open, (long)"/tmp/test", O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    TEST_ASSERT_EQ(ret, -ENOENT, "open nonexistent should return ENOENT");
+    /* O_CREAT on the writable /tmp mount creates the file. */
+    long ret = syscall3(SYS_open, (long)"/tmp/creat_target", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    TEST_ASSERT(ret >= 0, "O_CREAT in writable /tmp should succeed");
+    if (ret >= 0)
+        syscall1(SYS_close, ret);
     return TEST_PASS;
 }
 
 static int test_open_excl_existing(void) {
-    /* O_EXCL on non-existent file should also return ENOENT */
-    long ret = syscall3(SYS_open, (long)"/tmp/excl_test", O_CREAT | O_EXCL | O_WRONLY, 0644);
-    TEST_ASSERT_EQ(ret, -ENOENT, "open with O_EXCL on nonexistent should return ENOENT");
+    /* O_CREAT|O_EXCL on a non-existent file succeeds; on an existing one it
+     * is refused with EEXIST. */
+    long first = syscall3(SYS_open, (long)"/tmp/excl_target", O_CREAT | O_EXCL | O_WRONLY, 0644);
+    TEST_ASSERT(first >= 0, "O_EXCL|O_CREAT on a fresh name should succeed");
+    if (first >= 0)
+        syscall1(SYS_close, first);
+    long second = syscall3(SYS_open, (long)"/tmp/excl_target", O_CREAT | O_EXCL | O_WRONLY, 0644);
+    TEST_ASSERT_EQ(second, -EEXIST, "O_EXCL|O_CREAT on an existing name should return EEXIST");
     return TEST_PASS;
 }
 
@@ -91,11 +99,9 @@ static int test_open_nonexistent(void) {
 }
 
 static int test_open_invalid_flags(void) {
-    /* O_RDONLY | O_WRONLY is invalid - kernel must reject */
-    long ret = syscall3(SYS_open, (long)"/tmp/badflags", O_RDONLY | O_WRONLY | O_CREAT, 0644);
-    /* sc_open always returns -ENOENT (no filesystem), but invalid flags
-     * should be caught before the ENOENT path; accept both outcomes. */
-    TEST_ASSERT(ret == -EINVAL || ret == -ENOENT, "open with invalid flags should fail");
+    /* O_RDWR | O_WRONLY is O_ACCMODE itself - the kernel must reject it. */
+    long ret = syscall3(SYS_open, (long)"/tmp/badflags", O_RDWR | O_WRONLY, 0);
+    TEST_ASSERT_EQ(ret, -EINVAL, "open with conflicting access mode should return EINVAL");
     return TEST_PASS;
 }
 
@@ -766,6 +772,70 @@ static int test_fs_fstat_dir_blocks(void) {
     return TEST_PASS;
 }
 
+/* ===== writable /tmp (ramfs) ===== */
+
+static int test_tmp_write_roundtrip(void) {
+    const char *msg = "hello from /tmp\n";
+    char back[64];
+    long fd;
+
+    /* Create a file in the writable ramfs mount, write to it, read it back. */
+    fd = syscall3(SYS_open, (long)"/tmp/roundtrip", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "creating /tmp/roundtrip should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)msg, 16), 16,
+                   "writing 16 bytes should succeed");
+    syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/tmp/roundtrip", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopening /tmp/roundtrip should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    memset(back, 0, sizeof(back));
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)back, sizeof(back)), 16,
+                   "reading back the written bytes should succeed");
+    TEST_ASSERT_EQ(memcmp(back, msg, 16), 0, "the read data should match what we wrote");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_tmp_write_grow_and_truncate(void) {
+    /* 55 bytes -- longer than the initial 64-byte ramfs allocation. */
+    const char *big = "HELLO WORLD, THIS STRING IS LONGER THAN THE FIRST WRITE";
+    char back[64];
+    long fd;
+
+    /* Overwrite a file with a longer payload (ramfs grows the buffer), then
+     * O_TRUNC and rewrite disturbs nothing from before. */
+    fd = syscall3(SYS_open, (long)"/tmp/grow", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "creating /tmp/grow should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    TEST_ASSERT(syscall3(SYS_write, fd, (long)big, 55) == 55,
+                "a long write should land in full");
+    syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/tmp/grow", O_TRUNC | O_WRONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopening with O_TRUNC should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)"x", 1), 1,
+                   "writing after O_TRUNC should succeed");
+    syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/tmp/grow", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopening /tmp/grow for read should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    memset(back, 0, sizeof(back));
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)back, sizeof(back)), 1,
+                   "the truncated file holds only the new byte");
+    TEST_ASSERT_EQ(back[0], 'x', "the new byte is what we wrote");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -831,6 +901,8 @@ struct test_suite test_file_syscalls = {
         { "fs_getdents_bin_contains_hello", test_fs_getdents_bin_contains_hello, false },
         { "fs_getdents_consumes", test_fs_getdents_consumes, false },
         { "fs_fstat_dir_blocks", test_fs_fstat_dir_blocks, false },
+        { "tmp_write_roundtrip", test_tmp_write_roundtrip, false },
+        { "tmp_write_grow_and_truncate", test_tmp_write_grow_and_truncate, false },
     },
-    .num_cases = 60,
+    .num_cases = 62,
 };

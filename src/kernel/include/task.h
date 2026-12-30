@@ -276,6 +276,7 @@ struct sig_resume {
 };
 
 struct pipe;
+struct vfs_dentry;
 
 struct task {
     /* --- identity ------------------------------------------------------- */
@@ -290,6 +291,9 @@ struct task {
      * inherits it; execve keeps it. No lock: written by chdir on this task,
      * read by getcwd on this task. */
     char cwd[256];
+    /* Resolved cwd for the VFS layer (ref held), or NULL to use the root.
+     * Kept in sync with cwd[] by chdir; fork inherits the same dentry. */
+    struct vfs_dentry *cwd_dentry;
 
     /* --- lifecycle ------------------------------------------------------ */
     task_state_t state;

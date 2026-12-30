@@ -35,6 +35,7 @@
 #include <task.h>
 #include <sched.h>
 #include <process.h>
+#include <vfs.h>
 #include <ktime.h>
 #include <syscall.h>
 #include <console.h>
@@ -535,10 +536,14 @@ static long sc_open(struct syscall_regs *r)
 {
     char path[256];
     u32 flags = (u32)arg1(r);
+    u32 mode = (u32)arg2(r);
     const u32 supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC |
                           O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
-    struct fs_inode in;
+    struct vfs_dentry *d = NULL;
+    struct vfs_dentry *base = NULL;
+    struct vfs_inode *in;
     struct file *f;
+    long rc;
     int fd;
 
     if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE)
@@ -546,42 +551,82 @@ static long sc_open(struct syscall_regs *r)
     if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
         return -EFAULT;
 
-    if (fs_mounted() && fs_path_lookup(path, &in) == 0) {
-        if ((flags & O_DIRECTORY) && !(in.mode & FS_IFDIR))
-            return -ENOTDIR;
-        /* FrFS is mounted read-only, so asking to write is refused here,
-         * where the caller can see why, rather than at the first write. */
-        if ((flags & O_ACCMODE) != O_RDONLY)
-            return -EROFS;
-        if ((flags & O_EXCL) && (flags & O_CREAT))
+    base = vfs_cwd();
+    rc = vfs_path_lookup(path, base, &d);
+    if (rc == 0) {
+        /* The name exists. O_EXCL...O_CREAT must not clobber it. */
+        if ((flags & O_EXCL) && (flags & O_CREAT)) {
+            vfs_dentry_put(d);
+            vfs_dentry_put(base);
             return -EEXIST;
-        if (flags & O_TRUNC)
+        }
+    } else if ((flags & O_CREAT)) {
+        /* O_CREAT creates the file in its parent when the name is absent.
+         * The create itself runs in the driver (ramfs), whose read-only
+         * status decides, like writing an existing file does below. */
+        rc = vfs_creat(path, (mode & 07777) | VFS_IFREG);
+        if (rc == 0)
+            rc = vfs_path_lookup(path, base, &d);
+        if (rc < 0 || !d) {
+            vfs_dentry_put(d);
+            vfs_dentry_put(base);
+            return rc;
+        }
+    } else {
+        vfs_dentry_put(base);
+        return -ENOENT;
+    }
+    in = d->d_inode;
+    if ((flags & O_DIRECTORY) && !(in->mode & VFS_IFDIR)) {
+        vfs_dentry_put(d);
+        vfs_dentry_put(base);
+        return -ENOTDIR;
+    }
+    /* A read-only mount refuses every write-bearing open here, where the
+     * caller can see why, rather than at the first write. A writable mount
+     * (ramfs at /tmp) proceeds. O_CREAT without a write flag is still a
+     * write: it mutates the directory. */
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_CREAT))
+        if (in->i_sb && (in->i_sb->s_flags & VFS_RDONLY)) {
+            vfs_dentry_put(d);
+            vfs_dentry_put(base);
             return -EROFS;
+        }
+    if ((flags & O_TRUNC) && !(in->i_sb && (in->i_sb->s_flags & VFS_RDONLY))
+        && in->i_ops && in->i_ops->truncate) {
+        long trc = in->i_ops->truncate(in, 0);
 
-        /*
-         * Creation, directory selection and close-on-exec are open-time
-         * controls, not file status flags. Keep only status flags in the
-         * shared open-file description and store CLOEXEC on the descriptor.
-         */
-        f = fs_open_inode(&in, flags & ~(O_CLOEXEC | O_DIRECTORY |
-                                         O_CREAT | O_EXCL | O_TRUNC));
-        if (!f)
-            return -ENOMEM;
-        fd = fd_install(caller(), f);
-        if (fd < 0) {
-            file_put(f);
-            return fd;
+        if (trc < 0) {
+            vfs_dentry_put(d);
+            vfs_dentry_put(base);
+            return trc;
         }
-        if (flags & O_CLOEXEC) {
-            long rc = fd_set_flags(caller(), fd, FD_CLOEXEC);
-            if (rc < 0) {
-                fd_close(caller(), fd);
-                return rc;
-            }
-        }
+    }
+
+    /*
+     * Creation, directory selection and close-on-exec are open-time
+     * controls, not file status flags. Keep only status flags in the
+     * shared open-file description and store CLOEXEC on the descriptor.
+     */
+    f = vfs_open_dentry(d, flags & ~(O_CLOEXEC | O_DIRECTORY |
+                                     O_CREAT | O_EXCL | O_TRUNC));
+    vfs_dentry_put(d);
+    vfs_dentry_put(base);
+    if (!f)
+        return -ENOMEM;
+    fd = fd_install(caller(), f);
+    if (fd < 0) {
+        file_put(f);
         return fd;
     }
-    return -ENOENT;
+    if (flags & O_CLOEXEC) {
+        long rc = fd_set_flags(caller(), fd, FD_CLOEXEC);
+        if (rc < 0) {
+            fd_close(caller(), fd);
+            return rc;
+        }
+    }
+    return fd;
 }
 
 static long sc_close(struct syscall_regs *r)
@@ -669,7 +714,7 @@ static long file_read(struct task *t, int fd, u64 buf, size_t count)
         rc = 0;
     else if (user_write_range_prepare(t->mm, buf, count) < 0)
         rc = -EFAULT;
-    else if (fs_file_is_fs(f)) {
+    else if (vfs_file_is_fs(f)) {
         spinlock_acquire(&f->pos_lock);
         rc = file_io(t, f, buf, count, false);
         spinlock_release(&f->pos_lock);
@@ -727,7 +772,7 @@ static long sc_lseek(struct syscall_regs *r)
         rc = -EINVAL;
         goto out;
     }
-    if (!fs_file_is_fs(f)) {
+    if (!vfs_file_is_fs(f)) {
         rc = -ESPIPE;
         goto out;
     }
@@ -738,7 +783,7 @@ static long sc_lseek(struct syscall_regs *r)
     else if (whence == 1)
         base = f->f_pos;
     else
-        base = ((struct fs_inode *)f->private)->size;
+        base = vfs_file_inode(f)->size;
 
     if (offset < 0) {
         u64 magnitude = (u64)(-(offset + 1)) + 1;
@@ -790,23 +835,24 @@ static long sc_fstat(struct syscall_regs *r)
     return rc;
 }
 
-/* stat(2) / lstat(2): fill a kstat by resolving a path. No symlinks exist on
- * FrFS yet, so stat and lstat are identical. */
+/* stat(2) / lstat(2): fill a kstat by resolving a path against the cwd. */
 static long sc_stat(struct syscall_regs *r)
 {
     char path[256];
-    struct fs_inode in;
+    struct vfs_dentry *base;
+    struct vfs_dentry *d = NULL;
     struct kstat st;
     long rc;
 
     if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
         return -EFAULT;
-    if (!fs_mounted())
-        return -ENOENT;
-    rc = fs_path_lookup(path, &in);
+    base = vfs_cwd();
+    rc = vfs_path_lookup(path, base, &d);
+    vfs_dentry_put(base);
     if (rc < 0)
         return rc;
-    rc = fs_inode_stat(&in, &st);
+    rc = d->d_inode->i_ops->getattr(d->d_inode, &st);
+    vfs_dentry_put(d);
     if (rc < 0)
         return rc;
     if (copy_to_user(arg1(r), &st, sizeof(st)) < 0)
@@ -816,148 +862,60 @@ static long sc_stat(struct syscall_regs *r)
 
 /* access(2): check whether the file exists and the requested access bits.
  * Everything is a single root user, so only existence (F_OK) is meaningful
- * today; the filesystem is read-only, so W_OK that isn't F_OK is refused. */
+ * today; a read-only mount refuses W_OK. */
 static long sc_access(struct syscall_regs *r)
 {
     char path[256];
     int mode = (int)(s32)arg1(r);
-    struct fs_inode in;
+    struct vfs_dentry *base;
+    struct vfs_dentry *d = NULL;
     long rc;
 
     if (mode & ~(R_OK | W_OK | X_OK))
         return -EINVAL;
-    if (!fs_mounted())
-        return -ENOENT;
     if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
         return -EFAULT;
-    rc = fs_path_lookup(path, &in);
+    base = vfs_cwd();
+    rc = vfs_path_lookup(path, base, &d);
+    vfs_dentry_put(base);
     if (rc < 0)
         return rc;
-    if (mode & W_OK)
-        return -EROFS;
-    return 0;
-}
-
-/*
- * Normalise a path onto the task's cwd. A relative path is resolved against
- * the canonical `cwd`; then "." and ".." components are collapsed. Writes a
- * canonical absolute path into `out` (at least `size` bytes, which must be
- * >= 256).
- */
-static long path_rebase(const char *cwd, const char *path, char *out,
-                        size_t size)
-{
-    char buf[256];
-    size_t len;
-
-    if (size < sizeof(buf))
-        return -ENAMETOOLONG;
-
-    /* Seed with the cwd unless path is absolute. */
-    if (path[0] == '/') {
-        len = 0;
-        buf[0] = '\0';
-    } else {
-        if (strlcpy(buf, cwd, sizeof(buf)) >= sizeof(buf))
-            return -ENAMETOOLONG;
-        len = strlen(buf);
-    }
-
-    const char *p = path;
-
-    while (*p) {
-        while (*p == '/')
-            p++;
-        if (!*p)
-            break;
-        const char *comp = p;
-
-        while (*p && *p != '/')
-            p++;
-
-        size_t clen = (size_t)(p - comp);
-
-        if (clen == 1 && comp[0] == '.') {
-            continue;
-        }
-        if (clen == 2 && comp[0] == '.' && comp[1] == '.') {
-            /* Pop the trailing component of buf. */
-            size_t end = len;
-
-            while (end > 0 && buf[end - 1] == '/')
-                end--;
-            while (end > 0 && buf[end - 1] != '/')
-                end--;
-            /* end is now after the previous slash (0 for root). */
-            len = end ? end : 1;   /* keep the leading '/' */
-            buf[len] = '\0';
-            continue;
-        }
-        if (len + 1 + clen + 1 > sizeof(buf))
-            return -ENAMETOOLONG;
-        if (len && buf[len - 1] != '/')
-            buf[len++] = '/';
-        else if (len == 0)
-            buf[len++] = '/';
-        memcpy(buf + len, comp, clen);
-        len += clen;
-        buf[len] = '\0';
-    }
-    if (len == 0) {
-        buf[0] = '/';
-        buf[1] = '\0';
-        len = 1;
-    }
-    memcpy(out, buf, len + 1);
-    return 0;
+    if (mode & W_OK && d->d_inode->i_sb &&
+        (d->d_inode->i_sb->s_flags & VFS_RDONLY))
+        rc = -EROFS;
+    else
+        rc = 0;
+    vfs_dentry_put(d);
+    return rc;
 }
 
 /* chdir(2): resolve a path against the current directory, require a
  * directory, and record it as the task's cwd. */
 static long sc_chdir(struct syscall_regs *r)
 {
-    struct task *t = current_task();
     char user[256];
-    char path[256];
-    char cwd_copy[256];
-    struct fs_inode in;
     long rc;
 
-    if (!t)
-        return -ESRCH;
     if (copy_string_from_user(user, arg0(r), sizeof(user)) < 0)
         return -EFAULT;
-    memcpy(cwd_copy, t->cwd, sizeof(cwd_copy));
-    rc = path_rebase(cwd_copy, user, path, sizeof(path));
+    rc = vfs_set_cwd(user);
     if (rc < 0)
         return rc;
-    if (!fs_mounted())
-        return -ENOENT;
-    rc = fs_path_lookup(path, &in);
-    if (rc < 0)
-        return rc;
-    if (!(in.mode & FS_IFDIR))
-        return -ENOTDIR;
-    memcpy(t->cwd, path, sizeof(t->cwd) < 256 ? sizeof(t->cwd) : 256);
     return 0;
 }
 
 static long sc_getcwd(struct syscall_regs *r)
 {
-    struct task *t = current_task();
     size_t size = (size_t)arg1(r);
-    const char *cwd;
-    long len;
+    char buf[VFS_PATH_MAX];
+    int rc;
 
-    if (!t)
-        return -ESRCH;
-    cwd = t->cwd;
-    len = (long)strlen(cwd) + 1;
-    if (size < (size_t)len)
+    rc = vfs_getcwd(buf, sizeof(buf));
+    if (rc < 0)
+        return rc;
+    if (strlen(buf) + 1 > size)
         return -ERANGE;
-    if (copy_to_user(arg0(r), cwd, (size_t)len) < 0)
-        return -EFAULT;
-    return 0;
+    return copy_to_user(arg0(r), buf, strlen(buf) + 1) < 0 ? -EFAULT : 0;
 }
 
 static long sc_fcntl(struct syscall_regs *r)

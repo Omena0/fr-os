@@ -23,6 +23,7 @@
 #include <task.h>
 #include <sched.h>
 #include <process.h>
+#include <vfs.h>
 #include <futex.h>
 #include <syscall.h>
 #include <tty.h>
@@ -175,6 +176,7 @@ struct task *task_alloc(const char *name, struct address_space *mm)
         strlcpy(t->comm, "task", TASK_COMM_LEN);
 
     strlcpy(t->cwd, "/", sizeof(t->cwd));
+    t->cwd_dentry = NULL;
 
     u64 flags = spinlock_irqsave(&task_all_lock);
     list_add_tail(&t->all_node, &task_all_list);
@@ -227,6 +229,12 @@ void task_inherit(struct task *child, struct task *parent)
     child->exec_budget = parent->exec_budget;
     child->io_boost = 1;
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
+    /* A fork shares the parent's working directory: the dentry is
+     * refcounted, so both tasks hold a reference to the same object. */
+    if (parent->cwd_dentry)
+        child->cwd_dentry = vfs_dentry_get(parent->cwd_dentry);
+    else
+        child->cwd_dentry = NULL;
 }
 
 /*
@@ -478,6 +486,8 @@ void task_put(struct task *t)
         kstack_free(t->kernel_stack);
         t->kernel_stack = NULL;
     }
+    if (t->cwd_dentry)
+        vfs_dentry_put(t->cwd_dentry);
     kfree(t, sizeof(*t));
 }
 

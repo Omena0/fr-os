@@ -23,11 +23,10 @@
 #include <drivers/serial.h>
 #include <block.h>
 #include <fs.h>
+#include <vfs.h>
 #include <fw_cfg.h>
 #include <drivers/ps2kbd.h>
 #include <cpu_features.h>
-#include <cpu_features.h>
-#include <gdt.h>
 #include <interrupt.h>
 #include <klog.h>
 #include <kstring.h>
@@ -433,7 +432,16 @@ void kmain(uint64_t bootinfo_phys)
      */
     tty_init();
     block_init();
-    fs_mount_root();
+
+    /*
+     * The filesystem drivers and the mount tree. frfs is the read-only root at
+     * /, ramfs the writable scratch at /tmp. vfs_mount_root builds both from
+     * the registered drivers; block_init() above must already be done because
+     * the frfs driver scans the block devices for a volume.
+     */
+    vfs_init_frfs();
+    vfs_init_ramfs();
+    vfs_mount_root();
 
 
     /*
