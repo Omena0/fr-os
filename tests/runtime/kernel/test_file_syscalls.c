@@ -583,6 +583,189 @@ static int test_getdents_invalid_fd(void) {
     return TEST_PASS;
 }
 
+/* ===== filesystem reads, EOF, and directories ===== */
+
+static int test_fs_read_full_equals_size(void) {
+    /* Reading a whole file in small pieces must sum to exactly st_size, and
+     * the next read returns 0 (EOF). */
+    struct kstat st;
+    char buf[8];
+    long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
+    long total = 0;
+    long n;
+
+    TEST_ASSERT(fd >= 0, "open /bin/hello should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");
+    TEST_ASSERT(st.size > 4, "the file has some bytes");
+
+    while (total < (long)st.size) {
+        n = syscall3(SYS_read, fd, (long)buf, sizeof(buf));
+        TEST_ASSERT(n > 0, "a read inside the file returns data");
+        TEST_ASSERT_LE(n, sizeof(buf), "a read returns at most the requested count");
+        total += n;
+    }
+
+    TEST_ASSERT_EQ(total, (long)st.size, "chunks should sum to the file size");
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)buf, sizeof(buf)), 0,
+                   "read at EOF returns 0");
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)buf, sizeof(buf)), 0,
+                   "read stays 0 after EOF");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_read_dir_is_eisdir(void) {
+    /* A read(2) on a directory file description must be refused. */
+    struct kstat st;
+    char buf[8];
+    long fd = syscall3(SYS_open, (long)"/bin", O_RDONLY, 0);
+
+    TEST_ASSERT(fd >= 0, "open /bin should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0040000, "the opened file is a directory");
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)buf, sizeof(buf)), -EISDIR,
+                   "read from a directory should return EISDIR");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_open_directory_flag_regular(void) {
+    /* O_DIRECTORY on a regular file must be rejected with ENOTDIR. */
+    long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY | O_DIRECTORY, 0);
+
+    TEST_ASSERT_EQ(fd, -ENOTDIR, "O_DIRECTORY on a regular file should return ENOTDIR");
+    return TEST_PASS;
+}
+
+static int test_fs_open_directory_flag_dir(void) {
+    /* O_DIRECTORY on a real directory succeeds and yields a directory fd. */
+    struct kstat st;
+    long fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
+
+    TEST_ASSERT(fd >= 0, "O_DIRECTORY on a directory should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0040000, "the mode says directory");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_stat_root_and_bin(void) {
+    struct kstat st;
+
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/", (long)&st), 0, "stat / should succeed");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0040000, "/ is a directory");
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/bin", (long)&st), 0,
+                   "stat /bin should succeed");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0040000, "/bin is a directory");
+    return TEST_PASS;
+}
+
+static int test_fs_access_execute_and_mask(void) {
+    /* X_OK alone (single root user) and bit masks must be accepted; a bit
+     * outside R|W|X must be rejected with EINVAL. */
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", X_OK), 0,
+                   "access X_OK should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", R_OK | X_OK), 0,
+                   "access R_OK|X_OK should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin", R_OK), 0,
+                   "access a directory with R_OK should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", 8), -EINVAL,
+                   "access with an out-of-range mode bit should return EINVAL");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/no/such/dir", X_OK), -ENOENT,
+                   "access X_OK on a missing file should return ENOENT");
+    return TEST_PASS;
+}
+
+static int test_fs_lseek_past_eof_read_zero(void) {
+    struct kstat st;
+    char buf[8];
+    long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
+    long end;
+
+    TEST_ASSERT(fd >= 0, "open /bin/hello should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");
+    end = syscall3(SYS_lseek, fd, 0, SEEK_END);
+    TEST_ASSERT_EQ(end, (long)st.size, "SEEK_END returns the file size");
+    /* Seek well past EOF: reads return 0 rather than an error. */
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, 100000, SEEK_SET), 100000,
+                   "SEEK_SET past EOF should succeed");
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)buf, sizeof(buf)), 0,
+                   "read past EOF returns 0");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_independent_fd_positions(void) {
+    /* Two descriptors on the same path have independent file positions. */
+    char a = 0, b = 0;
+    long fd1 = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
+    long fd2 = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
+
+    TEST_ASSERT(fd1 >= 0 && fd2 >= 0, "both opens should succeed");
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd1, (long)&a, 1), 1, "first fd read should succeed");
+    /* fd2 is untouched by advancing fd1. */
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd2, (long)&b, 1), 1, "second fd read should succeed");
+    TEST_ASSERT_EQ((unsigned char)a, 0x7f, "fd1 starts at the ELF magic");
+    TEST_ASSERT_EQ((unsigned char)b, 0x7f, "fd2 also starts at the ELF magic");
+    syscall1(SYS_close, fd1);
+    syscall1(SYS_close, fd2);
+    return TEST_PASS;
+}
+
+static int test_fs_getdents_bin_contains_hello(void) {
+    char buf[2048];
+    long fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
+    long n;
+    int found = 0;
+
+    TEST_ASSERT(fd >= 0, "open /bin should succeed");
+    n = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
+    TEST_ASSERT(n > 0, "getdents on /bin should return entries");
+    for (long i = 0; i + 5 <= n; i++)
+        if (memcmp(buf + i, "hello", 5) == 0)
+            found = 1;
+    TEST_ASSERT(found, "getdents on /bin should list hello");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_getdents_consumes(void) {
+    /* Once a directory is exhausted, getdents returns 0. Reopening starts
+     * again from the beginning. */
+    char buf[2048];
+    long fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
+    long n1, n2;
+
+    TEST_ASSERT(fd >= 0, "open /bin should succeed");
+    n1 = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
+    TEST_ASSERT(n1 > 0, "the first getdents returns entries");
+    n2 = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
+    TEST_ASSERT_EQ(n2, 0, "a second getdents on an exhausted dir returns 0");
+    syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
+    TEST_ASSERT(fd >= 0, "reopen /bin should succeed");
+    n1 = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
+    TEST_ASSERT(n1 > 0, "a fresh fd sees the entries again");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_fstat_dir_blocks(void) {
+    /* A directory inode reports its block count. */
+    struct kstat st;
+    long fd = syscall3(SYS_open, (long)"/bin", O_RDONLY, 0);
+
+    TEST_ASSERT(fd >= 0, "open /bin should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");
+    TEST_ASSERT(st.blocks > 0, "a non-empty directory occupies blocks");
+    TEST_ASSERT_EQ(st.blksize, 4096, "the block size is the filesystem block size");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -637,6 +820,17 @@ struct test_suite test_file_syscalls = {
         { "ioctl_basic", test_ioctl_basic, false },
         { "ioctl_invalid_fd", test_ioctl_invalid_fd, false },
         { "getdents_invalid_fd", test_getdents_invalid_fd, false },
+        { "fs_read_full_equals_size", test_fs_read_full_equals_size, false },
+        { "fs_read_dir_is_eisdir", test_fs_read_dir_is_eisdir, false },
+        { "fs_open_directory_flag_regular", test_fs_open_directory_flag_regular, false },
+        { "fs_open_directory_flag_dir", test_fs_open_directory_flag_dir, false },
+        { "fs_stat_root_and_bin", test_fs_stat_root_and_bin, false },
+        { "fs_access_execute_and_mask", test_fs_access_execute_and_mask, false },
+        { "fs_lseek_past_eof_read_zero", test_fs_lseek_past_eof_read_zero, false },
+        { "fs_independent_fd_positions", test_fs_independent_fd_positions, false },
+        { "fs_getdents_bin_contains_hello", test_fs_getdents_bin_contains_hello, false },
+        { "fs_getdents_consumes", test_fs_getdents_consumes, false },
+        { "fs_fstat_dir_blocks", test_fs_fstat_dir_blocks, false },
     },
-    .num_cases = 49,
+    .num_cases = 60,
 };
