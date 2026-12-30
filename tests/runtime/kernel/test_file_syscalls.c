@@ -1178,6 +1178,52 @@ static int test_pread_pwrite(void) {
     return TEST_PASS;
 }
 
+/* ===== vectored I/O ===== */
+
+static int test_readv_writev(void) {
+    const char *payload = "VECTORY!";
+    struct iovec iov[3];
+    char a[3], b[3], c[4];
+
+    long fd = syscall3(SYS_open, (long)"/tmp/vec", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/vec should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+
+    /* Scatter-write "VEC" + "TOR" + "Y!" from three segments. */
+    iov[0].iov_base = (void *)payload;
+    iov[0].iov_len = 3;
+    iov[1].iov_base = (void *)(payload + 3);
+    iov[1].iov_len = 3;
+    iov[2].iov_base = (void *)(payload + 6);
+    iov[2].iov_len = 2;
+    TEST_ASSERT_EQ(syscall3(SYS_writev, fd, (long)iov, 3), 8,
+                   "writev scatters all segments");
+    syscall1(SYS_close, fd);
+
+    /* Gather-read back into three buffers. */
+    fd = syscall3(SYS_open, (long)"/tmp/vec", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopen /tmp/vec for read should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    memset(c, 0, sizeof(c));
+    iov[0].iov_base = a;
+    iov[0].iov_len = sizeof(a);
+    iov[1].iov_base = b;
+    iov[1].iov_len = sizeof(b);
+    iov[2].iov_base = c;
+    iov[2].iov_len = sizeof(c);
+    TEST_ASSERT_EQ(syscall3(SYS_readv, fd, (long)iov, 3), 8,
+                   "readv gathers the whole file");
+    TEST_ASSERT_EQ(memcmp(a, "VEC", 3), 0, "segment 0");
+    TEST_ASSERT_EQ(memcmp(b, "TOR", 3), 0, "segment 1");
+    TEST_ASSERT_EQ(memcmp(c, "Y!", 2), 0, "segment 2");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1258,6 +1304,7 @@ struct test_suite test_file_syscalls = {
         { "fstatat", test_fstatat, false },
         { "openat", test_openat, false },
         { "pread_pwrite", test_pread_pwrite, false },
+        { "readv_writev", test_readv_writev, false },
     },
-    .num_cases = 75,
+    .num_cases = 76,
 };

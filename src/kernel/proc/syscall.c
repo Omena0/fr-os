@@ -791,6 +791,56 @@ static long sc_write(struct syscall_regs *r)
     return file_write(caller(), (int)(s32)arg0(r), arg1(r), (size_t)arg2(r));
 }
 
+/* readv(2)/writev(2): gather/scatter through the same buffered file_io, one
+ * iovec at a time. Each segment uses the descriptor's position like a plain
+ * read/write would; a short read stops without touching the rest. */
+static long do_readv(struct task *t, int fd, u64 uvec, size_t iovcnt,
+                     bool is_write)
+{
+    u64 total = 0;
+
+    if (iovcnt == 0)
+        return 0;
+    if (iovcnt > IOV_MAX)
+        return -EINVAL;
+
+    for (size_t i = 0; i < iovcnt; i++) {
+        struct iovec seg;
+        long n;
+
+        if (copy_from_user(&seg, uvec + (u64)i * sizeof(seg), sizeof(seg)) < 0)
+            return -EFAULT;
+        if (is_write) {
+            if (!user_range_ok(t->mm, (u64)seg.iov_base, seg.iov_len))
+                return -EFAULT;
+            n = file_write(t, fd, (u64)seg.iov_base, seg.iov_len);
+        } else {
+            if (user_write_range_prepare(t->mm, (u64)seg.iov_base,
+                                         seg.iov_len) < 0)
+                return -EFAULT;
+            n = file_read(t, fd, (u64)seg.iov_base, seg.iov_len);
+        }
+        if (n < 0)
+            return total ? (long)total : n;
+        total += (u64)n;
+        if ((size_t)n < seg.iov_len)
+            break;   /* short read: POSIX stops for readv */
+    }
+    return (long)total;
+}
+
+static long sc_readv(struct syscall_regs *r)
+{
+    return do_readv(caller(), (int)(s32)arg0(r), arg1(r), (size_t)arg2(r),
+                    false);
+}
+
+static long sc_writev(struct syscall_regs *r)
+{
+    return do_readv(caller(), (int)(s32)arg0(r), arg1(r), (size_t)arg2(r),
+                    true);
+}
+
 /* pread(2)/pwrite(2): I/O at an explicit offset without disturbing the
  * descriptor's file position. We save f_pos under the same lock as read and
  * write, do the transfer, and restore it, so a concurrent read/write/lseek
@@ -3123,6 +3173,8 @@ void syscall_init(void)
     syscall_table[SYS_write] = sc_write;
     syscall_table[SYS_pread] = sc_pread;
     syscall_table[SYS_pwrite] = sc_pwrite;
+    syscall_table[SYS_readv] = sc_readv;
+    syscall_table[SYS_writev] = sc_writev;
     syscall_table[SYS_lseek] = sc_lseek;
     syscall_table[SYS_fstat] = sc_fstat;
     syscall_table[SYS_stat] = sc_stat;

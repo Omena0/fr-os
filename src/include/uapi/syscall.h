@@ -147,6 +147,8 @@
 #define SYS_openat       101u
 #define SYS_pread        102u
 #define SYS_pwrite       103u
+#define SYS_readv        104u
+#define SYS_writev       105u
 
 /* access(2) mode bits. */
 #define F_OK    0
@@ -202,6 +204,13 @@ struct epoll_event {
     uint32_t events;
     uint64_t data;
 };
+
+/* Vectored I/O (readv/writev). */
+struct iovec {
+    void *iov_base;
+    size_t iov_len;
+};
+#define IOV_MAX 1024
 
 /* IPC. */
 #define SYS_pipe        128u

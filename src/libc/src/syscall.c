@@ -71,6 +71,16 @@ int sys_read(int fd, void *buf, size_t count)
     return (int)check0(__syscall3(SYS_read, fd, (long)buf, (long)count));
 }
 
+int sys_readv(int fd, const struct iovec *iov, int iovcnt)
+{
+    return (int)check0(__syscall3(SYS_readv, fd, (long)iov, iovcnt));
+}
+
+int sys_writev(int fd, const struct iovec *iov, int iovcnt)
+{
+    return (int)check0(__syscall3(SYS_writev, fd, (long)iov, iovcnt));
+}
+
 int sys_open(const char *path, int flags, mode_t mode)
 {
     return (int)check0(__syscall3(SYS_open, (long)path, flags, (long)mode));

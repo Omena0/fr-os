@@ -40,6 +40,8 @@ typedef uint32_t gid_t;
 /* Internal syscall wrappers (from syscall.c) */
 extern int sys_write(int fd, const void *buf, size_t count);
 extern int sys_read(int fd, void *buf, size_t count);
+extern int sys_readv(int fd, const struct iovec *iov, int iovcnt);
+extern int sys_writev(int fd, const struct iovec *iov, int iovcnt);
 extern int sys_pread(int fd, void *buf, size_t count, long offset);
 extern int sys_pwrite(int fd, const void *buf, size_t count, long offset);
 extern int sys_close(int fd);
@@ -107,6 +109,16 @@ int write(int fd, const void *buf, size_t count)
 int read(int fd, void *buf, size_t count)
 {
     return sys_read(fd, buf, count);
+}
+
+ssize_t readv(int fd, const struct iovec *iov, int iovcnt)
+{
+    return (ssize_t)sys_readv(fd, iov, iovcnt);
+}
+
+ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
+{
+    return (ssize_t)sys_writev(fd, iov, iovcnt);
 }
 
 ssize_t pread(int fd, void *buf, size_t count, off_t offset)
