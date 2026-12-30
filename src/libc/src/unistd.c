@@ -492,6 +492,7 @@ gid_t getegid(void)
 /* ---------------------------- filesystem stubs ----------------------------- */
 
 extern int sys_chdir(const char *path);
+extern int sys_fchdir(int fd);
 extern long sys_getcwd(char *buf, unsigned long size);
 extern int sys_unlink(const char *path);
 extern int sys_rmdir(const char *path);
@@ -510,9 +511,7 @@ int chdir(const char *path)
 
 int fchdir(int fd)
 {
-    (void)fd;
-    __errno = ENOSYS;
-    return -1;
+    return sys_fchdir(fd);
 }
 
 char *getcwd(char *buf, size_t size)

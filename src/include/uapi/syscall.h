@@ -136,6 +136,7 @@
 /* fd-based file metadata: fchmod/fchown act on an open descriptor's inode. */
 #define SYS_fchmod       97u
 #define SYS_fchown       98u
+#define SYS_fchdir       99u
 
 /* access(2) mode bits. */
 #define F_OK    0

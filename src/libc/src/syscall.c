@@ -184,6 +184,11 @@ int sys_rename(const char *oldpath, const char *newpath)
     return (int)check0(__syscall2(SYS_rename, (long)oldpath, (long)newpath));
 }
 
+int sys_fchdir(int fd)
+{
+    return (int)check0(__syscall1(SYS_fchdir, fd));
+}
+
 int sys_chdir(const char *path)
 {
     return (int)check0(__syscall1(SYS_chdir, (long)path));

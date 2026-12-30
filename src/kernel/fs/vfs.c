@@ -465,28 +465,50 @@ int vfs_d_path(const struct vfs_dentry *d, char *buf, size_t size)
     if (!buf || !size)
         return -EINVAL;
 
-    /* Length of "/" plus every component name plus a '/' between neighbours. */
-    while (cur && cur->d_parent) {
-        len += strlen(cur->d_name) + (components ? 1 : 0);
-        components++;
-        cur = cur->d_parent;
+    /* First pass: length of "/" plus every component name plus a '/' between
+     * neighbours. A mount root has no parent; climb through its mountpoint
+     * (e.g. ramfs at /tmp resolves as /tmp/...) exactly like ".." does. */
+    for (;;) {
+        if (cur->d_parent) {
+            len += strlen(cur->d_name) + (components ? 1 : 0);
+            components++;
+            cur = cur->d_parent;
+            continue;
+        }
+        struct vfs_mount *m = vfs_mount_at_root(cur);
+
+        if (!m || !m->mnt_mountpoint) {
+            /* The real root: its name "/" is the stack's leading slash and
+             * there is nothing to its left, so it contributes no length. */
+            break;
+        }
+        cur = m->mnt_mountpoint;
     }
     if (len >= sizeof(stack))
         return -ENAMETOOLONG;
 
-    /* Fill from the end so the root component lands right after '/'. */
+    /* Second pass: fill from the end so the root component lands right
+     * after '/'. */
     cur = d;
     pos = len;
     stack[len] = '\0';
     stack[0] = '/';
-    while (cur && cur->d_parent) {
-        size_t nl = strlen(cur->d_name);
+    for (;;) {
+        if (cur->d_parent) {
+            size_t nl = strlen(cur->d_name);
 
-        pos -= nl;
-        memcpy(stack + pos, cur->d_name, nl);
-        if (pos > 1)
-            stack[--pos] = '/';
-        cur = cur->d_parent;
+            pos -= nl;
+            memcpy(stack + pos, cur->d_name, nl);
+            if (pos > 1)
+                stack[--pos] = '/';
+            cur = cur->d_parent;
+            continue;
+        }
+        struct vfs_mount *m = vfs_mount_at_root(cur);
+
+        if (!m || !m->mnt_mountpoint)
+            break;
+        cur = m->mnt_mountpoint;
     }
 
     if (size <= strlen(stack))
@@ -523,6 +545,26 @@ int vfs_set_cwd(const char *path)
     if (rc < 0)
         return rc;
     if (!(d->d_inode->mode & VFS_IFDIR)) {
+        vfs_dentry_put(d);
+        return -ENOTDIR;
+    }
+    vfs_dentry_put(t->cwd_dentry);
+    t->cwd_dentry = d;
+    return 0;
+}
+
+/* fchdir(2): adopt an already-resolved directory dentry (a reference moves
+ * in from the caller) as the task's cwd. Takes ownership of `d` even on the
+ * error path. */
+int vfs_set_cwd_dentry(struct vfs_dentry *d)
+{
+    struct task *t = current_task();
+
+    if (!t) {
+        vfs_dentry_put(d);
+        return -ESRCH;
+    }
+    if (!d || !d->d_inode || !(d->d_inode->mode & VFS_IFDIR)) {
         vfs_dentry_put(d);
         return -ENOTDIR;
     }

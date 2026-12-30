@@ -1025,6 +1025,39 @@ static int test_fchmod_fchown(void) {
     return TEST_PASS;
 }
 
+/* ===== fd-based cwd ===== */
+
+static int test_fchdir(void) {
+    char cwd[256];
+    long fd;
+
+    /* Create a directory to chdir into by fd. */
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/fdcd", 0755), 0,
+                   "mkdir /tmp/fdcd should succeed");
+    fd = syscall3(SYS_open, (long)"/tmp/fdcd", O_RDONLY | O_DIRECTORY, 0);
+    TEST_ASSERT(fd >= 0, "open the directory should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+
+    TEST_ASSERT_EQ(syscall1(SYS_fchdir, fd), 0,
+                   "fchdir to the fd should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, sizeof(cwd)), 0,
+                   "getcwd should succeed after fchdir");
+    TEST_ASSERT_EQ(strcmp(cwd, "/tmp/fdcd"), 0,
+                   "cwd should now be /tmp/fdcd");
+    syscall1(SYS_close, fd);
+
+    /* Restore the cwd to the root so the suite stays put. */
+    TEST_ASSERT_EQ(syscall1(SYS_chdir, (long)"/"), 0,
+                   "chdir back to / should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, sizeof(cwd)), 0,
+                   "getcwd should succeed");
+    TEST_ASSERT_EQ(strcmp(cwd, "/"), 0, "cwd should be back at /");
+    TEST_ASSERT_EQ(syscall1(SYS_fchdir, 999), -EBADF,
+                   "fchdir on a bad fd is EBADF");
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1101,6 +1134,7 @@ struct test_suite test_file_syscalls = {
         { "link_hard_link", test_link_hard_link, false },
         { "lstat_vs_stat", test_lstat_vs_stat, false },
         { "fchmod_fchown", test_fchmod_fchown, false },
+        { "fchdir", test_fchdir, false },
     },
-    .num_cases = 71,
+    .num_cases = 72,
 };

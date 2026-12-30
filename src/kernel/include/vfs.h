@@ -167,6 +167,7 @@ int vfs_d_path(const struct vfs_dentry *d, char *buf, size_t size);
 
 struct vfs_dentry *vfs_cwd(void);
 int vfs_set_cwd(const char *path);
+int vfs_set_cwd_dentry(struct vfs_dentry *d);   /* takes a reference */
 int vfs_getcwd(char *buf, size_t size);
 
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb);

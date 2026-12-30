@@ -1133,6 +1133,31 @@ static long sc_fchown(struct syscall_regs *r)
     return rc;
 }
 
+/* fchdir(2): change the working directory to the directory an open fd refers
+ * to. */
+static long sc_fchdir(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    struct file *f;
+    struct vfs_dentry *d;
+    long rc;
+
+    if (!t)
+        return -ESRCH;
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    if (!vfs_file_is_fs(f) || !f->dentry) {
+        file_put(f);
+        return -EBADF;
+    }
+    d = vfs_dentry_get(f->dentry);
+    file_put(f);
+    rc = vfs_set_cwd_dentry(d);
+    return rc;
+}
+
 static long sc_fcntl(struct syscall_regs *r)
 {
     struct task *t = caller();
@@ -2973,6 +2998,7 @@ void syscall_init(void)
     syscall_table[SYS_ftruncate] = sc_ftruncate;
     syscall_table[SYS_fchmod] = sc_fchmod;
     syscall_table[SYS_fchown] = sc_fchown;
+    syscall_table[SYS_fchdir] = sc_fchdir;
     syscall_table[SYS_ioctl] = sc_ioctl;
     syscall_table[SYS_fcntl] = sc_fcntl;
     syscall_table[SYS_getdents] = sc_getdents;
