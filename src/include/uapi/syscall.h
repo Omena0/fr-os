@@ -151,6 +151,7 @@ struct pollfd {
 #define SYS_pipe        128u
 #define SYS_pipe2       129u
 #define SYS_futex       130u
+#define SYS_rt_sigqueueinfo 134u
 
 /* Audio. */
 #define SYS_audio_write     131u

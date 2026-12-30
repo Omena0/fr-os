@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 extern int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct kernel_sigaction *oact);
 extern int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset);
@@ -12,6 +13,7 @@ extern int sys_rt_sigpending(sigset_t *set);
 extern int sys_kill(pid_t pid, int sig);
 extern int sys_tkill(pid_t tid, int sig);
 extern int sys_sigaltstack(const stack_t *ss, stack_t *oss);
+extern int sys_rt_sigqueueinfo(pid_t pid, int sig, const struct siginfo_t *info);
 extern void __restore_rt(void);
 extern pid_t getpid(void);
 
@@ -133,4 +135,15 @@ int raise(int sig)
 int sigaltstack(const stack_t *ss, stack_t *oss)
 {
     return sys_sigaltstack(ss, oss);
+}
+
+int sigqueue(pid_t pid, int sig, const union sigval value)
+{
+    struct siginfo_t info;
+
+    memset(&info, 0, sizeof(info));
+    info.si_signo = sig;
+    info.si_code = SI_QUEUE;
+    info.si_value.si_int = value.sival_int;
+    return sys_rt_sigqueueinfo(pid, sig, &info);
 }

@@ -399,6 +399,19 @@ struct task {
      * by task_alloc and not inherited. Guarded like sig_pending (atomic). */
     u32 sig_sender_pid[NSIG];
     u32 sig_sender_uid[NSIG];
+    /* Queued real-time signals. Real-time signals (SIGRTMIN..SIGRTMAX) are
+     * queued, unlike standard signals which coalesce to one pending bit; the
+     * entry carries the siginfo (si_value) to deliver. sig_pending still says
+     * "at least one is pending" for wakeup. Bounded FIFO: when full,
+     * rt_sigqueueinfo returns EAGAIN (Linux behaviour). */
+#define SIGRT_QUEUE_MAX 16
+    struct sigrt_entry {
+        int sig;
+        struct siginfo_t info;
+    } sigrt_queue[SIGRT_QUEUE_MAX];
+    u16 sigrt_head;
+    u16 sigrt_tail;
+    u16 sigrt_count;
     /* Alternate signal stack (sigaltstack). Zeroed by task_alloc: the default
      * is "no alternate stack". SS_ONSTACK in ss_flags records that the task is
      * currently executing a handler on it. */

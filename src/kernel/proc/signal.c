@@ -109,6 +109,60 @@ static int sig_next(const struct task *t)
     return __builtin_ctzll(deliverable) + 1;
 }
 
+/* True when `sig` has at least one queued entry in the FIFO. */
+static bool sigrt_pending(const struct task *t, int sig)
+{
+    u16 i;
+
+    for (i = 0; i < t->sigrt_count; i++) {
+        u16 idx = (u16)((t->sigrt_head + i) % SIGRT_QUEUE_MAX);
+        if (t->sigrt_queue[idx].sig == sig)
+            return true;
+    }
+    return false;
+}
+
+/* Push one queued real-time signal. Returns 0 or -EAGAIN when full. */
+static int sigrt_push(struct task *t, int sig, const struct siginfo_t *info)
+{
+    if (t->sigrt_count >= SIGRT_QUEUE_MAX)
+        return -EAGAIN;
+    t->sigrt_queue[t->sigrt_tail].sig = sig;
+    t->sigrt_queue[t->sigrt_tail].info = *info;
+    t->sigrt_tail = (u16)((t->sigrt_tail + 1) % SIGRT_QUEUE_MAX);
+    t->sigrt_count++;
+    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+/* Pop the oldest queued entry for `sig` into `out`. Returns 0 or -ENOENT.
+ * Does not touch sig_pending: the caller (signal_deliver) clears the bit and
+ * re-sets it when more entries for the same signal remain. */
+static int sigrt_pop(struct task *t, int sig, struct siginfo_t *out)
+{
+    u16 i;
+
+    for (i = 0; i < t->sigrt_count; i++) {
+        u16 idx = (u16)((t->sigrt_head + i) % SIGRT_QUEUE_MAX);
+
+        if (t->sigrt_queue[idx].sig != sig)
+            continue;
+        if (out)
+            *out = t->sigrt_queue[idx].info;
+        /* Compaction: shift the remaining entries down by one. */
+        for (u16 j = i + 1; j < t->sigrt_count; j++) {
+            u16 src = (u16)((t->sigrt_head + j) % SIGRT_QUEUE_MAX);
+            u16 dst = (u16)((t->sigrt_head + j - 1) % SIGRT_QUEUE_MAX);
+            t->sigrt_queue[dst] = t->sigrt_queue[src];
+        }
+        t->sigrt_count--;
+        t->sigrt_tail = (u16)((t->sigrt_tail + SIGRT_QUEUE_MAX - 1) %
+                              SIGRT_QUEUE_MAX);
+        return 0;
+    }
+    return -ENOENT;
+}
+
 bool signal_has_unblocked_action(const struct task *t)
 {
     u64 pending;
@@ -145,9 +199,7 @@ void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
     if (!t || !sig_in_range(sig))
         return;
     /* Record the sender for SA_SIGINFO before anything can clear the pending
-     * bit: delivery reads si_pid/si_uid from these slots. A later send of the
-     * same signal overwrites them, which matches Linux's coalesced-RT model
-     * for non-queued delivery. */
+     * bit: delivery reads si_pid/si_uid from these slots. */
     __atomic_store_n(&t->sig_sender_pid[sig], sender_pid, __ATOMIC_RELEASE);
     __atomic_store_n(&t->sig_sender_uid[sig], sender_uid, __ATOMIC_RELEASE);
 
@@ -155,43 +207,58 @@ void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
      * have to reach it: SIGCONT resumes it (and is then delivered for its
      * handler, or discarded by the default action), and SIGKILL wakes it so
      * delivery can terminate it. */
-    if (sig == SIGCONT || sig == SIGKILL) {
-        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED) {
-            int wake_parent = 0;
+    if ((sig == SIGCONT || sig == SIGKILL) &&
+        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED) {
+        int wake_parent = 0;
 
-            if (sig == SIGCONT) {
-                /* Continue discards pending stop signals, as POSIX requires. */
-                __atomic_fetch_and(&t->sig_pending,
-                                   ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
-                                     SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)),
-                                   __ATOMIC_SEQ_CST);
-                t->stop_signal = 0;
-                t->continue_pending = true;
-            }
-            if (t->parent && t->parent != t) {
-                struct task *p = task_find_by_pid(t->parent->pid);
-
-                if (p) {
-                    if (p->state == TASK_BLOCKED)
-                        wake_parent = 1;
-                    task_put(p);
-                }
-            }
-            __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
-            sched_wake(t);
-            if (wake_parent && t->parent && t->parent != t) {
-                struct task *p = task_find_by_pid(t->parent->pid);
-
-                if (p) {
-                    sched_wake(p);
-                    task_put(p);
-                }
-            }
-            return;
+        if (sig == SIGCONT) {
+            /* Continue discards pending stop signals, as POSIX requires. */
+            __atomic_fetch_and(&t->sig_pending,
+                               ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
+                                 SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)),
+                               __ATOMIC_SEQ_CST);
+            t->stop_signal = 0;
+            t->continue_pending = true;
         }
+        if (t->parent && t->parent != t) {
+            struct task *p = task_find_by_pid(t->parent->pid);
+
+            if (p) {
+                if (p->state == TASK_BLOCKED)
+                    wake_parent = 1;
+                task_put(p);
+            }
+        }
+        __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        sched_wake(t);
+        if (wake_parent && t->parent && t->parent != t) {
+            struct task *p = task_find_by_pid(t->parent->pid);
+
+            if (p) {
+                sched_wake(p);
+                task_put(p);
+            }
+        }
+        return;
+    }
+
+    /* Real-time signals are queued so each send delivers once with the value
+     * the sender carried. A standard signal coalesces to one pending bit. */
+    if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
+        struct siginfo_t si;
+
+        memset(&si, 0, sizeof(si));
+        si.si_signo = sig;
+        si.si_code = SI_USER;
+        si.si_pid = (int)sender_pid;
+        si.si_uid = (int)sender_uid;
+        if (sigrt_push(t, sig, &si) == 0)
+            goto woken;
     }
 
     __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+
+woken:
     if (signal_has_unblocked_action(t)) {
         if (t->sleeping) {
             sched_interrupt_sleep(t);
@@ -221,7 +288,7 @@ void process_deliver_signal(int signo, struct interrupt_frame *frame)
 }
 
 static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka,
-                struct sig_regs *r)
+                struct sig_regs *r, const struct siginfo_t *rt)
 {
     struct sig_saved s;
     struct siginfo_t info;
@@ -299,9 +366,16 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
         memset(&info, 0, sizeof(info));
         info.si_signo = sig;
         info.si_errno = 0;
-        info.si_code = SI_USER;
-        info.si_pid = (int)t->sig_sender_pid[sig];
-        info.si_uid = (int)t->sig_sender_uid[sig];
+        if (rt) {
+            info.si_code = rt->si_code;
+            info.si_pid = rt->si_pid;
+            info.si_uid = rt->si_uid;
+            info.si_value = rt->si_value;
+        } else {
+            info.si_code = SI_USER;
+            info.si_pid = (int)t->sig_sender_pid[sig];
+            info.si_uid = (int)t->sig_sender_uid[sig];
+        }
         if (copy_to_user(info_addr, &info, sizeof(info)) < 0 ||
             copy_to_user(uc_addr, zero_uc, sizeof(zero_uc)) < 0)
             sig_terminate(t, SIGSEGV);
@@ -385,12 +459,26 @@ static bool signal_deliver(struct sig_regs *r)
         return false;
     for (;;) {
         struct kernel_sigaction *ka;
+        struct siginfo_t rt_info;
+        const struct siginfo_t *rt = NULL;
 
         sig = sig_next(t);
         if (!sig)
             return false;
         __atomic_fetch_and(&t->sig_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
         ka = &t->sig_actions[sig];
+
+        /* A real-time signal delivers one queued entry at a time: pop the
+         * oldest, and re-raise the pending bit while more remain. */
+        if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
+            if (sigrt_pop(t, sig, &rt_info) == 0) {
+                rt = &rt_info;
+                if (sigrt_pending(t, sig)) {
+                    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig),
+                                      __ATOMIC_SEQ_CST);
+                }
+            }
+        }
 
         /* SIGCONT's default on a running task is to discard it. A stopped
          * task is already resumed at send time (signal_send), so the bit here
@@ -411,7 +499,7 @@ static bool signal_deliver(struct sig_regs *r)
                 continue;
             sig_terminate(t, sig);
         }
-        sig_setup_frame(t, sig, ka, r);
+        sig_setup_frame(t, sig, ka, r, rt);
         return true;
     }
 }
@@ -690,6 +778,70 @@ long sys_tkill(s64 tid, s64 sig)
     }
     if (sig)
         signal_send(target, (int)sig);
+    task_put(target);
+    return 0;
+}
+
+/* rt_sigqueueinfo(pid, sig, info): send a signal carrying a user siginfo_t.
+ * Real-time signals are queued with their si_value; other signals are sent
+ * with the caller's identity and the supplied si_code. Linux semantics:
+ * -EAGAIN when the target's real-time queue is full, -EINVAL for a signal
+ * out of range or a bad info pointer (the caller may pass NULL when only
+ * sending the signal number). */
+long sys_rt_sigqueueinfo(s64 pid, s64 sig, const struct siginfo_t *uinfo)
+{
+    struct task *me = current_task();
+    struct task *target;
+    struct siginfo_t info;
+    long rc;
+
+    if (!me || pid <= 0 || (u64)pid > 0xffffffffULL)
+        return -ESRCH;
+    if (sig <= 0 || sig >= NSIG)
+        return -EINVAL;
+
+    target = task_find_by_pid((u32)pid);
+    if (!target)
+        return -ESRCH;
+    if (target->state == TASK_ZOMBIE || target->state == TASK_DEAD) {
+        task_put(target);
+        return -ESRCH;
+    }
+    if (!sig_may_send(me, target)) {
+        task_put(target);
+        return -EPERM;
+    }
+
+    memset(&info, 0, sizeof(info));
+    if (uinfo) {
+        if (copy_from_user(&info, (u64)(uintptr_t)uinfo, sizeof(info)) < 0) {
+            task_put(target);
+            return -EFAULT;
+        }
+    }
+    info.si_signo = (int)sig;
+    info.si_pid = (int)me->pid;
+    info.si_uid = (int)me->cred.uid;
+    if (!info.si_code)
+        info.si_code = SI_QUEUE;
+
+    /* Real-time signals queue; a full queue is EAGAIN. */
+    if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
+        rc = sigrt_push(target, (int)sig, &info);
+        task_put(target);
+        if (rc < 0)
+            return rc;
+        if (signal_has_unblocked_action(target)) {
+            if (target->sleeping)
+                sched_interrupt_sleep(target);
+            else if (__atomic_load_n(&target->state, __ATOMIC_ACQUIRE) ==
+                     TASK_BLOCKED)
+                sched_wake(target);
+        }
+        return 0;
+    }
+
+    signal_send_from(target, (int)sig, (u32)me->pid, (u32)me->cred.uid);
     task_put(target);
     return 0;
 }

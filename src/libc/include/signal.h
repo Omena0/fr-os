@@ -42,6 +42,15 @@ int tkill(pid_t tid, int sig);
 int raise(int sig);
 int sigaltstack(const stack_t *ss, stack_t *oss);
 
+/* The value a queued real-time signal carries; delivered via si_value. */
+union sigval {
+    int     sival_int;
+    void   *sival_ptr;
+};
+
+/* Send a queued real-time signal carrying a value (sigqueue(2)). */
+int sigqueue(pid_t pid, int sig, const union sigval value);
+
 #ifdef __cplusplus
 }
 #endif

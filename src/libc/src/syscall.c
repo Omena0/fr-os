@@ -159,6 +159,11 @@ int sys_access(const char *path, int mode)
     return (int)check0(__syscall2(SYS_access, (long)path, mode));
 }
 
+int sys_rt_sigqueueinfo(pid_t pid, int sig, const struct siginfo_t *info)
+{
+    return (int)check0(__syscall3(SYS_rt_sigqueueinfo, pid, sig, (long)info));
+}
+
 int sys_mkdir(const char *path, unsigned int mode)
 {
     return (int)check0(__syscall2(SYS_mkdir, (long)path, mode));

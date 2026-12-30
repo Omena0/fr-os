@@ -49,6 +49,10 @@
 #define SIGPWR     30
 #define SIGSYS     31
 
+/* Real-time signals. Linux-compatible range: 32..64, with NSIG == 65. */
+#define SIGRTMIN   32
+#define SIGRTMAX   64
+
 /* Dispositions that are not a function address. */
 #define SIGACT_DFL 0
 #define SIGACT_IGN 1
