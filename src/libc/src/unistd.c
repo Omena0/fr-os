@@ -42,6 +42,8 @@ extern int sys_write(int fd, const void *buf, size_t count);
 extern int sys_read(int fd, void *buf, size_t count);
 extern int sys_readv(int fd, const struct iovec *iov, int iovcnt);
 extern int sys_writev(int fd, const struct iovec *iov, int iovcnt);
+extern int sys_preadv(int fd, const struct iovec *iov, int iovcnt, long offset);
+extern int sys_pwritev(int fd, const struct iovec *iov, int iovcnt, long offset);
 extern int sys_pread(int fd, void *buf, size_t count, long offset);
 extern int sys_pwrite(int fd, const void *buf, size_t count, long offset);
 extern int sys_close(int fd);
@@ -114,6 +116,16 @@ int read(int fd, void *buf, size_t count)
 ssize_t readv(int fd, const struct iovec *iov, int iovcnt)
 {
     return (ssize_t)sys_readv(fd, iov, iovcnt);
+}
+
+ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset)
+{
+    return (ssize_t)sys_pwritev(fd, iov, iovcnt, (long)offset);
+}
+
+ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset)
+{
+    return (ssize_t)sys_preadv(fd, iov, iovcnt, (long)offset);
 }
 
 ssize_t writev(int fd, const struct iovec *iov, int iovcnt)

@@ -152,6 +152,8 @@
 #define SYS_mkdirat      106u
 #define SYS_unlinkat     107u
 #define SYS_renameat     108u
+#define SYS_preadv       109u
+#define SYS_pwritev      110u
 
 /* access(2) mode bits. */
 #define F_OK    0

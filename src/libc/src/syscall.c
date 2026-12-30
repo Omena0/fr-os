@@ -76,9 +76,19 @@ int sys_readv(int fd, const struct iovec *iov, int iovcnt)
     return (int)check0(__syscall3(SYS_readv, fd, (long)iov, iovcnt));
 }
 
+int sys_preadv(int fd, const struct iovec *iov, int iovcnt, long offset)
+{
+    return (int)check0(__syscall4(SYS_preadv, fd, (long)iov, iovcnt, offset));
+}
+
 int sys_writev(int fd, const struct iovec *iov, int iovcnt)
 {
     return (int)check0(__syscall3(SYS_writev, fd, (long)iov, iovcnt));
+}
+
+int sys_pwritev(int fd, const struct iovec *iov, int iovcnt, long offset)
+{
+    return (int)check0(__syscall4(SYS_pwritev, fd, (long)iov, iovcnt, offset));
 }
 
 int sys_open(const char *path, int flags, mode_t mode)

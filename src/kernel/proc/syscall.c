@@ -791,12 +791,17 @@ static long sc_write(struct syscall_regs *r)
     return file_write(caller(), (int)(s32)arg0(r), arg1(r), (size_t)arg2(r));
 }
 
-/* readv(2)/writev(2): gather/scatter through the same buffered file_io, one
- * iovec at a time. Each segment uses the descriptor's position like a plain
- * read/write would; a short read stops without touching the rest. */
-static long do_readv(struct task *t, int fd, u64 uvec, size_t iovcnt,
-                     bool is_write)
+/* readv(2)/writev(2) and preadv(2)/pwritev(2): gather/scatter through the same
+ * buffered file_io, one iovec at a time. When `base_off` is >= 0 the transfer
+ * uses that fixed file offset (preadv/pwritev, POSIX-contiguous across
+ * segments) and the descriptor's f_pos is borrowed under one pos_lock
+ * acquisition; otherwise each segment uses the descriptor's position like a
+ * plain read/write (readv/writev). A short read stops without touching the
+ * rest. */
+static long do_readv_at(struct task *t, int fd, u64 uvec, size_t iovcnt,
+                        bool is_write, long base_off)
 {
+    struct file *f;
     u64 total = 0;
 
     if (iovcnt == 0)
@@ -804,29 +809,89 @@ static long do_readv(struct task *t, int fd, u64 uvec, size_t iovcnt,
     if (iovcnt > IOV_MAX)
         return -EINVAL;
 
+    if (base_off < 0) {
+        for (size_t i = 0; i < iovcnt; i++) {
+            struct iovec seg;
+            long n;
+
+            if (copy_from_user(&seg, uvec + (u64)i * sizeof(seg),
+                               sizeof(seg)) < 0)
+                return -EFAULT;
+            if (is_write) {
+                if (!user_range_ok(t->mm, (u64)seg.iov_base, seg.iov_len))
+                    return -EFAULT;
+                n = file_write(t, fd, (u64)seg.iov_base, seg.iov_len);
+            } else {
+                if (user_write_range_prepare(t->mm, (u64)seg.iov_base,
+                                             seg.iov_len) < 0)
+                    return -EFAULT;
+                n = file_read(t, fd, (u64)seg.iov_base, seg.iov_len);
+            }
+            if (n < 0)
+                return total ? (long)total : n;
+            total += (u64)n;
+            if ((size_t)n < seg.iov_len)
+                break;   /* short read: POSIX stops for readv */
+        }
+        return (long)total;
+    }
+
+    /* Fixed offset: hold the file across all segments under one lock. */
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    spinlock_acquire(&f->pos_lock);
+    u64 saved = f->f_pos;
+
+    f->f_pos = (u64)base_off;
     for (size_t i = 0; i < iovcnt; i++) {
         struct iovec seg;
         long n;
 
-        if (copy_from_user(&seg, uvec + (u64)i * sizeof(seg), sizeof(seg)) < 0)
-            return -EFAULT;
+        if (copy_from_user(&seg, uvec + (u64)i * sizeof(seg), sizeof(seg)) < 0) {
+            f->f_pos = saved;
+            spinlock_release(&f->pos_lock);
+            file_put(f);
+            return total ? (long)total : -EFAULT;
+        }
         if (is_write) {
-            if (!user_range_ok(t->mm, (u64)seg.iov_base, seg.iov_len))
-                return -EFAULT;
-            n = file_write(t, fd, (u64)seg.iov_base, seg.iov_len);
+            if (!user_range_ok(t->mm, (u64)seg.iov_base, seg.iov_len)) {
+                f->f_pos = saved;
+                spinlock_release(&f->pos_lock);
+                file_put(f);
+                return total ? (long)total : -EFAULT;
+            }
+            n = file_io(t, f, (u64)seg.iov_base, seg.iov_len, true);
         } else {
             if (user_write_range_prepare(t->mm, (u64)seg.iov_base,
-                                         seg.iov_len) < 0)
-                return -EFAULT;
-            n = file_read(t, fd, (u64)seg.iov_base, seg.iov_len);
+                                         seg.iov_len) < 0) {
+                f->f_pos = saved;
+                spinlock_release(&f->pos_lock);
+                file_put(f);
+                return total ? (long)total : -EFAULT;
+            }
+            n = file_io(t, f, (u64)seg.iov_base, seg.iov_len, false);
         }
-        if (n < 0)
+        if (n < 0) {
+            f->f_pos = saved;
+            spinlock_release(&f->pos_lock);
+            file_put(f);
             return total ? (long)total : n;
+        }
         total += (u64)n;
         if ((size_t)n < seg.iov_len)
-            break;   /* short read: POSIX stops for readv */
+            break;
     }
+    f->f_pos = saved;
+    spinlock_release(&f->pos_lock);
+    file_put(f);
     return (long)total;
+}
+
+static long do_readv(struct task *t, int fd, u64 uvec, size_t iovcnt,
+                     bool is_write)
+{
+    return do_readv_at(t, fd, uvec, iovcnt, is_write, -1);
 }
 
 static long sc_readv(struct syscall_regs *r)
@@ -839,6 +904,32 @@ static long sc_writev(struct syscall_regs *r)
 {
     return do_readv(caller(), (int)(s32)arg0(r), arg1(r), (size_t)arg2(r),
                     true);
+}
+
+static long sc_preadv(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    u64 uvec = arg1(r);
+    size_t iovcnt = (size_t)arg2(r);
+    long off = (long)arg3(r);
+
+    if (off < 0)
+        return -EINVAL;
+    return do_readv_at(t, fd, uvec, iovcnt, false, off);
+}
+
+static long sc_pwritev(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    u64 uvec = arg1(r);
+    size_t iovcnt = (size_t)arg2(r);
+    long off = (long)arg3(r);
+
+    if (off < 0)
+        return -EINVAL;
+    return do_readv_at(t, fd, uvec, iovcnt, true, off);
 }
 
 /* pread(2)/pwrite(2): I/O at an explicit offset without disturbing the
@@ -3243,6 +3334,8 @@ void syscall_init(void)
     syscall_table[SYS_pwrite] = sc_pwrite;
     syscall_table[SYS_readv] = sc_readv;
     syscall_table[SYS_writev] = sc_writev;
+    syscall_table[SYS_preadv] = sc_preadv;
+    syscall_table[SYS_pwritev] = sc_pwritev;
     syscall_table[SYS_lseek] = sc_lseek;
     syscall_table[SYS_fstat] = sc_fstat;
     syscall_table[SYS_stat] = sc_stat;

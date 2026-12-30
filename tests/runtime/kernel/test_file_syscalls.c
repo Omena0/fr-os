@@ -1271,6 +1271,50 @@ static int test_mkdirat_unlinkat_renameat(void) {
     return TEST_PASS;
 }
 
+static int test_preadv_pwritev(void) {
+    const char *payload = "ABCDEFGHIJ";
+    struct iovec iov[2];
+    char a[3], b[8];
+
+    long fd = syscall3(SYS_open, (long)"/tmp/pv", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/pv should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+
+    /* Positional scatter-write: "ABC" at 2, "DEFGHI" after it. */
+    iov[0].iov_base = (void *)payload;
+    iov[0].iov_len = 3;
+    iov[1].iov_base = (void *)(payload + 3);
+    iov[1].iov_len = 6;
+    TEST_ASSERT_EQ(syscall4(SYS_pwritev, fd, (long)iov, 2, 2), 9,
+                   "pwritev writes both segments at the fixed offset");
+
+    /* The descriptor position is untouched: a plain lseek+write would have
+     * moved it, but pwritev must not. */
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, 0, 1), 0,
+                   "f_pos is still 0 after pwritev");
+    syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/tmp/pv", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopen /tmp/pv for read should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    iov[0].iov_base = a;
+    iov[0].iov_len = 3;
+    iov[1].iov_base = b;
+    iov[1].iov_len = 6;
+    TEST_ASSERT_EQ(syscall4(SYS_preadv, fd, (long)iov, 2, 2), 9,
+                   "preadv gathers 9 bytes at the fixed offset");
+    TEST_ASSERT_EQ(memcmp(a, "ABC", 3), 0, "segment 0 at offset 2");
+    TEST_ASSERT_EQ(memcmp(b, "DEFGHI", 6), 0, "segment 1 after segment 0");
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, 0, 1), 0,
+                   "f_pos is still 0 after preadv");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1354,6 +1398,7 @@ struct test_suite test_file_syscalls = {
         { "pread_pwrite", test_pread_pwrite, false },
         { "readv_writev", test_readv_writev, false },
         { "mkdirat_unlinkat_renameat", test_mkdirat_unlinkat_renameat, false },
+        { "preadv_pwritev", test_preadv_pwritev, false },
     },
-    .num_cases = 78,
+    .num_cases = 79,
 };
