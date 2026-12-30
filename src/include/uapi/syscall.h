@@ -94,6 +94,12 @@
 #define SYS_mremap       38u
 #define SYS_mlock        39u
 
+/* Relative-path resolution (openat/fstatat/...). */
+#define AT_FDCWD            -100
+#define AT_SYMLINK_NOFOLLOW 0x0100u
+#define AT_REMOVEDIR        0x0200u
+#define AT_EMPTY_PATH       0x1000u
+
 /* Files. */
 #define SYS_open         64u
 #define SYS_close        65u
@@ -137,6 +143,7 @@
 #define SYS_fchmod       97u
 #define SYS_fchown       98u
 #define SYS_fchdir       99u
+#define SYS_fstatat      100u
 
 /* access(2) mode bits. */
 #define F_OK    0

@@ -886,6 +886,42 @@ static long sc_lstat(struct syscall_regs *r)
     return 0;
 }
 
+/* fstatat(2): stat relative to a directory fd (or the cwd for AT_FDCWD). With
+ * AT_SYMLINK_NOFOLLOW, a trailing symlink reports its own metadata. */
+static long sc_fstatat(struct syscall_regs *r)
+{
+    char path[256];
+    int dirfd = (int)(s32)arg0(r);
+    u32 flags = (u32)arg3(r);
+    struct vfs_dentry *base;
+    struct vfs_dentry *d = NULL;
+    struct kstat st;
+    long rc;
+
+    if (flags & ~AT_SYMLINK_NOFOLLOW)
+        return -EINVAL;
+    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
+        return -EFAULT;
+    if (path[0] == '\0')
+        return -ENOENT;
+    rc = vfs_dirfd_base(dirfd, &base);
+    if (rc < 0)
+        return rc;
+    rc = (flags & AT_SYMLINK_NOFOLLOW)
+             ? vfs_path_lookup_nofollow(path, base, &d)
+             : vfs_path_lookup(path, base, &d);
+    vfs_dentry_put(base);
+    if (rc < 0)
+        return rc;
+    rc = d->d_inode->i_ops->getattr(d->d_inode, &st);
+    vfs_dentry_put(d);
+    if (rc < 0)
+        return rc;
+    if (copy_to_user(arg2(r), &st, sizeof(st)) < 0)
+        return -EFAULT;
+    return 0;
+}
+
 /* access(2): check whether the file exists and the requested access bits.
  * Everything is a single root user, so only existence (F_OK) is meaningful
  * today; a read-only mount refuses W_OK. */
@@ -2982,6 +3018,7 @@ void syscall_init(void)
     syscall_table[SYS_fstat] = sc_fstat;
     syscall_table[SYS_stat] = sc_stat;
     syscall_table[SYS_lstat] = sc_lstat;
+    syscall_table[SYS_fstatat] = sc_fstatat;
     syscall_table[SYS_access] = sc_access;
     syscall_table[SYS_chdir] = sc_chdir;
     syscall_table[SYS_getcwd] = sc_getcwd;

@@ -1058,6 +1058,42 @@ static int test_fchdir(void) {
     return TEST_PASS;
 }
 
+/* ===== dirfd-relative stat ===== */
+
+static int test_fstatat(void) {
+    struct kstat st;
+    long fd;
+
+    /* AT_FDCWD behaves like stat against the cwd. */
+    TEST_ASSERT_EQ(syscall4(SYS_fstatat, AT_FDCWD, (long)"/bin", (long)&st, 0),
+                   0, "fstatat AT_FDCWD should succeed");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0040000, "/bin is a directory");
+
+    /* Relative to an open directory fd. */
+    fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
+    TEST_ASSERT(fd >= 0, "open /bin should succeed");
+    if (fd >= 0) {
+        TEST_ASSERT_EQ(syscall4(SYS_fstatat, fd, (long)"hello", (long)&st, 0),
+                       0, "fstatat relative to the /bin fd should succeed");
+        TEST_ASSERT_EQ(st.mode & 0170000, 0100000, "hello is a regular file");
+        syscall1(SYS_close, fd);
+    }
+
+    /* AT_SYMLINK_NOFOLLOW reports the link, not its target. */
+    long t = syscall3(SYS_open, (long)"/tmp/fa_tgt", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(t >= 0, "create /tmp/fa_tgt should succeed");
+    if (t >= 0)
+        syscall1(SYS_close, t);
+    TEST_ASSERT_EQ(syscall2(SYS_symlink, (long)"/tmp/fa_tgt", (long)"/tmp/fa"), 0,
+                   "symlink /tmp/fa should succeed");
+    TEST_ASSERT_EQ(syscall4(SYS_fstatat, AT_FDCWD, (long)"/tmp/fa",
+                            (long)&st, AT_SYMLINK_NOFOLLOW),
+                   0, "fstatat with AT_SYMLINK_NOFOLLOW should succeed");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0120000, "the nofollow stat is a symlink");
+
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1135,6 +1171,7 @@ struct test_suite test_file_syscalls = {
         { "lstat_vs_stat", test_lstat_vs_stat, false },
         { "fchmod_fchown", test_fchmod_fchown, false },
         { "fchdir", test_fchdir, false },
+        { "fstatat", test_fstatat, false },
     },
-    .num_cases = 72,
+    .num_cases = 73,
 };

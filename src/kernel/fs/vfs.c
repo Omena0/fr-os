@@ -430,6 +430,31 @@ int vfs_path_lookup(const char *path, struct vfs_dentry *base,
     return vfs_path_lookup_flags(path, base, out, true);
 }
 
+/* Resolve a path against a directory file descriptor, following the
+ * openat/fstatat rules: AT_FDCWD uses the task's cwd; a directory fd uses its
+ * dentry. Returns a new-ref base dentry via *base (caller puts it). */
+int vfs_dirfd_base(int dirfd, struct vfs_dentry **base)
+{
+    struct task *t = current_task();
+
+    *base = NULL;
+    if (dirfd == AT_FDCWD) {
+        *base = vfs_cwd();
+        return 0;
+    }
+    struct file *f = fd_get(t, dirfd);
+
+    if (!f)
+        return -EBADF;
+    if (!vfs_file_is_fs(f) || !f->dentry) {
+        file_put(f);
+        return -ENOTDIR;
+    }
+    *base = vfs_dentry_get(f->dentry);
+    file_put(f);
+    return 0;
+}
+
 /* Like vfs_path_lookup, but the final component is not dereferenced if it is a
  * symlink: the caller gets the link's own dentry (readlink/lstat). */
 int vfs_path_lookup_nofollow(const char *path, struct vfs_dentry *base,

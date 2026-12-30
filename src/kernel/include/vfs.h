@@ -158,6 +158,7 @@ int vfs_path_lookup(const char *path, struct vfs_dentry *base,
                     struct vfs_dentry **out);
 int vfs_path_lookup_nofollow(const char *path, struct vfs_dentry *base,
                              struct vfs_dentry **out);
+int vfs_dirfd_base(int dirfd, struct vfs_dentry **base);
 /* Split `path`: resolve everything before the last '/', return the parent
  * (ref'd) and a leaf dentry named for the last component (ref'd, may have a
  * NULL d_inode). The leaf is not in the dcache and is freed by the caller. */

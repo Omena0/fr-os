@@ -154,6 +154,12 @@ int sys_lstat(const char *path, struct kstat *st)
     return (int)check0(__syscall2(SYS_lstat, (long)path, (long)st));
 }
 
+int sys_fstatat(int dirfd, const char *path, struct kstat *st, int flags)
+{
+    return (int)check0(__syscall4(SYS_fstatat, dirfd, (long)path, (long)st,
+                                  flags));
+}
+
 int sys_access(const char *path, int mode)
 {
     return (int)check0(__syscall2(SYS_access, (long)path, mode));

@@ -13,6 +13,8 @@
 
 extern int sys_stat(const char *path, struct kstat *st);
 extern int sys_lstat(const char *path, struct kstat *st);
+extern int sys_fstatat(int dirfd, const char *path, struct kstat *st,
+                       int flags);
 extern int sys_fstat(int fd, struct kstat *st);
 extern int sys_mkdir(const char *path, unsigned int mode);
 extern int sys_chmod(const char *path, unsigned int mode);
@@ -60,6 +62,15 @@ int fstat(int fd, struct stat *buf)
     struct kstat k;
 
     if (sys_fstat(fd, &k) < 0)
+        return -1;
+    return from_kstat(&k, buf);
+}
+
+int fstatat(int dirfd, const char *path, struct stat *buf, int flags)
+{
+    struct kstat k;
+
+    if (sys_fstatat(dirfd, path, &k, flags) < 0)
         return -1;
     return from_kstat(&k, buf);
 }
