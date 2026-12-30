@@ -40,6 +40,7 @@ struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags)
     f->private = private;
     f->f_flags = flags;
     f->f_pos = 0;
+    spinlock_init(&f->pos_lock);
     refcount_set(&f->refs, 1);
     /* A synthetic inode. There is no filesystem yet, so the number only has
      * to be stable and distinct per open object, which the address is. */
@@ -77,6 +78,300 @@ void file_put(struct file *f)
     }
     spinlock_unlock_irqrestore(&file_lock, flags);
     kfree(f, sizeof(*f));
+}
+
+/* ------------------------------------------------------ descriptor tables -- */
+
+struct fd_table *fd_table_create(void)
+{
+    struct fd_table *table = kmalloc_zeroed(sizeof(*table));
+
+    if (!table)
+        return NULL;
+    spinlock_init(&table->lock);
+    refcount_set(&table->refs, 1);
+    return table;
+}
+
+void fd_table_get(struct fd_table *table)
+{
+    if (table)
+        refcount_inc(&table->refs);
+}
+
+void fd_table_put(struct fd_table *table)
+{
+    if (!table || !refcount_dec_and_test(&table->refs))
+        return;
+
+    /*
+     * No task owns the table now, so no new fd_get() can begin. Detach each
+     * slot under the table lock but drop its file reference after unlocking:
+     * pipe release may wake tasks and must not run inside this lock.
+     */
+    for (u32 i = 0; i < TASK_MAX_FDS; i++) {
+        struct file *f;
+        u64 flags = spinlock_irqsave(&table->lock);
+
+        f = table->files[i];
+        table->files[i] = NULL;
+        table->flags[i] = 0;
+        spinlock_unlock_irqrestore(&table->lock, flags);
+
+        if (f)
+            file_put(f);
+    }
+
+    kfree(table, sizeof(*table));
+}
+
+int fd_table_inherit(struct task *child, struct task *parent, bool share)
+{
+    struct fd_table *source;
+    struct fd_table *replacement;
+
+    if (!child || !parent || !parent->fdtable || !child->fdtable)
+        return -EINVAL;
+
+    source = parent->fdtable;
+    if (share) {
+        fd_table_get(source);
+        replacement = child->fdtable;
+        child->fdtable = source;
+        fd_table_put(replacement);
+        return 0;
+    }
+
+    replacement = fd_table_create();
+    if (!replacement)
+        return -ENOMEM;
+
+    {
+        u64 flags = spinlock_irqsave(&source->lock);
+
+        for (u32 i = 0; i < TASK_MAX_FDS; i++) {
+            struct file *f = source->files[i];
+
+            if (!f)
+                continue;
+            file_get(f);
+            replacement->files[i] = f;
+            replacement->flags[i] = source->flags[i];
+        }
+
+        spinlock_unlock_irqrestore(&source->lock, flags);
+    }
+
+    struct fd_table *old = child->fdtable;
+    child->fdtable = replacement;
+    fd_table_put(old);
+    return 0;
+}
+
+int fd_install(struct task *t, struct file *f)
+{
+    struct fd_table *table;
+    int result = -EMFILE;
+
+    if (!t || !f || !(table = t->fdtable))
+        return -EMFILE;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    for (u32 i = 0; i < TASK_MAX_FDS; i++) {
+        if (table->files[i])
+            continue;
+        table->files[i] = f; /* transfers the caller's reference */
+        table->flags[i] = 0;
+        result = (int)i;
+        break;
+    }
+    spinlock_unlock_irqrestore(&table->lock, flags);
+    return result;
+}
+
+struct file *fd_get(struct task *t, int fd)
+{
+    struct fd_table *table;
+    struct file *f = NULL;
+
+    if (!t || !(table = t->fdtable) ||
+        fd < 0 || (u32)fd >= TASK_MAX_FDS)
+        return NULL;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    f = table->files[fd];
+    if (f)
+        file_get(f);
+    spinlock_unlock_irqrestore(&table->lock, flags);
+    return f;
+}
+
+int fd_close(struct task *t, int fd)
+{
+    struct fd_table *table;
+    struct file *f;
+
+    if (!t || !(table = t->fdtable) ||
+        fd < 0 || (u32)fd >= TASK_MAX_FDS)
+        return -EBADF;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    f = table->files[fd];
+    if (!f) {
+        spinlock_unlock_irqrestore(&table->lock, flags);
+        return -EBADF;
+    }
+    table->files[fd] = NULL;
+    table->flags[fd] = 0;
+    spinlock_unlock_irqrestore(&table->lock, flags);
+
+    file_put(f);
+    return 0;
+}
+
+int fd_get_flags(struct task *t, int fd, u8 *out)
+{
+    struct fd_table *table;
+
+    if (!t || !out || !(table = t->fdtable) ||
+        fd < 0 || (u32)fd >= TASK_MAX_FDS)
+        return -EBADF;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    if (!table->files[fd]) {
+        spinlock_unlock_irqrestore(&table->lock, flags);
+        return -EBADF;
+    }
+    *out = table->flags[fd];
+    spinlock_unlock_irqrestore(&table->lock, flags);
+    return 0;
+}
+
+int fd_set_flags(struct task *t, int fd, u8 value)
+{
+    struct fd_table *table;
+
+    if (!t || !(table = t->fdtable) ||
+        fd < 0 || (u32)fd >= TASK_MAX_FDS)
+        return -EBADF;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    if (!table->files[fd]) {
+        spinlock_unlock_irqrestore(&table->lock, flags);
+        return -EBADF;
+    }
+    table->flags[fd] = value;
+    spinlock_unlock_irqrestore(&table->lock, flags);
+    return 0;
+}
+
+int fd_dup_min(struct task *t, int oldfd, int minfd, bool cloexec)
+{
+    struct fd_table *table;
+    int result = -EBADF;
+
+    if (!t || !(table = t->fdtable) ||
+        oldfd < 0 || (u32)oldfd >= TASK_MAX_FDS)
+        return -EBADF;
+    if (minfd < 0 || minfd >= TASK_MAX_FDS)
+        return -EINVAL;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    struct file *f = table->files[oldfd];
+
+    if (!f) {
+        spinlock_unlock_irqrestore(&table->lock, flags);
+        return -EBADF;
+    }
+
+    result = -EMFILE;
+    for (u32 i = (u32)minfd; i < TASK_MAX_FDS; i++) {
+        if (table->files[i])
+            continue;
+        file_get(f);
+        table->files[i] = f;
+        table->flags[i] = cloexec ? FD_CLOEXEC : 0;
+        result = (int)i;
+        break;
+    }
+
+    spinlock_unlock_irqrestore(&table->lock, flags);
+    return result;
+}
+
+int fd_dup_to(struct task *t, int oldfd, int newfd, bool cloexec)
+{
+    struct fd_table *table;
+    struct file *old_file, *replaced;
+
+    if (!t || !(table = t->fdtable) ||
+        oldfd < 0 || newfd < 0 ||
+        (u32)oldfd >= TASK_MAX_FDS || (u32)newfd >= TASK_MAX_FDS)
+        return -EBADF;
+    if (oldfd == newfd)
+        return -EINVAL;
+
+    u64 flags = spinlock_irqsave(&table->lock);
+    old_file = table->files[oldfd];
+    if (!old_file) {
+        spinlock_unlock_irqrestore(&table->lock, flags);
+        return -EBADF;
+    }
+
+    file_get(old_file);
+    replaced = table->files[newfd];
+    table->files[newfd] = old_file;
+    table->flags[newfd] = cloexec ? FD_CLOEXEC : 0;
+    spinlock_unlock_irqrestore(&table->lock, flags);
+
+    if (replaced)
+        file_put(replaced);
+    return newfd;
+}
+
+void fd_close_on_exec(struct task *t)
+{
+    struct fd_table *table = t ? t->fdtable : NULL;
+
+    if (!table)
+        return;
+
+    for (u32 i = 0; i < TASK_MAX_FDS; i++) {
+        struct file *f;
+        u64 flags = spinlock_irqsave(&table->lock);
+
+        f = table->files[i];
+        if (!f || !(table->flags[i] & FD_CLOEXEC)) {
+            spinlock_unlock_irqrestore(&table->lock, flags);
+            continue;
+        }
+        table->files[i] = NULL;
+        table->flags[i] = 0;
+        spinlock_unlock_irqrestore(&table->lock, flags);
+
+        file_put(f);
+    }
+}
+
+void fd_table_close_all(struct task *t)
+{
+    struct fd_table *table = t ? t->fdtable : NULL;
+
+    if (!table)
+        return;
+
+    for (u32 i = 0; i < TASK_MAX_FDS; i++) {
+        struct file *f;
+        u64 flags = spinlock_irqsave(&table->lock);
+
+        f = table->files[i];
+        table->files[i] = NULL;
+        table->flags[i] = 0;
+        spinlock_unlock_irqrestore(&table->lock, flags);
+
+        if (f)
+            file_put(f);
+    }
 }
 
 /* --------------------------------------------------------------- console ---- */
@@ -200,67 +495,3 @@ struct file *console_file_create(void)
     return file_alloc(&console_ops, NULL, O_RDWR);
 }
 
-/* ------------------------------------------------------------------ fds ----- */
-
-int fd_install(struct task *t, struct file *f)
-{
-    if (!t->fds)
-        return -EMFILE;
-
-    for (u32 i = 0; i < t->fd_count; i++) {
-        if (t->fds[i])
-            continue;
-        t->fds[i] = f;
-        t->fd_flags[i] = 0;
-        return (int)i;
-    }
-    return -EMFILE;
-}
-
-struct file *fd_lookup(struct task *t, int fd)
-{
-    if (fd < 0 || (u32)fd >= t->fd_count || !t->fds)
-        return NULL;
-    return t->fds[fd];
-}
-
-int fd_close(struct task *t, int fd)
-{
-    if (fd < 0 || (u32)fd >= t->fd_count || !t->fds)
-        return -EBADF;
-    if (!t->fds[fd])
-        return -EBADF;
-
-    struct file *f = t->fds[fd];
-
-    t->fds[fd] = NULL;
-    t->fd_flags[fd] = 0;
-    file_put(f);
-    return 0;
-}
-
-void fd_close_on_exec(struct task *t)
-{
-    if (!t->fds)
-        return;
-    for (u32 i = 0; i < t->fd_count; i++) {
-        if (!t->fds[i] || !(t->fd_flags[i] & FD_CLOEXEC))
-            continue;
-        file_put(t->fds[i]);
-        t->fds[i] = NULL;
-        t->fd_flags[i] = 0;
-    }
-}
-
-void fd_table_close_all(struct task *t)
-{
-    if (!t->fds)
-        return;
-    for (u32 i = 0; i < t->fd_count; i++) {
-        if (!t->fds[i])
-            continue;
-        file_put(t->fds[i]);
-        t->fds[i] = NULL;
-        t->fd_flags[i] = 0;
-    }
-}

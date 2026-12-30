@@ -88,17 +88,22 @@ static volatile u64 global_count;
  * always taken run-queue-then-global, which is the order `sched_set_affinity()`
  * already uses; no path in this file takes them the other way round.
  */
+static void global_unlink_locked(struct task *t)
+{
+    if (!t->in_global)
+        return;
+
+    list_del_init(&t->rq_node);
+    t->in_global = false;
+    if (global_count)
+        global_count--;
+}
+
 static void global_unlink(struct task *t)
 {
     u64 flags = spinlock_irqsave(&global_lock);
 
-    if (t->in_global) {
-        list_del(&t->rq_node);
-        list_init(&t->rq_node);
-        t->in_global = false;
-        if (global_count)
-            global_count--;
-    }
+    global_unlink_locked(t);
     spinlock_unlock_irqrestore(&global_lock, flags);
 }
 
@@ -124,14 +129,18 @@ static void global_unlink(struct task *t)
  * calling schedule(), finding nothing, and looping — a spin on the CPU that can
  * never reach the hlt below it.
  */
-static bool global_has_runnable(void)
+static bool global_has_runnable(u32 cpu)
 {
     bool found = false;
     u64 flags = spinlock_irqsave(&global_lock);
 
     for (struct list_head *pos = global_queue.next; pos != &global_queue;
          pos = pos->next) {
-        if (list_entry(pos, struct task, rq_node)->state == TASK_RUNNABLE) {
+        struct task *t = list_entry(pos, struct task, rq_node);
+
+        if (t->rq_cpu == cpu &&
+            !__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_RUNNABLE) {
             found = true;
             break;
         }
@@ -204,6 +213,30 @@ static bool rq_has_work_locked(const struct runqueue *rq, const struct task *ign
 static u64 idle_ticks;
 
 /*
+ * Release tasks whose context switch has already left their kernel stacks.
+ * The retirement list is protected by rq->lock, but task_put() is not called
+ * while holding it: the final put takes task_all_lock and tears down resources.
+ */
+static void sched_reap_retired(struct runqueue *rq)
+{
+    for (;;) {
+        struct task *t;
+        u64 flags = spinlock_irqsave(&rq->lock);
+
+        if (list_empty(&rq->retired)) {
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            return;
+        }
+
+        t = list_entry(rq->retired.next, struct task, retire_node);
+        list_del_init(&t->retire_node);
+        spinlock_unlock_irqrestore(&rq->lock, flags);
+
+        task_put(t);
+    }
+}
+
+/*
  * The idle task. It is a real schedulable task rather than a special case in
  * schedule(), which means the "nothing is runnable" path is the same code as
  * every other path and cannot diverge from it.
@@ -217,7 +250,11 @@ static __noreturn void idle_thread(void *arg)
 	klog_emit(KLOG_DEBUG, "sched", "idle_thread: START pid=%u", current_task()->pid);
 
 	for (;;) {
-        u64 flags = spinlock_irqsave(&rq->lock);
+        u64 flags;
+
+        sched_reap_retired(rq);
+        flags = spinlock_irqsave(&rq->lock);
+
         /*
          * Nothing is runnable on this CPU, so this task — which is not on
          * any run queue itself, see sched_init() — can go to hlt.
@@ -237,8 +274,9 @@ static __noreturn void idle_thread(void *arg)
 
         spinlock_unlock_irqrestore(&rq->lock, flags);
 
-        if (work || global_has_runnable()) {
-            klog_emit(KLOG_DEBUG, "sched", "idle: work=%d global=%d, scheduling", work, global_has_runnable());
+        if (work || global_has_runnable(this_cpu_id())) {
+            klog_emit(KLOG_DEBUG, "sched", "idle: work=%d global=%d, scheduling",
+                      work, global_has_runnable(this_cpu_id()));
             schedule();
             continue;
         }
@@ -474,41 +512,68 @@ static struct task *rq_first_locked(const struct list_head *head)
  * refuses anything else. So the return value is runnable by construction and the
  * caller does not re-check it.
  */
+static inline bool rq_task_runnable(const struct task *t)
+{
+    return t &&
+           !__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_RUNNABLE;
+}
+
 static struct task *rq_pick_locked(struct runqueue *rq)
 {
     struct task *t;
 
-    if (rq->deadline_count) {
+    /*
+     * Exit publishes detached/zombie before it waits for this runqueue lock
+     * to remove the entry. Never dispatch a stale queue entry in that window.
+     */
+    while (rq->deadline_count) {
         t = rq_first_locked(&rq->deadline);
-        if (t) {
-            rq_dequeue_locked(rq, t);
-            return t;
+        if (!t) {
+            rq->deadline_count = 0;
+            break;
         }
-        /* The list is the authority; the count is only a fast path. */
-        rq->deadline_count = 0;
+        if (!rq_task_runnable(t)) {
+            rq_dequeue_locked(rq, t);
+            continue;
+        }
+        rq_dequeue_locked(rq, t);
+        return t;
     }
 
-    int prio = rt_bitmap_highest(&rq->rt);
+    for (;;) {
+        int prio = rt_bitmap_highest(&rq->rt);
+        if (prio < 0)
+            break;
 
-    if (prio >= 0) {
         t = rq_first_locked(&rq->rt.queue[prio]);
-        if (t) {
-            rq_dequeue_locked(rq, t);
-            return t;
+        if (!t) {
+            rt_bitmap_clear(&rq->rt, (u32)prio);
+            continue;
         }
-        rt_bitmap_clear(&rq->rt, prio);
+        if (!rq_task_runnable(t)) {
+            rq_dequeue_locked(rq, t);
+            continue;
+        }
+        rq_dequeue_locked(rq, t);
+        return t;
     }
 
     while (rq->mlfq_bitmap) {
         u32 level = (u32)__builtin_ctz(rq->mlfq_bitmap);
-
         t = rq_first_locked(&rq->mlfq[level].head);
-        if (t) {
-            rq_dequeue_locked(rq, t);
-            return t;
+
+        if (!t) {
+            rq->mlfq[level].count = 0;
+            rq->mlfq_bitmap &= ~(1u << level);
+            continue;
         }
-        rq->mlfq[level].count = 0;
-        rq->mlfq_bitmap &= ~(1u << level);
+        if (!rq_task_runnable(t)) {
+            rq_dequeue_locked(rq, t);
+            continue;
+        }
+        rq_dequeue_locked(rq, t);
+        return t;
     }
 
     return NULL;
@@ -524,36 +589,39 @@ static struct task *rq_pick_locked(struct runqueue *rq)
  */
 static bool rq_has_work_locked(const struct runqueue *rq, const struct task *ignore)
 {
-	struct task *t;
-	int prio;
-	u32 bitmap = rq->mlfq_bitmap;
+    u32 bitmap = rq->mlfq_bitmap;
 
-	if (rq->deadline_count) {
-		t = rq_first_locked(&rq->deadline);
-		if (t && t != ignore)
-			return true;
-	}
+    if (rq->deadline_count) {
+        struct task *t = rq_first_locked(&rq->deadline);
+        if (rq_task_runnable(t) && t != ignore)
+            return true;
+    }
 
-	prio = rt_bitmap_highest(&rq->rt);
-	if (prio >= 0) {
-		t = rq_first_locked(&rq->rt.queue[prio]);
-		if (t && t != ignore)
-			return true;
-	}
+    int prio = rt_bitmap_highest(&rq->rt);
+    if (prio >= 0) {
+        struct list_head *pos = rq->rt.queue[prio].next;
+        while (pos != &rq->rt.queue[prio]) {
+            struct task *t = list_entry(pos, struct task, rq_node);
+            if (t != ignore && rq_task_runnable(t))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-	while (bitmap) {
-		u32 level = (u32)__builtin_ctz(bitmap);
-		struct list_head *pos = rq->mlfq[level].head.next;
+    while (bitmap) {
+        u32 level = (u32)__builtin_ctz(bitmap);
+        struct list_head *pos = rq->mlfq[level].head.next;
 
-		bitmap &= ~(1u << level);
-		while (pos != &rq->mlfq[level].head) {
-			if (list_entry(pos, struct task, rq_node) != ignore)
-				return true;
-			pos = pos->next;
-		}
-	}
+        bitmap &= ~(1u << level);
+        while (pos != &rq->mlfq[level].head) {
+            struct task *t = list_entry(pos, struct task, rq_node);
+            if (t != ignore && rq_task_runnable(t))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-	return false;
+    return false;
 }
 
 /* Does the run queue hold anything that outranks `t`? */
@@ -567,7 +635,8 @@ static bool rq_has_higher_locked(const struct runqueue *rq, const struct task *t
             const struct task *o = list_entry(pos, struct task,
                               rq_node);
 
-            if (o->abs_deadline < t->abs_deadline)
+            if (rq_task_runnable(o) &&
+                o->abs_deadline < t->abs_deadline)
                 return true;
             pos = pos->next;
         }
@@ -575,20 +644,64 @@ static bool rq_has_higher_locked(const struct runqueue *rq, const struct task *t
     }
 
     if (t->policy == SCHED_FIFO || t->policy == SCHED_RR) {
-        if (rq->deadline_count)
-            return true;
-        return rt_bitmap_highest(&rq->rt) > (int)t->rt_priority;
+        if (rq->deadline_count) {
+            struct list_head *pos = rq->deadline.next;
+            while (pos != &rq->deadline) {
+                struct task *candidate = list_entry(pos, struct task, rq_node);
+                if (rq_task_runnable(candidate))
+                    return true;
+                pos = pos->next;
+            }
+        }
+        int best = rt_bitmap_highest(&rq->rt);
+        if (best <= (int)t->rt_priority)
+            return false;
+        struct list_head *pos = rq->rt.queue[best].next;
+        while (pos != &rq->rt.queue[best]) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return true;
+            pos = pos->next;
+        }
+        return false;
     }
 
     /* Normal work: any deadline or RT task, or a higher MLFQ level. */
-    if (rq->deadline_count || rt_bitmap_highest(&rq->rt) >= 0)
-        return true;
+    if (rq->deadline_count) {
+        struct list_head *pos = rq->deadline.next;
+        while (pos != &rq->deadline) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-    if (!rq->mlfq_bitmap)
-        return false;
-    u32 best = (u32)__builtin_ctz(rq->mlfq_bitmap);
+    int best_rt = rt_bitmap_highest(&rq->rt);
+    if (best_rt >= 0) {
+        struct list_head *pos = rq->rt.queue[best_rt].next;
+        while (pos != &rq->rt.queue[best_rt]) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return true;
+            pos = pos->next;
+        }
+    }
 
-    return best < t->mlfq_level;
+    u32 bitmap = rq->mlfq_bitmap;
+    while (bitmap) {
+        u32 best = (u32)__builtin_ctz(bitmap);
+        struct list_head *pos = rq->mlfq[best].head.next;
+        while (pos != &rq->mlfq[best].head) {
+            struct task *candidate = list_entry(pos, struct task, rq_node);
+            if (rq_task_runnable(candidate))
+                return best < t->mlfq_level;
+            pos = pos->next;
+        }
+        bitmap &= ~(1u << best);
+    }
+
+    return false;
 }
 
 /* --------------------------------------------------------- global queue ----- */
@@ -607,17 +720,22 @@ static bool rq_has_higher_locked(const struct runqueue *rq, const struct task *t
  * The remaining case this actually rejects is a second migration request for a
  * task whose first one has not been picked up yet.
  */
+static void global_push_locked(struct task *t)
+{
+    if (t->in_global || t->on_rq ||
+        __atomic_load_n(&t->detached, __ATOMIC_ACQUIRE))
+        return;
+
+    t->in_global = true;
+    list_add_tail(&t->rq_node, &global_queue);
+    global_count++;
+}
+
 static void global_push(struct task *t)
 {
     u64 flags = spinlock_irqsave(&global_lock);
 
-    if (t->in_global || t->on_rq) {
-        spinlock_unlock_irqrestore(&global_lock, flags);
-        return;
-    }
-    t->in_global = true;
-    list_add_tail(&t->rq_node, &global_queue);
-    global_count++;
+    global_push_locked(t);
     spinlock_unlock_irqrestore(&global_lock, flags);
 }
 
@@ -639,24 +757,35 @@ static void global_push(struct task *t)
  * becomes runnable only via sched_wake(), and sched_wake() removes it from the
  * migration list itself rather than waiting for a drain.
  */
-static struct task *global_pop(void)
+static struct task *global_pop(u32 cpu)
 {
     struct task *t = NULL;
+    struct list_head *pos;
     u64 flags = spinlock_irqsave(&global_lock);
 
-    if (!list_empty(&global_queue)) {
-        t = sched_first_entry(&global_queue, struct task, rq_node);
+    /*
+     * Do not let an unrelated CPU consume the head entry. Also skip blocked
+     * entries rather than allowing one sleeper at the head to starve every
+     * runnable migration behind it.
+     */
+    list_for_each(pos, &global_queue) {
+        struct task *candidate = list_entry(pos, struct task, rq_node);
 
-        if (t->state == TASK_RUNNABLE) {
-            list_del(&t->rq_node);
-            list_init(&t->rq_node);
-            t->in_global = false;
-            if (global_count)
-                global_count--;
-        } else {
-            t = NULL;
-        }
+        if (candidate->rq_cpu != cpu ||
+            __atomic_load_n(&candidate->detached, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&candidate->state, __ATOMIC_ACQUIRE) != TASK_RUNNABLE)
+            continue;
+
+        /* Pin the object while it is temporarily on neither queue. */
+        task_get(candidate);
+        list_del_init(&candidate->rq_node);
+        candidate->in_global = false;
+        if (global_count)
+            global_count--;
+        t = candidate;
+        break;
     }
+
     spinlock_unlock_irqrestore(&global_lock, flags);
     return t;
 }
@@ -665,83 +794,149 @@ static struct task *global_pop(void)
 
 u32 sched_select_cpu(const cpumask_t *mask, u32 preferred)
 {
-    if (!mask || cpumask_empty(mask))
-        return 0;
-    if (preferred < MAX_CPUS && cpumask_test(mask, preferred))
+    if (!mask)
+        return MAX_CPUS;
+
+    if (preferred < MAX_CPUS && sched_runqueues[preferred] &&
+        cpumask_test(mask, preferred))
         return preferred;
+
     for (u32 i = 0; i < MAX_CPUS; i++)
-        if (cpumask_test(mask, i))
+        if (sched_runqueues[i] && cpumask_test(mask, i))
             return i;
-    return 0;
+
+    return MAX_CPUS;
 }
 
 void sched_migrate(struct task *t, u32 cpu)
 {
-    if (cpu >= MAX_CPUS)
-        cpu = 0;
-    if (!cpumask_test(&t->cpumask, cpu))
-        cpu = sched_select_cpu(&t->cpumask, cpu);
-    t->rq_cpu = cpu;
+    if (!t)
+        return;
+
     /*
-     * Not a move, and not a copy: the task goes on the migration list and
-     * whichever CPU next calls sched_drain_global() adopts it onto its own
-     * run queue. That is the whole point of the list — this caller never
-     * takes the destination's lock.
-     *
-     * A second request for a task already on the list is refused by
-     * global_push() rather than linking the node twice.
-     *
-     * t->state is deliberately untouched. See the note on global_pop():
-     * whether the task may run is decided when the list is consumed.
+     * rq_cpu is the lock owner for all queued/running tasks. A concurrent
+     * migration or affinity change may move it while we are waiting for that
+     * runqueue, so retry rather than changing membership under a stale lock.
+     * Before a runqueue exists, global_lock is the sole owner.
      */
-    if (!t->on_rq)
-        global_push(t);
+    for (;;) {
+        u32 old_cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *old_rq =
+            old_cpu < MAX_CPUS ? sched_runqueues[old_cpu] : NULL;
+        u64 rq_flags = 0;
+        u64 global_flags;
+
+        if (old_rq) {
+            rq_flags = spinlock_irqsave(&old_rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+                continue;
+            }
+        }
+
+        global_flags = spinlock_irqsave(&global_lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            continue;
+        }
+
+        if (cpu >= MAX_CPUS || !sched_runqueues[cpu] ||
+            !cpumask_test(&t->cpumask, cpu))
+            cpu = sched_select_cpu(&t->cpumask, old_cpu);
+        if (cpu >= MAX_CPUS) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            return;
+        }
+
+        if (old_rq && t->on_rq)
+            rq_dequeue_locked(old_rq, t);
+
+        __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
+        global_push_locked(t);
+
+        spinlock_unlock_irqrestore(&global_lock, global_flags);
+        if (old_rq)
+            spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+        return;
+    }
 }
 
 int sched_set_affinity(struct task *t, const cpumask_t *mask)
 {
-    if (cpumask_empty(mask))
+    if (!t || !mask || cpumask_empty(mask))
         return -EINVAL;
 
-    cpumask_copy(&t->cpumask, mask);
+    u64 single = 0;
+    u32 single_cpu = MAX_CPUS;
+    u32 allowed_online = 0;
+
+    for (u32 i = 0; i < MAX_CPUS; i++) {
+        if (sched_runqueues[i] && cpumask_test(mask, i)) {
+            allowed_online++;
+            single_cpu = i;
+        }
+    }
+    if (!allowed_online)
+        return -EINVAL;
+    if (allowed_online == 1 && single_cpu < 64)
+        single = 1ULL << single_cpu;
 
     /*
-     * Collapse the common single-CPU case into a bitmask, so the placement
-     * test on the wakeup path is a compare rather than a word load and a
-     * bit test against a cache line that the task is already touching.
+     * Affinity and placement change together under the old runqueue lock.
+     * Re-read rq_cpu after acquiring it so two concurrent affinity/migration
+     * operations cannot update the task while holding different runqueues.
      */
-    u32 only = sched_select_cpu(mask, t->rq_cpu);
-    u64 single = 0;
+    for (;;) {
+        u32 old_cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *old_rq =
+            old_cpu < MAX_CPUS ? sched_runqueues[old_cpu] : NULL;
+        u64 rq_flags = 0;
+        u64 global_flags;
 
-    if (cpumask_test(mask, only)) {
-        bool multi = false;
-
-        for (u32 i = 0; i < MAX_CPUS; i++) {
-            if (cpumask_test(mask, i) && i != only) {
-                multi = true;
-                break;
+        if (old_rq) {
+            rq_flags = spinlock_irqsave(&old_rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+                continue;
             }
         }
-        if (!multi)
-            single = 1ULL << only;
-    }
-    t->affinity_mask = single;
 
-    if (t->on_rq && !cpumask_test(mask, t->rq_cpu) &&
-        sched_runqueues[t->rq_cpu < MAX_CPUS ? t->rq_cpu : 0]) {
-        /* Leaving a run queue from outside its CPU's lock would race
-         * with the tick walking the same list, so the move is deferred
-         * to the global list and picked up by whichever CPU next looks
-         * for work. */
-        u64 flags = spinlock_irqsave(&sched_runqueues[t->rq_cpu]->lock);
-
-        if (t->on_rq) {
-            rq_dequeue_locked(sched_runqueues[t->rq_cpu], t);
-            global_push(t);
+        global_flags = spinlock_irqsave(&global_lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            continue;
         }
-        spinlock_unlock_irqrestore(&sched_runqueues[t->rq_cpu]->lock, flags);
+
+        u32 destination = sched_select_cpu(mask, old_cpu);
+        if (destination >= MAX_CPUS) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (old_rq)
+                spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+            return -EINVAL;
+        }
+
+        cpumask_copy(&t->cpumask, mask);
+        t->affinity_mask = single;
+
+        if (old_rq && t->on_rq && !cpumask_test(mask, old_cpu))
+            rq_dequeue_locked(old_rq, t);
+
+        if (!cpumask_test(mask, old_cpu)) {
+            __atomic_store_n(&t->rq_cpu, destination, __ATOMIC_RELEASE);
+            global_push_locked(t);
+        }
+
+        spinlock_unlock_irqrestore(&global_lock, global_flags);
+        if (old_rq)
+            spinlock_unlock_irqrestore(&old_rq->lock, rq_flags);
+        return 0;
     }
-    return 0;
 }
 
 void sched_add(struct task *t)
@@ -749,8 +944,8 @@ void sched_add(struct task *t)
     struct runqueue *rq = sched_runqueues[this_cpu_id()];
     u64 flags = spinlock_irqsave(&rq->lock);
 
-    t->state = TASK_RUNNABLE;
-    t->detached = false;
+    __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+    __atomic_store_n(&t->detached, false, __ATOMIC_RELEASE);
     t->last_run = now_ticks();
     rq_enqueue_locked(rq, t, false);
 
@@ -765,23 +960,51 @@ void sched_add(struct task *t)
 
 void sched_remove(struct task *t)
 {
-    /* Off the migration list first, so the run queue is its only owner. */
-    global_unlink(t);
-
-    if (!t->on_rq)
+    if (!t)
         return;
 
-    u32 cpu = t->rq_cpu < MAX_CPUS ? t->rq_cpu : 0;
-    struct runqueue *rq = sched_runqueues[cpu];
-    u64 flags;
+    /*
+     * rq_cpu identifies the lock that serializes this task's queue
+     * membership. Migration may change it while we wait for the sampled
+     * runqueue, so retry rather than removing under a stale lock.
+     */
+    for (;;) {
+        u32 cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *rq =
+            cpu < MAX_CPUS ? sched_runqueues[cpu] : NULL;
+        u64 rq_flags = 0;
+        u64 global_flags;
 
-    /* A CPU that has not run sched_init() has no queue to remove from. */
-    if (!rq)
+        if (rq) {
+            rq_flags = spinlock_irqsave(&rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+                spinlock_unlock_irqrestore(&rq->lock, rq_flags);
+                continue;
+            }
+        }
+
+        /*
+         * Maintain the global lock order used by enqueue, migration and
+         * affinity updates: runqueue first, migration list second. Before
+         * runqueues exist, global_lock alone owns placement.
+         */
+        global_flags = spinlock_irqsave(&global_lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            if (rq)
+                spinlock_unlock_irqrestore(&rq->lock, rq_flags);
+            continue;
+        }
+
+        if (rq && t->on_rq)
+            rq_dequeue_locked(rq, t);
+        global_unlink_locked(t);
+
+        spinlock_unlock_irqrestore(&global_lock, global_flags);
+        if (rq)
+            spinlock_unlock_irqrestore(&rq->lock, rq_flags);
         return;
-    flags = spinlock_irqsave(&rq->lock);
-    if (t->on_rq)
-        rq_dequeue_locked(rq, t);
-    spinlock_unlock_irqrestore(&rq->lock, flags);
+    }
 }
 
 /*
@@ -799,12 +1022,30 @@ void sched_remove(struct task *t)
 static void sched_drain_global(struct runqueue *rq)
 {
     struct task *t;
+    u32 cpu = this_cpu_id();
 
-    while ((t = global_pop()) != NULL) {
+    while ((t = global_pop(cpu)) != NULL) {
         u64 flags = spinlock_irqsave(&rq->lock);
 
-        rq_enqueue_locked(rq, t, false);
+        /*
+         * global_pop() releases global_lock before this runqueue is acquired.
+         * During that hand-off, a wakeup can enqueue the same task locally, or
+         * a second migration can put it back on the global list. Revalidate
+         * both queue memberships and the destination here; otherwise the
+         * hand-off can insert an already-queued task a second time (corrupting
+         * the runqueue list and its accounting).
+         */
+        if (!__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_RUNNABLE &&
+            __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) == cpu &&
+            !t->on_rq && !t->in_global &&
+            cpumask_test(&t->cpumask, cpu)) {
+            rq_enqueue_locked(rq, t, false);
+        }
         spinlock_unlock_irqrestore(&rq->lock, flags);
+
+        /* The temporary reference protects the global-to-local handoff. */
+        task_put(t);
     }
 }
 
@@ -812,51 +1053,112 @@ static void sched_drain_global(struct runqueue *rq)
 
 static void sched_wake_task(struct task *t, bool preempt_current)
 {
-	if (!t || t->detached || task_is_idle(t))
-		return;
+    if (!t || task_is_idle(t))
+        return;
 
-	/* A task that is already runnable does not need waking: it is on a
-	 * queue and will be picked when its turn comes. Only a task that was
-	 * asleep or brand new needs to be moved onto a queue. */
-	if (t->state != TASK_BLOCKED && t->state != TASK_NEW && t->state != TASK_RUNNABLE)
-		return;
+    /*
+     * rq_cpu is changed only while holding its old runqueue lock (or
+     * global_lock before that CPU has a runqueue). Sample it, take the
+     * corresponding lock, then revalidate: otherwise a concurrent migration
+     * can make us enqueue onto a queue that no longer owns this task.
+     */
+    for (;;) {
+        u32 cpu = __atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE);
+        struct runqueue *rq = cpu < MAX_CPUS ? sched_runqueues[cpu] : NULL;
 
-    klog_emit(KLOG_DEBUG, "sched", "sched_wake: pid=%u state=%d on_rq=%d",
-          t->pid, (int)t->state, (int)t->on_rq);
+        if (!rq) {
+            u64 global_flags = spinlock_irqsave(&global_lock);
 
-    struct runqueue *rq = sched_runqueues[this_cpu_id()];
-    u64 flags = spinlock_irqsave(&rq->lock);
+            if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+                spinlock_unlock_irqrestore(&global_lock, global_flags);
+                continue;
+            }
 
-    if (t->mlfq_level > 0 && !t->io_boost && t->policy != SCHED_FIFO &&
-        t->policy != SCHED_RR && t->policy != SCHED_DEADLINE) {
-        t->mlfq_level--;
-        t->io_boost = 1;
-        task_reset_budget(t);
+            task_state_t state =
+                __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&t->detached, __ATOMIC_ACQUIRE) ||
+                (state != TASK_BLOCKED && state != TASK_NEW &&
+                 state != TASK_RUNNABLE)) {
+                spinlock_unlock_irqrestore(&global_lock, global_flags);
+                return;
+            }
+
+            cpu = sched_select_cpu(&t->cpumask, this_cpu_id());
+            if (cpu >= MAX_CPUS) {
+                spinlock_unlock_irqrestore(&global_lock, global_flags);
+                return;
+            }
+
+            __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
+            global_push_locked(t);
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            return;
+        }
+
+        u64 flags = spinlock_irqsave(&rq->lock);
+        if (__atomic_load_n(&t->rq_cpu, __ATOMIC_ACQUIRE) != cpu) {
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            continue;
+        }
+
+        task_state_t state = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+        bool detached = __atomic_load_n(&t->detached, __ATOMIC_ACQUIRE);
+        if (detached ||
+            (state != TASK_BLOCKED && state != TASK_NEW &&
+             state != TASK_RUNNABLE)) {
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            return;
+        }
+
+        /*
+         * Affinity can change only under this same runqueue lock. If the
+         * current placement is no longer allowed, hand the now-runnable task
+         * to the selected destination through the migration list rather than
+         * silently violating its mask by falling back to this CPU.
+         */
+        if (!cpumask_test(&t->cpumask, cpu)) {
+            u32 destination = sched_select_cpu(&t->cpumask, this_cpu_id());
+            if (destination >= MAX_CPUS) {
+                spinlock_unlock_irqrestore(&rq->lock, flags);
+                return;
+            }
+
+            u64 global_flags = spinlock_irqsave(&global_lock);
+            __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->rq_cpu, destination, __ATOMIC_RELEASE);
+            global_push_locked(t);
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+            spinlock_unlock_irqrestore(&rq->lock, flags);
+            return;
+        }
+
+        if (!t->on_rq && t->mlfq_level > 0 && !t->io_boost &&
+            t->policy != SCHED_FIFO && t->policy != SCHED_RR &&
+            t->policy != SCHED_DEADLINE) {
+            t->mlfq_level--;
+            t->io_boost = 1;
+            task_reset_budget(t);
+        }
+
+        if (!t->on_rq) {
+            __atomic_store_n(&t->state, TASK_RUNNABLE, __ATOMIC_RELEASE);
+            rq_enqueue_locked(rq, t, true);
+            /* rq_enqueue_locked() writes the local CPU; preserve the owner. */
+            __atomic_store_n(&t->rq_cpu, cpu, __ATOMIC_RELEASE);
+        }
+
+        bool preempt = cpu == this_cpu_id() &&
+                       cpu_started[cpu] && rq->current &&
+                       !__atomic_load_n(&rq->current->detached,
+                                        __ATOMIC_ACQUIRE) &&
+                       rq_has_higher_locked(rq, rq->current);
+        spinlock_unlock_irqrestore(&rq->lock, flags);
+
+        if (preempt && preempt_current)
+            schedule();
+        return;
     }
-
-if (!t->on_rq) {
-		t->state = TASK_RUNNABLE;
-		rq_enqueue_locked(rq, t, true);
-		klog_emit(KLOG_DEBUG, "sched", "sched_wake: enqueued pid=%u level=%u bitmap=%#x",
-			  t->pid, t->mlfq_level, rq->mlfq_bitmap);
-	} else {
-		klog_emit(KLOG_DEBUG, "sched", "sched_wake: pid=%u already on_rq", t->pid);
-	}
-    spinlock_unlock_irqrestore(&rq->lock, flags);
-
-/* Preempt if the woken task belongs on this CPU and outranks us. */
-	flags = spinlock_irqsave(&rq->lock);
-	bool preempt = cpu_started[this_cpu_id()] && rq->current &&
-		       !rq->current->detached &&
-		       rq_has_higher_locked(rq, rq->current);
-	klog_emit(KLOG_DEBUG, "sched", "sched_wake preempt check: current_pid=%u current_level=%u woken_level=%u preempt=%d",
-		  rq->current ? rq->current->pid : 0,
-		  rq->current ? rq->current->mlfq_level : 0,
-		  t->mlfq_level, (int)preempt);
-	spinlock_unlock_irqrestore(&rq->lock, flags);
-
-	if (preempt && preempt_current)
-		schedule();
 }
 
 void sched_wake(struct task *t)
@@ -1024,7 +1326,7 @@ void schedule(void)
     struct task *next;
     u64 flags;
 
-    if (per_cpu(preempt_count) != 0)
+    if (__atomic_load_n(&this_cpu()->preempt_count, __ATOMIC_ACQUIRE) != 0)
         return;
 
 reschedule:
@@ -1040,6 +1342,15 @@ reschedule:
 
     if (!rq || !prev)
         panic("schedule() before the scheduler was initialised");
+
+    /*
+     * A task resumed here is already executing on its own stack. Every task
+     * on rq->retired has switched away, so reclaim its stack before selecting
+     * another runnable task. This also handles back-to-back exits: the list
+     * can hold several tasks if the idle context has not reached idle_thread
+     * between switches.
+     */
+    sched_reap_retired(rq);
 
     /* Anything the migration list is holding is ours to adopt. */
     sched_drain_global(rq);
@@ -1107,7 +1418,9 @@ reschedule:
     klog_emit(KLOG_DEBUG, "sched", "schedule: switching from pid=%u to pid=%u",
           prev->pid, next->pid);
 
-    if (prev->state == TASK_RUNNING && !prev->detached && !task_is_idle(prev)) {
+    if (__atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == TASK_RUNNING &&
+        !__atomic_load_n(&prev->detached, __ATOMIC_ACQUIRE) &&
+        !task_is_idle(prev)) {
         prev->state = TASK_RUNNABLE;
         /* The aging pass measures the wait from the moment a task left
          * the CPU, so the timestamp is taken here rather than only in
@@ -1115,7 +1428,14 @@ reschedule:
          * must not look starved the moment it wakes. */
         prev->last_run = now_ticks();
         flags = spinlock_irqsave(&rq->lock);
-        rq_enqueue_locked(rq, prev, false);
+        if (cpumask_test(&prev->cpumask, this_cpu_id())) {
+            rq_enqueue_locked(rq, prev, false);
+        } else {
+            u64 global_flags = spinlock_irqsave(&global_lock);
+            prev->rq_cpu = sched_select_cpu(&prev->cpumask, this_cpu_id());
+            global_push_locked(prev);
+            spinlock_unlock_irqrestore(&global_lock, global_flags);
+        }
         spinlock_unlock_irqrestore(&rq->lock, flags);
     }
 
@@ -1151,7 +1471,7 @@ __noreturn void sched_stop_current(void)
 	 * being scheduled is that it is on no queue and `detached` is set, not
 	 * the state.
 	 */
- 	t->detached = true;
+     __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
 
  	/*
  	 * The task's own copy is false (task_exit_current() cleared it before
@@ -1169,6 +1489,13 @@ klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: pid=%u switching to idle=%p 
 
 	u64 flags = spinlock_irqsave(&rq->lock);
 
+	/*
+	 * Transfer the exiting task's live reference to the idle loop. The
+	 * reference is dropped there, not here: this function is still executing
+	 * on t's kernel stack, and a concurrent wait4() may already have dropped
+	 * the parent-held reference.
+	 */
+	list_add_tail(&t->retire_node, &rq->retired);
 	rq->current = rq->idle;
 	rq->idle->state = TASK_RUNNING;
 	spinlock_unlock_irqrestore(&rq->lock, flags);
@@ -1228,16 +1555,20 @@ void sched_yield(void)
     schedule();
 }
 
-void sched_block_current(void)
+void sched_prepare_block_current(void)
 {
     struct task *t = current_task();
 
     if (!t)
         return;
 
-    /* Mark ourselves as blocked and remove from runqueue. */
-    t->state = TASK_BLOCKED;
+    __atomic_store_n(&t->state, TASK_BLOCKED, __ATOMIC_RELEASE);
     sched_remove(t);
+}
+
+void sched_block_current(void)
+{
+    sched_prepare_block_current();
     schedule();
 }
 
@@ -1587,6 +1918,7 @@ void sched_init(void)
     rq->nr_running = 0;
     rq->nr_switches = 0;
     rq->deadline_util = 0;
+    list_init(&rq->retired);
 
     list_init(&sleep_queue[cpu]);
     spinlock_init(&sleep_lock[cpu]);

@@ -256,6 +256,41 @@ static int test_fs_open_and_read(void) {
     return TEST_PASS;
 }
 
+static int test_fs_open_cloexec(void) {
+    long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY | O_CLOEXEC, 0);
+    long fd_flags, file_flags;
+
+    TEST_ASSERT(fd >= 0, "open with O_CLOEXEC should succeed");
+    fd_flags = syscall2(SYS_fcntl, fd, F_GETFD);
+    TEST_ASSERT_EQ(fd_flags, FD_CLOEXEC, "O_CLOEXEC should set a descriptor flag");
+    file_flags = syscall2(SYS_fcntl, fd, F_GETFL);
+    TEST_ASSERT((file_flags & O_CLOEXEC) == 0,
+                "O_CLOEXEC must not appear in file status flags");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
+static int test_fs_lseek(void) {
+    struct kstat st;
+    long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
+    long size;
+
+    TEST_ASSERT(fd >= 0, "open /bin/hello should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");
+    size = (long)st.size;
+    TEST_ASSERT(size >= 4, "the image should contain an ELF header");
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, 0, SEEK_END), size,
+                   "SEEK_END should return the file size");
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, -4, SEEK_CUR), size - 4,
+                   "SEEK_CUR should apply a negative offset");
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, -1, SEEK_SET), -EINVAL,
+                   "SEEK_SET must reject a negative resulting position");
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, 0, SEEK_SET), 0,
+                   "SEEK_SET should rewind the file");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
 static int test_fs_fstat(void) {
     struct kstat st;
     long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
@@ -479,6 +514,8 @@ struct test_suite test_file_syscalls = {
         { "dup_basic", test_dup_basic, false },
         { "dup_invalid_fd", test_dup_invalid_fd, false },
         { "fs_open_and_read", test_fs_open_and_read, false },
+        { "fs_open_cloexec", test_fs_open_cloexec, false },
+        { "fs_lseek", test_fs_lseek, false },
         { "fs_fstat", test_fs_fstat, false },
         { "fs_write_is_erofs", test_fs_write_is_erofs, false },
         { "fs_open_missing", test_fs_open_missing, false },
@@ -501,5 +538,5 @@ struct test_suite test_file_syscalls = {
         { "ioctl_invalid_fd", test_ioctl_invalid_fd, false },
         { "getdents_invalid_fd", test_getdents_invalid_fd, false },
     },
-    .num_cases = 44,
+    .num_cases = 46,
 };

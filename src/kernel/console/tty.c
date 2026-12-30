@@ -328,13 +328,16 @@ void tty_in_push(char c)
 
     if (tty_waiter) {
         wake = tty_waiter;
+        task_get(wake);
         tty_waiter = NULL;
     }
 
     spinlock_unlock_irqrestore(&in_lock, flags);
 
-    if (wake)
+    if (wake) {
         sched_wake(wake);
+        task_put(wake);
+    }
 
     /*
      * No echo here. Input echo belongs to whoever owns the line discipline:
@@ -654,11 +657,11 @@ static size_t tty_read_canon(char *buf, size_t count, bool block)
         }
 
         tty_waiter = me;
+        sched_prepare_block_current();
         spinlock_unlock_irqrestore(&in_lock, flags);
         if (elen)
             tty_write((const char *)echo, elen);
-        sched_block_current();
-        tty_waiter = NULL;
+        schedule();
     }
 }
 
@@ -742,9 +745,9 @@ size_t tty_read(char *buf, size_t count, bool block)
              * Clearing it before sched_block_current() is the race
              * that leaves a task blocked forever on the first byte.
              */
+            sched_prepare_block_current();
             spinlock_unlock_irqrestore(&in_lock, flags);
-            sched_block_current();
-            tty_waiter = NULL;
+            schedule();
             continue;
         }
         spinlock_unlock_irqrestore(&in_lock, flags);

@@ -42,6 +42,7 @@
 #include <uapi/graphics.h>
 #include <uapi/mouse.h>
 #include <uapi/sysinfo.h>
+#include <uapi/mman.h>
 #include <signals.h>
 #include <futex.h>
 #include <audio.h>
@@ -538,10 +539,14 @@ static long sc_open(struct syscall_regs *r)
 {
     char path[256];
     u32 flags = (u32)arg1(r);
+    const u32 supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC |
+                          O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
     struct fs_inode in;
     struct file *f;
     int fd;
 
+    if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE)
+        return -EINVAL;
     if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
         return -EFAULT;
 
@@ -552,7 +557,18 @@ static long sc_open(struct syscall_regs *r)
          * where the caller can see why, rather than at the first write. */
         if ((flags & O_ACCMODE) != O_RDONLY)
             return -EROFS;
-        f = fs_open_inode(&in, flags);
+        if ((flags & O_EXCL) && (flags & O_CREAT))
+            return -EEXIST;
+        if (flags & O_TRUNC)
+            return -EROFS;
+
+        /*
+         * Creation, directory selection and close-on-exec are open-time
+         * controls, not file status flags. Keep only status flags in the
+         * shared open-file description and store CLOEXEC on the descriptor.
+         */
+        f = fs_open_inode(&in, flags & ~(O_CLOEXEC | O_DIRECTORY |
+                                         O_CREAT | O_EXCL | O_TRUNC));
         if (!f)
             return -ENOMEM;
         fd = fd_install(caller(), f);
@@ -560,7 +576,13 @@ static long sc_open(struct syscall_regs *r)
             file_put(f);
             return fd;
         }
-        file_get(f);
+        if (flags & O_CLOEXEC) {
+            long rc = fd_set_flags(caller(), fd, FD_CLOEXEC);
+            if (rc < 0) {
+                fd_close(caller(), fd);
+                return rc;
+            }
+        }
         return fd;
     }
     return -ENOENT;
@@ -570,10 +592,7 @@ static long sc_close(struct syscall_regs *r)
 {
     struct task *t = caller();
     int fd = (int)(s32)arg0(r);
-    struct file *f = fd_lookup(t, fd);
 
-    if (!f)
-        return -EBADF;
     return fd_close(t, fd);
 }
 
@@ -641,38 +660,51 @@ static long file_io(struct task *t, struct file *f, u64 buf,
 
 static long file_read(struct task *t, int fd, u64 buf, size_t count)
 {
-    struct file *f = fd_lookup(t, fd);
+    struct file *f = fd_get(t, fd);
+    long rc;
 
     if (!f)
         return -EBADF;
     if (!f->ops || !f->ops->read)
-        return -EBADF;
-    if ((f->f_flags & O_ACCMODE) == O_WRONLY)
-        return -EBADF;
-    if (count == 0)
-        return 0;
-    if (user_write_range_prepare(t->mm, buf, count) < 0)
-        return -EFAULT;
+        rc = -EBADF;
+    else if ((__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_WRONLY)
+        rc = -EBADF;
+    else if (count == 0)
+        rc = 0;
+    else if (user_write_range_prepare(t->mm, buf, count) < 0)
+        rc = -EFAULT;
+    else if (fs_file_is_fs(f)) {
+        spinlock_acquire(&f->pos_lock);
+        rc = file_io(t, f, buf, count, false);
+        spinlock_release(&f->pos_lock);
+    } else {
+        rc = file_io(t, f, buf, count, false);
+    }
 
-    return file_io(t, f, buf, count, false);
+    file_put(f);
+    return rc;
 }
 
 static long file_write(struct task *t, int fd, u64 buf, size_t count)
 {
-    struct file *f = fd_lookup(t, fd);
+    struct file *f = fd_get(t, fd);
+    long rc;
 
     if (!f)
         return -EBADF;
     if (!f->ops || !f->ops->write)
-        return -EBADF;
-    if ((f->f_flags & O_ACCMODE) == O_RDONLY)
-        return -EBADF;
-    if (count == 0)
-        return 0;
-    if (!user_range_ok(t->mm, buf, count))
-        return -EFAULT;
+        rc = -EBADF;
+    else if ((__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
+        rc = -EBADF;
+    else if (count == 0)
+        rc = 0;
+    else if (!user_range_ok(t->mm, buf, count))
+        rc = -EFAULT;
+    else
+        rc = file_io(t, f, buf, count, true);
 
-    return file_io(t, f, buf, count, true);
+    file_put(f);
+    return rc;
 }
 
 static long sc_read(struct syscall_regs *r)
@@ -687,80 +719,136 @@ static long sc_write(struct syscall_regs *r)
 
 static long sc_lseek(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
+    s64 offset = (s64)arg1(r);
+    u64 base, target;
+    u32 whence = (u32)arg2(r);
+    long rc;
 
     if (!f)
         return -EBADF;
-    if (arg2(r) != 0 && arg2(r) != 1 && arg2(r) != 2)
-        return -EINVAL;
-    /* A character device has no offsets to seek between. */
-    return -ESPIPE;
+    if (whence > 2) {
+        rc = -EINVAL;
+        goto out;
+    }
+    if (!fs_file_is_fs(f)) {
+        rc = -ESPIPE;
+        goto out;
+    }
+
+    spinlock_acquire(&f->pos_lock);
+    if (whence == 0)
+        base = 0;
+    else if (whence == 1)
+        base = f->f_pos;
+    else
+        base = ((struct fs_inode *)f->private)->size;
+
+    if (offset < 0) {
+        u64 magnitude = (u64)(-(offset + 1)) + 1;
+        if (magnitude > base) {
+            spinlock_release(&f->pos_lock);
+            rc = -EINVAL;
+            goto out;
+        }
+        target = base - magnitude;
+    } else {
+        if ((u64)offset > 0x7fffffffffffffffULL - base) {
+            spinlock_release(&f->pos_lock);
+            rc = -EOVERFLOW;
+            goto out;
+        }
+        target = base + (u64)offset;
+    }
+
+    f->f_pos = target;
+    spinlock_release(&f->pos_lock);
+    rc = (long)target;
+out:
+    file_put(f);
+    return rc;
 }
 
 static long sc_fstat(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
     struct kstat st;
-    int ret;
+    long rc;
 
     if (!f)
         return -EBADF;
 
     if (f->ops && f->ops->stat) {
-        ret = f->ops->stat(f, &st);
-        if (ret < 0)
-            return ret;
+        rc = f->ops->stat(f, &st);
     } else {
         memset(&st, 0, sizeof(st));
         st.mode = 0020000u | 0666u;
         st.nlink = 1;
         st.blksize = PAGE_SIZE;
         st.ino = f->ino;
+        rc = 0;
     }
-    return copy_to_user(arg1(r), &st, sizeof(st)) < 0 ? -EFAULT : 0;
+    if (rc == 0 && copy_to_user(arg1(r), &st, sizeof(st)) < 0)
+        rc = -EFAULT;
+    file_put(f);
+    return rc;
 }
 
 static long sc_fcntl(struct syscall_regs *r)
 {
     struct task *t = caller();
     int fd = (int)(s32)arg0(r);
-    struct file *f = fd_lookup(t, fd);
     int cmd = (int)(s32)arg1(r);
     long arg = (long)(s32)arg2(r);
+    struct file *f;
+    long rc;
 
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        if (arg < 0 || arg >= TASK_MAX_FDS)
+            return -EINVAL;
+        return fd_dup_min(t, fd, (int)arg, cmd == F_DUPFD_CLOEXEC);
+    }
+
+    if (cmd == F_GETFD || cmd == F_SETFD) {
+        u8 flags;
+        if (cmd == F_GETFD) {
+            rc = fd_get_flags(t, fd, &flags);
+            return rc < 0 ? rc : (flags & FD_CLOEXEC);
+        }
+        rc = fd_get_flags(t, fd, &flags);
+        if (rc < 0)
+            return rc;
+        flags = (u8)((flags & ~FD_CLOEXEC) | ((u8)arg & FD_CLOEXEC));
+        return fd_set_flags(t, fd, flags);
+    }
+
+    f = fd_get(t, fd);
     if (!f)
         return -EBADF;
 
     switch (cmd) {
-    case F_DUPFD:
-    case F_DUPFD_CLOEXEC: {
-        if (arg < 0)
-            return -EINVAL;
-        for (u32 i = (u32)arg; i < t->fd_count; i++) {
-            if (t->fds[i])
-                continue;
-            file_get(f);
-            t->fds[i] = f;
-            t->fd_flags[i] = (cmd == F_DUPFD_CLOEXEC) ? FD_CLOEXEC : 0;
-            return (long)i;
-        }
-        return -EMFILE;
-    }
-    case F_GETFD:
-        return t->fd_flags[fd] & FD_CLOEXEC;
-    case F_SETFD:
-        t->fd_flags[fd] = (u8)(arg & FD_CLOEXEC);
-        return 0;
     case F_GETFL:
-        return (long)f->f_flags;
-    case F_SETFL:
-        /* Only O_NONBLOCK is meaningful here. Preserve the access mode and
-         * every other status flag; replace the one bit the caller owns. */
-        f->f_flags = (f->f_flags & ~O_NONBLOCK) | ((u32)arg & O_NONBLOCK);
-        return 0;
-    default:
-        return -EINVAL;
+        rc = (long)__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE);
+        break;
+    case F_SETFL: {
+        u32 old_flags = __atomic_load_n(&f->f_flags, __ATOMIC_RELAXED);
+        u32 new_flags;
+
+        do {
+            new_flags = (old_flags & ~O_NONBLOCK) | ((u32)arg & O_NONBLOCK);
+        } while (!__atomic_compare_exchange_n(&f->f_flags, &old_flags,
+                         new_flags, false, __ATOMIC_RELEASE,
+                         __ATOMIC_RELAXED));
+        rc = 0;
+        break;
     }
+    default:
+        rc = -EINVAL;
+        break;
+    }
+
+    file_put(f);
+    return rc;
 }
 
 static long sc_dup3(struct syscall_regs *r)
@@ -769,42 +857,30 @@ static long sc_dup3(struct syscall_regs *r)
     int oldfd = (int)(s32)arg0(r);
     int newfd = (int)(s32)arg1(r);
     u64 flags = arg2(r);
-    struct file *f = fd_lookup(t, oldfd);
 
-    if (!f)
-        return -EBADF;
-    if (oldfd == newfd)
-        return -EINVAL;
-    if ((u32)newfd >= t->fd_count)
-        return -EBADF;
     if (flags & ~(u64)O_CLOEXEC)
         return -EINVAL;
-
-    if (t->fds[newfd])
-        fd_close(t, newfd);
-
-    file_get(f);
-    t->fds[newfd] = f;
-    t->fd_flags[newfd] = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-    return newfd;
+    return fd_dup_to(t, oldfd, newfd, (flags & O_CLOEXEC) != 0);
 }
 
 static long sc_ioctl(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
+    long rc;
 
     if (!f)
         return -EBADF;
     if (!f->ops || !f->ops->ioctl)
-        return -ENOTTY;
-    /* The argument is a user pointer and the operation decides what it
-     * means; the file op is the one that copies it out. */
-    return f->ops->ioctl(f, (unsigned long)arg1(r), (void *)arg2(r));
+        rc = -ENOTTY;
+    else
+        rc = f->ops->ioctl(f, (unsigned long)arg1(r), (void *)arg2(r));
+    file_put(f);
+    return rc;
 }
 
 static long sc_getdents(struct syscall_regs *r)
 {
-    struct file *f = fd_lookup(caller(), (int)(s32)arg0(r));
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
     u64 user = arg1(r);
     size_t count = (size_t)arg2(r);
     u8 buf[512];
@@ -812,45 +888,50 @@ static long sc_getdents(struct syscall_regs *r)
 
     if (!f)
         return -EBADF;
-    if (!f->ops || !f->ops->readdir)
+    if (!f->ops || !f->ops->readdir) {
+        file_put(f);
         return -ENOTDIR;
+    }
 
+    spinlock_acquire(&f->pos_lock);
     while ((size_t)total < count) {
         struct kdirent *de = (struct kdirent *)buf;
         u64 saved = f->f_pos;
         int ret = f->ops->readdir(f, de, sizeof(buf));
 
-        if (ret < 0)
-            return total ? total : ret;
+        if (ret < 0) {
+            f->f_pos = saved;
+            total = total ? total : ret;
+            break;
+        }
         if (ret == 0)
             break;
-        if (de->d_reclen == 0 || de->d_reclen > sizeof(buf))
-            return total ? total : -EIO;
+        if (de->d_reclen == 0 || de->d_reclen > sizeof(buf)) {
+            total = total ? total : -EIO;
+            break;
+        }
         if ((size_t)total + de->d_reclen > count) {
-            /* The entry does not fit: leave it for the next call. */
             f->f_pos = saved;
             break;
         }
-        if (copy_to_user(user + (u64)total, buf, de->d_reclen) < 0)
-            return total ? total : -EFAULT;
+        if (copy_to_user(user + (u64)total, buf, de->d_reclen) < 0) {
+            f->f_pos = saved;
+            total = total ? total : -EFAULT;
+            break;
+        }
         total += de->d_reclen;
     }
+
+    spinlock_release(&f->pos_lock);
+    file_put(f);
     return total;
 }
 
 static long sc_dup(struct syscall_regs *r)
 {
     struct task *t = caller();
-    struct file *f = fd_lookup(t, (int)(s32)arg0(r));
-    int nfd;
 
-    if (!f)
-        return -EBADF;
-    nfd = fd_install(t, f);
-    if (nfd < 0)
-        return nfd;
-    file_get(f);
-    return nfd;
+    return fd_dup_min(t, (int)(s32)arg0(r), 0, false);
 }
 
 /* ------------------------------------------------------------- pipes ------- */
@@ -875,11 +956,14 @@ struct pipe {
     u32 tail;
     u32 count;
     refcount_t refs;
-    struct task *read_waiter;
-    struct task *write_waiter;
+    struct list_head read_waiters;
+    struct list_head write_waiters;
     bool read_closed;
     bool write_closed;
 };
+
+#define PIPE_WAIT_READ  1
+#define PIPE_WAIT_WRITE 2
 
 static struct pipe *pipe_alloc(void)
 {
@@ -893,8 +977,15 @@ static struct pipe *pipe_alloc(void)
         return NULL;
     }
     spinlock_init(&p->lock);
+    list_init(&p->read_waiters);
+    list_init(&p->write_waiters);
     refcount_set(&p->refs, 2);    /* two ends */
     return p;
+}
+
+static void pipe_get(struct pipe *p)
+{
+    refcount_inc(&p->refs);
 }
 
 static void pipe_put(struct pipe *p)
@@ -905,11 +996,123 @@ static void pipe_put(struct pipe *p)
     kfree(p, sizeof(*p));
 }
 
+/*
+ * Register a blocked task after rechecking the condition under pipe->lock.
+ * Lock order is task->pipe_wait_lock -> pipe->lock. This closes the window
+ * between noticing an empty/full pipe and actually joining its wait queue.
+ */
+static bool pipe_wait_current(struct pipe *p, struct task *task, bool reader)
+{
+    struct list_head *head = reader ? &p->read_waiters : &p->write_waiters;
+    u8 kind = reader ? PIPE_WAIT_READ : PIPE_WAIT_WRITE;
+    bool queued = false;
+
+    spinlock_acquire(&task->pipe_wait_lock);
+    if (task->pipe_wait_pipe) {
+        spinlock_release(&task->pipe_wait_lock);
+        return false;
+    }
+
+    spinlock_acquire(&p->lock);
+    bool still_blocked = reader
+        ? (p->count == 0 && !p->write_closed)
+        : (p->count == PIPE_CAPACITY && !p->read_closed);
+
+    if (still_blocked) {
+        pipe_get(p);
+        task_get(task);
+        task->pipe_wait_pipe = p;
+        task->pipe_wait_kind = kind;
+        list_add_tail(&task->pipe_wait_node, head);
+        sched_prepare_block_current();
+        queued = true;
+    }
+
+    spinlock_release(&p->lock);
+    spinlock_release(&task->pipe_wait_lock);
+
+    if (queued)
+        schedule();
+    return queued;
+}
+
+/*
+ * Wake every registered waiter after dropping pipe->lock before taking a
+ * task's wait lock. The temporary task reference is acquired while the node
+ * is still protected by pipe->lock; cancellation can then safely race with
+ * this hand-off without freeing the task out from under the waker.
+ */
+static void pipe_wake_waiters(struct pipe *p, bool readers)
+{
+    struct list_head *head = readers ? &p->read_waiters : &p->write_waiters;
+    u8 kind = readers ? PIPE_WAIT_READ : PIPE_WAIT_WRITE;
+
+    for (;;) {
+        struct task *task;
+
+        spinlock_acquire(&p->lock);
+        if (list_empty(head)) {
+            spinlock_release(&p->lock);
+            return;
+        }
+
+        task = list_entry(head->next, struct task, pipe_wait_node);
+        task_get(task);             /* temporary reference for this hand-off */
+        list_del_init(&task->pipe_wait_node);
+        spinlock_release(&p->lock);
+
+        spinlock_acquire(&task->pipe_wait_lock);
+        if (task->pipe_wait_pipe == p && task->pipe_wait_kind == kind) {
+            bool wake = !__atomic_load_n(&task->detached, __ATOMIC_ACQUIRE);
+
+            task->pipe_wait_pipe = NULL;
+            task->pipe_wait_kind = 0;
+            spinlock_release(&task->pipe_wait_lock);
+
+            pipe_put(p);            /* release the queue's pipe reference */
+            task_put(task);         /* release the queue's task reference */
+            if (wake)
+                sched_wake(task);
+        } else {
+            spinlock_release(&task->pipe_wait_lock);
+        }
+
+        task_put(task);             /* release the temporary hand-off ref */
+    }
+}
+
+/* Remove a task from a pipe queue before teardown. The queue's references are
+ * owned by whichever side clears pipe_wait_pipe first: wake or cancellation. */
+void pipe_cancel_task(struct task *task)
+{
+    struct pipe *p;
+
+    if (!task)
+        return;
+
+    spinlock_acquire(&task->pipe_wait_lock);
+    p = task->pipe_wait_pipe;
+    if (!p) {
+        spinlock_release(&task->pipe_wait_lock);
+        return;
+    }
+
+    spinlock_acquire(&p->lock);
+    if (task->pipe_wait_node.next != &task->pipe_wait_node)
+        list_del_init(&task->pipe_wait_node);
+    task->pipe_wait_pipe = NULL;
+    task->pipe_wait_kind = 0;
+    spinlock_release(&p->lock);
+    spinlock_release(&task->pipe_wait_lock);
+
+    pipe_put(p);                    /* release queue's pipe reference */
+    task_put(task);                 /* release queue's task reference */
+}
+
 static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
 {
     struct pipe *p = f->private;
     struct task *self = caller();
-    struct task *w;
     bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
 
     if (count == 0)
@@ -928,33 +1131,20 @@ static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
                 p->head = (p->head + 1) % PIPE_CAPACITY;
             }
             p->count -= (u32)avail;
-            /* A writer may be blocked because the buffer was
-             * full; the space just made is enough for it. The
-             * waiter is taken under the lock and woken after
-             * it is dropped: sched_wake can switch, and
-             * switching with the pipe lock held would deadlock
-             * against the writer's own path. */
-            w = p->write_waiter;
-            p->write_waiter = NULL;
             spinlock_release(&p->lock);
-            if (w)
-                sched_wake(w);
+            pipe_wake_waiters(p, false);
             return (ssize_t)avail;
         }
         if (p->write_closed) {
             spinlock_release(&p->lock);
-            return 0;    /* EOF */
+            return 0;
         }
         if (nonblock) {
             spinlock_release(&p->lock);
             return -EAGAIN;
         }
-        p->read_waiter = self;
         spinlock_release(&p->lock);
-        /* Sleeping here is the only blocking operation on the whole
-         * path; the loop re-checks under the lock, so a wakeup that
-         * races the sleep cannot be lost. */
-        sched_block_current();
+        (void)pipe_wait_current(p, self, true);
     }
 }
 
@@ -962,8 +1152,10 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
 {
     struct pipe *p = f->private;
     struct task *self = caller();
-    struct task *r;
     bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
+
+    if (count == 0)
+        return 0;
 
     for (;;) {
         size_t space;
@@ -978,11 +1170,8 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
                 p->tail = (p->tail + 1) % PIPE_CAPACITY;
             }
             p->count += (u32)space;
-            r = p->read_waiter;
-            p->read_waiter = NULL;
             spinlock_release(&p->lock);
-            if (r)
-                sched_wake(r);
+            pipe_wake_waiters(p, true);
             return (ssize_t)space;
         }
         if (p->read_closed) {
@@ -993,9 +1182,8 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
             spinlock_release(&p->lock);
             return -EAGAIN;
         }
-        p->write_waiter = self;
         spinlock_release(&p->lock);
-        sched_block_current();
+        (void)pipe_wait_current(p, self, false);
     }
 }
 
@@ -1026,31 +1214,17 @@ static int pipe_release(struct file *f)
 
     if (!p)
         return 0;
+
     spinlock_acquire(&p->lock);
     if (f->f_flags & O_WRONLY)
         p->write_closed = true;
     else
         p->read_closed = true;
-    /* Waking both on close is what turns a blocked reader into an EOF
-     * return and a blocked writer into EPIPE, rather than leaving it
-     * asleep for a write that can never succeed. */
-    if (p->read_waiter) {
-        struct task *r = p->read_waiter;
-
-        p->read_waiter = NULL;
-        spinlock_release(&p->lock);
-        sched_wake(r);
-        spinlock_acquire(&p->lock);
-    }
-    if (p->write_waiter) {
-        struct task *w = p->write_waiter;
-
-        p->write_waiter = NULL;
-        spinlock_release(&p->lock);
-        sched_wake(w);
-        spinlock_acquire(&p->lock);
-    }
     spinlock_release(&p->lock);
+
+    pipe_wake_waiters(p, true);
+    pipe_wake_waiters(p, false);
+
     pipe_put(p);
     f->private = NULL;
     return 0;
@@ -1121,7 +1295,7 @@ static long sc_poll(struct syscall_regs *r)
             fds[i].revents = 0;
             if (fds[i].fd < 0)
                 continue;
-            f = fd_lookup(t, fds[i].fd);
+            f = fd_get(t, fds[i].fd);
             if (!f) {
                 fds[i].revents = POLLNVAL;
                 ready++;
@@ -1133,6 +1307,7 @@ static long sc_poll(struct syscall_regs *r)
                 revents = fds[i].events & (POLLIN | POLLOUT);
             revents &= fds[i].events | POLLERR | POLLHUP | POLLNVAL;
             fds[i].revents = revents;
+            file_put(f);
             if (revents)
                 ready++;
         }
@@ -1218,7 +1393,17 @@ static long sc_pipe(struct syscall_regs *r)
     }
 
     pair = ((u64)(u32)wfd << 32) | (u32)rfd;
-    return copy_to_user(arg0(r), &pair, sizeof(pair)) < 0 ? -EFAULT : 0;
+    if (copy_to_user(arg0(r), &pair, sizeof(pair)) < 0) {
+        /*
+         * Neither descriptor was successfully returned to the caller.
+         * Close both ends so a failed pipe()/pipe2() cannot leak pipe
+         * references or leave unreachable descriptors in a shared table.
+         */
+        fd_close(t, rfd);
+        fd_close(t, wfd);
+        return -EFAULT;
+    }
+    return 0;
 }
 
 static long sc_futex(struct syscall_regs *r)
@@ -1271,40 +1456,60 @@ static long sc_brk(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
     u64 want = arg0(r);
+    u64 flags;
+    long result;
 
     if (!mm)
         return -ENOMEM;
-    if (want == 0)
-        return (long)mm->brk;
+
+    flags = spinlock_irqsave(&mm->brk_lock);
+    if (want == 0) {
+        result = (long)mm->brk;
+        goto out;
+    }
+    if (want > ~(u64)0 - (PAGE_SIZE - 1)) {
+        result = (long)mm->brk;
+        goto out;
+    }
 
     want = ALIGN_UP(want, PAGE_SIZE);
-
-    /* Confine brk to the heap VMA only: never shrink below start_brk
-     * (the initial heap base), and never grow past the RLIMIT_DATA bound. */
-    if (want < mm->start_brk)
-        return (long)mm->brk;
+    if (want < mm->start_brk) {
+        result = (long)mm->brk;
+        goto out;
+    }
 
     if (want < mm->brk) {
-        mm_remove_vma(mm, (virt_addr_t)want, (virt_addr_t)mm->brk);
+        int rc = mm_remove_vma(mm, (virt_addr_t)want,
+                               (virt_addr_t)mm->brk);
+        if (rc < 0) {
+            result = (long)mm->brk;
+            goto out;
+        }
         mm->brk = want;
-        return (long)mm->brk;
+        result = (long)mm->brk;
+        goto out;
     }
-    /*
-     * No RLIMIT_DATA yet, so the only bound is one the kernel enforces on
-     * itself: a single brk that would reserve more than this is refused
-     * rather than attempted, because a failed allocation halfway through a
-     * large grow would leave the heap in a state libc cannot reason about.
-     */
-    if (want - mm->brk > (512ULL << 20))
-        return -ENOMEM;
 
-    int rc = mm_add_vma(mm, (virt_addr_t)mm->brk, (virt_addr_t)want,
-                VM_READ | VM_WRITE | VM_USER, VM_ANON);
+    if (want - mm->brk > (512ULL << 20)) {
+        result = -ENOMEM;
+        goto out;
+    }
 
-    if (rc < 0)
-        return rc;
+    {
+        int rc = mm_add_vma(mm, (virt_addr_t)mm->brk, (virt_addr_t)want,
+                            VM_READ | VM_WRITE | VM_USER, VM_ANON);
+        if (rc < 0) {
+            result = rc;
+            goto out;
+        }
+    }
+
     mm->brk = want;
-    return (long)mm->brk;
+    result = (long)mm->brk;
+
+out:
+    spinlock_unlock_irqrestore(&mm->brk_lock, flags);
+    return result;
 }
 
 static long sc_mmap(struct syscall_regs *r)
@@ -1355,7 +1560,9 @@ static long sc_mmap(struct syscall_regs *r)
         vaddr = (virt_addr_t)addr;
         /* MAP_FIXED replaces whatever is there, which is the whole
          * point and also the whole danger. */
-        mm_remove_vma(mm, vaddr, vaddr + len);
+        rc = mm_remove_vma(mm, vaddr, vaddr + len);
+        if (rc < 0)
+            return rc;
     } else {
         vaddr = mm_find_free(mm, len, PAGE_SIZE);
         if (!vaddr)
@@ -1365,8 +1572,12 @@ static long sc_mmap(struct syscall_regs *r)
     rc = mm_add_vma(mm, vaddr, vaddr + len, vmprot, VM_ANON);
     if (rc < 0)
         return rc;
-    if (vaddr + len > mm->mmap_next)
-        mm->mmap_next = vaddr + len;
+    {
+        u64 flags = spinlock_irqsave(&mm->lock);
+        if (vaddr + len > mm->mmap_next)
+            mm->mmap_next = vaddr + len;
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+    }
     return (long)vaddr;
 }
 
@@ -1379,14 +1590,20 @@ static long sc_munmap(struct syscall_regs *r)
 
     if (!mm)
         return -EINVAL;
-    if (len == 0 || (addr & (PAGE_SIZE - 1)))
+    if (len == 0 || (addr & (PAGE_SIZE - 1)) ||
+        len > ~(u64)0 - (PAGE_SIZE - 1))
         return -EINVAL;
     len = ALIGN_UP(len, PAGE_SIZE);
     if (addr + len < addr)
         return -EINVAL;
     end = addr + len;
-    if (!mm_find_vma(mm, (virt_addr_t)addr))
-        return -EINVAL;
+    {
+        u64 flags = spinlock_irqsave(&mm->lock);
+        bool valid = mm_find_vma(mm, (virt_addr_t)addr) != NULL;
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+        if (!valid)
+            return -EINVAL;
+    }
     return mm_remove_vma(mm, (virt_addr_t)addr, (virt_addr_t)end);
 }
 
@@ -1396,7 +1613,6 @@ static long sc_mprotect(struct syscall_regs *r)
     u64 addr = arg0(r);
     u64 len = arg1(r);
     u64 prot = arg2(r);
-    struct vma *v;
     uint32_t vmprot = VM_USER;
 
     if (!mm)
@@ -1405,8 +1621,9 @@ static long sc_mprotect(struct syscall_regs *r)
         return -EINVAL;
     if (prot & ~(u64)(PROT_READ | PROT_WRITE | PROT_EXEC))
         return -EINVAL;
-    /* W^X enforcement: reject simultaneous write + execute. */
     if ((prot & PROT_WRITE) && (prot & PROT_EXEC))
+        return -EINVAL;
+    if (len > ~(u64)0 - (PAGE_SIZE - 1))
         return -EINVAL;
     len = ALIGN_UP(len, PAGE_SIZE);
     if (addr + len < addr)
@@ -1419,48 +1636,8 @@ static long sc_mprotect(struct syscall_regs *r)
     if (prot & PROT_EXEC)
         vmprot |= VM_EXEC;
 
-    /*
-     * Only a range that lies inside a single VMA is changed. Splitting a
-     * VMA is a five-line addition to the VMM, which owns the list; until
-     * that exists, a straddling range is refused rather than silently
-     * applied to the wrong region.
-     */
-    u64 flags = spinlock_irqsave(&mm->lock);
-
-    v = mm_find_vma(mm, (virt_addr_t)addr);
-    if (!v || addr < v->start || addr + len > v->end) {
-        spinlock_unlock_irqrestore(&mm->lock, flags);
-        return -EINVAL;
-    }
-    u32 old_prot = v->prot;
-    u32 old_flags = v->flags;
-    virt_addr_t start = v->start;
-    virt_addr_t end = v->end;
-    spinlock_unlock_irqrestore(&mm->lock, flags);
-
-    if (old_prot == vmprot)
-        return 0;
-
-    {
-        int rc = mm_remove_vma(mm, (virt_addr_t)addr,
-                       (virt_addr_t)(addr + len));
-
-        if (rc < 0)
-            return rc;
-    }
-    /* Re-add with the new protection. If that fails the original mapping
-     * is put back, so a failed mprotect leaves the process exactly as it
-     * was rather than with a hole where its code used to be. */
-    {
-        int rc = mm_add_vma(mm, (virt_addr_t)addr,
-                   (virt_addr_t)(addr + len), vmprot, old_flags);
-
-        if (rc < 0) {
-            mm_add_vma(mm, start, end, old_prot, old_flags);
-            return rc;
-        }
-    }
-    return 0;
+    return mm_protect_vma(mm, (virt_addr_t)addr,
+                          (virt_addr_t)(addr + len), vmprot);
 }
 
 /* ----------------------------------------------------- thread-local storage -- */
@@ -1702,7 +1879,14 @@ static long sc_getpgid(struct syscall_regs *r)
         return t ? (long)t->pgid : 0;
     struct task *o = task_find_by_pid((u32)pid);
 
-    return o ? (long)o->pgid : -ESRCH;
+    if (!o)
+        return -ESRCH;
+
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    long pgid = (long)o->pgid;
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    task_put(o);
+    return pgid;
 }
 
 static long sc_setpgid(struct syscall_regs *r)
@@ -1722,11 +1906,24 @@ static long sc_setpgid(struct syscall_regs *r)
         return -ESRCH;
     if (pgid == 0)
         pgid = pid;
-    /* Allow setting pgid only for self or children in the same session. */
-    if (target != t && target->parent != t && target->sid != t->sid)
-        return -EPERM;
-    target->pgid = (u32)pgid;
-    return 0;
+
+    /*
+     * The lookup reference keeps the object alive; the list lock also
+     * serializes parent/session checks and the group-id update with exit and
+     * reaping.
+     */
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    long rc = 0;
+    if (target->reaped) {
+        rc = -ESRCH;
+    } else if (target != t && target->parent != t && target->sid != t->sid) {
+        rc = -EPERM;
+    } else {
+        target->pgid = (u32)pgid;
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    task_put(target);
+    return rc;
 }
 
 static long sc_setsid(struct syscall_regs *r)
@@ -1777,10 +1974,35 @@ static long sc_getgid(struct syscall_regs *r)
 
 static long sc_madvise(struct syscall_regs *r)
 {
+    struct address_space *mm = syscall_user_mm();
+    virt_addr_t addr = arg0(r);
+    u64 len = arg1(r);
     u64 advice = arg2(r);
-    if (advice != 0 && advice != 4) /* MADV_NORMAL, MADV_DONTNEED */
+    virt_addr_t end;
+
+    if (!mm)
         return -EINVAL;
-    return 0;
+    if (advice != MADV_NORMAL && advice != MADV_DONTNEED)
+        return -EINVAL;
+    if (!len || (addr & (PAGE_SIZE - 1)) ||
+        len > ~(u64)0 - (PAGE_SIZE - 1))
+        return -EINVAL;
+
+    len = ALIGN_UP(len, PAGE_SIZE);
+    if (addr + len < addr)
+        return -EINVAL;
+    end = addr + len;
+
+    if (advice == MADV_DONTNEED)
+        return mm_discard_pages(mm, addr, end);
+
+    {
+        u64 flags = spinlock_irqsave(&mm->lock);
+        struct vma *v = mm_find_vma(mm, addr);
+        bool valid = v && end <= v->end;
+        spinlock_unlock_irqrestore(&mm->lock, flags);
+        return valid ? 0 : -EINVAL;
+    }
 }
 
 /* ======================================================================= */

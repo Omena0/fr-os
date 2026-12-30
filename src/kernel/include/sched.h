@@ -35,9 +35,8 @@
 /* Number of feedback levels. Level 0 is the highest priority. */
 #define MLFQ_LEVELS 8
 
-/* Timer frequency. The MLFQ budgets below are expressed in ticks, and at
- * 1 kHz a tick is a millisecond, which is the unit every design document uses. */
-#define SCHED_HZ 1000
+/* PIT scheduler tick rate. One scheduler tick is 10 ms. */
+#define SCHED_HZ 100
 
 /*
  * Per-level budget in ticks. Level N doubles the budget of level N-1: a task
@@ -120,6 +119,8 @@ struct runqueue {
     u32 deadline_count;
     struct task *current;
     struct task *idle;
+    /* Exited tasks whose stacks are safe to reclaim after a context switch. */
+    struct list_head retired;
     u64 nr_running;
     u64 nr_switches;
     u64 clock;                /* ticks on this CPU since boot */
@@ -147,6 +148,14 @@ void sched_tick(void);
 
 /* Voluntary yield: requeue at the tail of the current level, no demotion. */
 void sched_yield(void);
+
+/*
+ * Mark the calling task blocked and unlink it while the caller still holds
+ * the lock protecting the wait condition. The caller must release that lock
+ * and then call schedule(); this closes the check/unlock/block lost-wakeup
+ * window common to condition variables, pipes and device waits.
+ */
+void sched_prepare_block_current(void);
 
 /* Block the calling task until something wakes it. */
 void sched_block_current(void);

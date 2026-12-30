@@ -207,6 +207,19 @@ STATIC_ASSERT(offsetof(struct context, rip) == 48,
 #define TASK_COMM_LEN          16
 #define TASK_MAX_FDS           256
 
+/*
+ * A descriptor table is shared only by tasks created with CLONE_FILES.
+ * The lock protects both the pointer array and per-descriptor flags; file
+ * references are acquired before dropping it so fd_get() cannot race the
+ * final close of a slot.
+ */
+struct fd_table {
+    spinlock_t lock;
+    refcount_t refs;
+    struct file *files[TASK_MAX_FDS];
+    u8 flags[TASK_MAX_FDS];
+};
+
 /* Size of the x87/SSE save area. FXSAVE writes 512 bytes; the rest of the
  * allocation leaves room for a future XSAVE-format area without changing the
  * allocator call. */
@@ -261,6 +274,8 @@ struct sig_resume {
     u64 rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11, rip, rflags, rsp;
 };
 
+struct pipe;
+
 struct task {
     /* --- identity ------------------------------------------------------- */
     u32 pid;
@@ -276,6 +291,7 @@ struct task {
     int exit_code;
     bool detached;        /* removed from every run queue for good */
     bool reaped;          /* parent has collected the exit status */
+    bool group_exit_pending; /* detached sibling awaiting deferred teardown */
     struct address_space *mm;
     refcount_t refs;
     u64 clear_child_tid;
@@ -358,12 +374,12 @@ struct task {
     void *thread_arg;
 
     /* --- files ------------------------------------------------------------ */
-    struct file **fds;
-    u32 fd_count;
-    /* Per-descriptor status flags (FD_CLOEXEC). Kept beside the fd table, not
-     * on struct file, because status flags belong to the descriptor: two
-     * descriptors can share a file and only one can be close-on-exec. */
-    u8 fd_flags[TASK_MAX_FDS];
+    struct fd_table *fdtable;
+    /* One active blocking pipe operation per task. */
+    spinlock_t pipe_wait_lock;
+    struct list_head pipe_wait_node;
+    struct pipe *pipe_wait_pipe;
+    u8 pipe_wait_kind;
     struct cred cred;
     /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
      * fork/clone. Reported and validated; not enforced yet. */
@@ -408,6 +424,7 @@ struct task {
     bool futex_waiting;
     struct task *waiter;          /* task blocked on this one changing state */
     struct list_head all_node;    /* on the global task list */
+    struct list_head retire_node; /* waiting for post-switch final put */
 };
 
 STATIC_ASSERT(sizeof(cpumask_t) == 32, "cpumask must cover MAX_CPUS in 4 words");
@@ -461,12 +478,20 @@ void task_load_fs_current(void);
 /* The task running on this CPU, or NULL before the scheduler starts. */
 struct task *current_task(void);
 
-/* Lookups over the global task list. Both take the list lock internally. */
+/*
+ * Lookups over the global task list. Both take the list lock internally and
+ * return a referenced task; the caller must release it with task_put().
+ */
 struct task *task_find_by_pid(u32 pid);
 struct task *task_find_by_tid(u32 tid);
 
 /* Iterate the global task list. The callback must not sleep. */
 void task_for_each(int (*fn)(struct task *, void *), void *arg);
+
+/* Reparent a task's children while task_all_lock is held. Returns true if a
+ * zombie child was moved and the new parent may need waking after unlock. */
+bool task_reparent_children_locked(struct task *old_parent,
+                                  struct task *new_parent);
 
 /*
  * The global task list and its lock. Exposed because parent/child links are

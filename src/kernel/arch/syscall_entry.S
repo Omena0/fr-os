@@ -270,6 +270,21 @@ syscall_entry:
     je    .Lsyscall_lost
 
     /*
+     * Unlike the interrupt iretq path, this SYSRETQ path does not pass
+     * through ret_to_user(). FS_BASE is a per-CPU register but the value
+     * belongs to the task. A blocking syscall may context-switch to another
+     * thread while its syscall frame is suspended; restore the resumed
+     * task's thread pointer before returning to ring 3.
+     *
+     * syscall_dispatch() has placed the final result in RAX. The RAX slot
+     * at (%rsp) is no longer needed for the syscall number, so use it to
+     * preserve that result across the C helper call, then restore it.
+     */
+    movq    %rax, 0(%rsp)
+    call    task_load_fs_current
+    movq    0(%rsp), %rax
+
+    /*
      * The register frame is restored in full, not just the half SYSRET needs.
      *
      * The SysV syscall ABI — the one glibc's inline asm and every hand-written

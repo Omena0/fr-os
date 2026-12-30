@@ -18,6 +18,7 @@
 #include <stdbool.h>
 
 #include <io.h>
+#include <percpu.h>
 #include <types.h>
 
 typedef struct spinlock {
@@ -40,8 +41,33 @@ static inline void spinlock_init(spinlock_t *lock)
  * order to make progress. With it, the core yields pipeline slots and backs off
  * SMT siblings.
  */
+/*
+ * Spinlocks also disable preemption. Interrupts may remain enabled for a
+ * normal lock, but the owner must not be descheduled while another task on
+ * this CPU can spin waiting for it. Interrupt handlers that can take the same
+ * lock must still use the irqsave variant.
+ *
+ * The per-CPU depth is nested: an interrupt may acquire another lock while
+ * interrupting a lock holder, and only the outermost release permits a
+ * reschedule.
+ */
+static inline void spinlock_preempt_disable(void)
+{
+    struct percpu_data *cpu = this_cpu();
+
+    __atomic_add_fetch(&cpu->preempt_count, 1, __ATOMIC_ACQ_REL);
+}
+
+static inline void spinlock_preempt_enable(void)
+{
+    struct percpu_data *cpu = this_cpu();
+
+    __atomic_sub_fetch(&cpu->preempt_count, 1, __ATOMIC_RELEASE);
+}
+
 static inline void spinlock_acquire(spinlock_t *lock)
 {
+    spinlock_preempt_disable();
     u32 ticket = __atomic_fetch_add(&lock->next, 1, __ATOMIC_RELAXED);
 
     while (__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE) != ticket) {
@@ -51,10 +77,11 @@ static inline void spinlock_acquire(spinlock_t *lock)
 
 static inline void spinlock_release(spinlock_t *lock)
 {
-    /* A single store publishes the next ticket. The release ordering
-     * guarantees every critical-section write above is visible to the next
-     * holder before it can observe ownership. */
-    __atomic_store_n(&lock->owner, lock->owner + 1, __ATOMIC_RELEASE);
+    /* Publish the critical-section writes before handing off the ticket. */
+    u32 owner = __atomic_load_n(&lock->owner, __ATOMIC_RELAXED);
+
+    __atomic_store_n(&lock->owner, owner + 1, __ATOMIC_RELEASE);
+    spinlock_preempt_enable();
 }
 
 /*
@@ -67,16 +94,23 @@ static inline void spinlock_release(spinlock_t *lock)
  */
 static inline bool spinlock_trylock(spinlock_t *lock)
 {
+    spinlock_preempt_disable();
     u32 ticket = __atomic_load_n(&lock->next, __ATOMIC_RELAXED);
 
-    if (__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE) != ticket)
+    if (__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE) != ticket) {
+        spinlock_preempt_enable();
         return false;
+    }
 
     /* Reserve `ticket`. Only one contender can move next; if that fails,
      * someone else got in first and this is a miss, not a wait. */
-    return __atomic_compare_exchange_n(&lock->next, &ticket, ticket + 1,
-                                       false, __ATOMIC_ACQUIRE,
-                                       __ATOMIC_RELAXED);
+    if (!__atomic_compare_exchange_n(&lock->next, &ticket, ticket + 1,
+                                     false, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
+        spinlock_preempt_enable();
+        return false;
+    }
+    return true;
 }
 
 static inline bool spinlock_is_held(spinlock_t *lock)
@@ -122,6 +156,7 @@ static inline void rwlock_init(rwlock_t *l)
 
 static inline void rwlock_read_lock(rwlock_t *l)
 {
+    spinlock_preempt_disable();
     for (;;) {
         s32 v = __atomic_load_n(&l->readers, __ATOMIC_ACQUIRE);
 
@@ -136,10 +171,12 @@ static inline void rwlock_read_lock(rwlock_t *l)
 static inline void rwlock_read_unlock(rwlock_t *l)
 {
     __atomic_fetch_sub(&l->readers, 1, __ATOMIC_RELEASE);
+    spinlock_preempt_enable();
 }
 
 static inline void rwlock_write_lock(rwlock_t *l)
 {
+    spinlock_preempt_disable();
     for (;;) {
         s32 v = __atomic_load_n(&l->readers, __ATOMIC_ACQUIRE);
 
@@ -154,6 +191,7 @@ static inline void rwlock_write_lock(rwlock_t *l)
 static inline void rwlock_write_unlock(rwlock_t *l)
 {
     __atomic_store_n(&l->readers, 0, __ATOMIC_RELEASE);
+    spinlock_preempt_enable();
 }
 
 #endif /* SPINLOCK_H */

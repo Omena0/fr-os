@@ -351,10 +351,13 @@ long sys_kill(s64 pid, s64 sig)
 
         if (!t)
             return -ESRCH;
-        if (!sig_may_send(me, t))
+        if (!sig_may_send(me, t)) {
+            task_put(t);
             return -EPERM;
+        }
         if (sig)
             signal_send(t, (int)sig);
+        task_put(t);
         return 0;
     }
 
@@ -397,12 +400,19 @@ long sys_tkill(s64 tid, s64 sig)
         return -EINVAL;
 
     target = task_find_by_tid((u32)tid);
-    if (!target || target->state == TASK_ZOMBIE || target->state == TASK_DEAD)
+    if (!target)
         return -ESRCH;
-    if (!sig_may_send(me, target))
+    if (target->state == TASK_ZOMBIE || target->state == TASK_DEAD) {
+        task_put(target);
+        return -ESRCH;
+    }
+    if (!sig_may_send(me, target)) {
+        task_put(target);
         return -EPERM;
+    }
     if (sig)
         signal_send(target, (int)sig);
+    task_put(target);
     return 0;
 }
 

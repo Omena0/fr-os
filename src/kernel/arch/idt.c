@@ -435,10 +435,12 @@ static void report_exception(struct interrupt_frame *f, const char *action)
  */
 static void terminate_current_user(struct interrupt_frame *f)
 {
-    if (per_cpu(preempt_count) > 0)
-        per_cpu(preempt_count)--;
+    struct percpu_data *cpu_data = this_cpu();
+
+    if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) > 0)
+        __atomic_sub_fetch(&cpu_data->preempt_count, 1, __ATOMIC_RELEASE);
     process_terminate_from_fault(f);
-    per_cpu(preempt_count)++;
+    __atomic_add_fetch(&cpu_data->preempt_count, 1, __ATOMIC_ACQ_REL);
 }
 
 /*
@@ -922,7 +924,9 @@ void interrupt_dispatch(struct interrupt_frame *f)
      * decrement has to happen for the panicking paths too, or panic() would
      * believe it is nested in an interrupt and skip its final diagnostics.
      */
-    per_cpu(preempt_count)++;
+    struct percpu_data *cpu_data = this_cpu();
+
+    __atomic_add_fetch(&cpu_data->preempt_count, 1, __ATOMIC_ACQ_REL);
 
     if (handler)
         handler(f);
@@ -938,7 +942,7 @@ void interrupt_dispatch(struct interrupt_frame *f)
         pic_eoi(vector);
     }
 
-    per_cpu(preempt_count)--;
+    __atomic_sub_fetch(&cpu_data->preempt_count, 1, __ATOMIC_RELEASE);
 
     /*
      * Signals are delivered only when the interrupted code was ring 3. A kernel
@@ -972,7 +976,8 @@ void interrupt_dispatch(struct interrupt_frame *f)
      */
     unsigned cpu = this_cpu_id();
 
-    if (per_cpu(preempt_count) != 0 || !need_resched[cpu & (MAX_CPUS - 1)])
+    if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) != 0 ||
+        !need_resched[cpu & (MAX_CPUS - 1)])
         return;
 
     need_resched[cpu & (MAX_CPUS - 1)] = 0;

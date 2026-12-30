@@ -558,7 +558,7 @@ int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
             return -1;
     }
 
-    if (*pte & PTE_PRESENT)
+    if (*pte & (PTE_PRESENT | PTE_PROTNONE))
         return -1;  /* remapping an occupied PTE is a caller bug, not a
                  * thing to paper over by overwriting */
 
@@ -577,12 +577,120 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt)
     phys_addr_t table = walk(pgd, virt, 1, &pte);
     phys_addr_t phys;
 
-    if (!table || !pte || !(*pte & PTE_PRESENT))
+    if (!table || !pte ||
+        !(*pte & (PTE_PRESENT | PTE_PROTNONE)))
         return 0;
     phys = *pte & PTE_ADDR_MASK;
     *pte = 0;
     tlb_flush_entry(pgd, virt);
     return phys;
+}
+
+/*
+ * Remove all leaf mappings intersecting [start, end). This walks only page
+ * tables that actually exist, so a huge sparse mmap/munmap range does not turn
+ * into billions of failed four-level lookups while interrupts are disabled.
+ *
+ * Returns true when the table has become empty and its parent may free it.
+ * Large-page leaves are deliberately retained: user VMAs currently use 4 KiB
+ * pages, and splitting a hardware large page requires a separate demotion path.
+ */
+static bool unmap_table_range(phys_addr_t pgd, phys_addr_t table_phys,
+                              unsigned level, virt_addr_t base,
+                              virt_addr_t start, virt_addr_t end)
+{
+    uint64_t *entries = phys_to_virt(table_phys);
+    u64 span = 1ULL << (12 + 9 * (level - 1));
+    bool empty = true;
+
+    for (unsigned i = 0; i < 512; i++) {
+        u64 entry = entries[i];
+        virt_addr_t entry_start = base + (u64)i * span;
+        virt_addr_t entry_end = entry_start + span;
+
+        if (!entry)
+            continue;
+        if (entry_end <= start || entry_start >= end) {
+            empty = false;
+            continue;
+        }
+
+        if (level == 1) {
+            if (entry & (PTE_PRESENT | PTE_PROTNONE)) {
+                entries[i] = 0;
+                tlb_flush_entry(pgd, entry_start);
+                pmm_free_pages(phys_to_page(entry & PTE_ADDR_MASK), 0);
+            } else {
+                empty = false;
+            }
+            continue;
+        }
+
+        if (!(entry & PTE_PRESENT) || (entry & PTE_PS)) {
+            /* No current user mapping path creates large-page leaves. Do not
+             * reinterpret their physical address as a child page table. */
+            empty = false;
+            continue;
+        }
+
+        {
+            phys_addr_t child = entry & PTE_ADDR_MASK;
+            bool child_empty = unmap_table_range(pgd, child, level - 1,
+                                                  entry_start, start, end);
+            if (child_empty) {
+                entries[i] = 0;
+                pmm_free_pages(phys_to_page(child), 0);
+            } else {
+                empty = false;
+            }
+        }
+    }
+
+    return empty;
+}
+
+int vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
+{
+    if (!pgd || end <= start ||
+        !IS_ALIGNED(start, PAGE_SIZE) || !IS_ALIGNED(end, PAGE_SIZE))
+        return -EINVAL;
+
+    (void)unmap_table_range(pgd, pgd, 4, 0, start, end);
+    return 0;
+}
+
+int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot)
+{
+    uint64_t *pte = NULL;
+    phys_addr_t table = walk(pgd, virt, 1, &pte);
+    uint64_t old, entry;
+    phys_addr_t phys;
+
+    if (!table || !pte)
+        return 0;
+    old = *pte;
+    if (!(old & (PTE_PRESENT | PTE_PROTNONE)))
+        return 0;
+
+    phys = old & PTE_ADDR_MASK;
+    if (!(prot & (VM_READ | VM_WRITE | VM_EXEC))) {
+        /*
+         * x86 has no read-disable bit. A non-present entry prevents all
+         * accesses; PTE_PROTNONE retains the physical frame so later mprotect
+         * can restore access without losing the page contents.
+         */
+        entry = phys | PTE_PROTNONE;
+    } else {
+        entry = phys | PTE_PRESENT |
+                ((prot & VM_WRITE) ? PTE_WRITE : 0) |
+                ((prot & VM_USER) ? PTE_USER : 0) |
+                ((prot & VM_EXEC) ? 0 : PTE_NX) |
+                (old & (PTE_ACCESSED | PTE_DIRTY));
+    }
+
+    *pte = entry;
+    tlb_flush_entry(pgd, virt);
+    return 0;
 }
 
 int vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys,
@@ -947,11 +1055,12 @@ void *vmalloc_aligned(size_t size, size_t alignment)
                 goto out_fail;
             vmalloc_blocks[at].end = virt + size;
         }
-        if (block_insert(at, virt, virt + size, true))
+        if (block_insert(at, virt, virt + size, true)) {
             goto out_fail;
+        }
 
-            spinlock_unlock_irqrestore(&vmalloc_lock, flags);
-            return (void *)(uintptr_t)virt;
+        spinlock_unlock_irqrestore(&vmalloc_lock, flags);
+        return (void *)(uintptr_t)virt;
         }
 
         if (attempt == 0 && !vmalloc_grow(size + alignment))

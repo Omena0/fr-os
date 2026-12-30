@@ -157,8 +157,17 @@ int pthread_join(pthread_t thread, void **result)
     struct thread_control *control = (struct thread_control *)(uintptr_t)thread;
     uint32_t tid;
 
-    if (!control || thread < 65536u || thread == pthread_self())
+    if (!control)
         return EINVAL;
+    /*
+     * pthread_t is an opaque control-block pointer in this implementation.
+     * pthread_self() is a kernel TID for the initial thread, so comparing the
+     * two representations can spuriously reject a valid join handle.
+     * Worker threads have their own control pointer in TLS; that is the
+     * representation we can compare here to detect a genuine self-join.
+     */
+    if (current_thread == control)
+        return EDEADLK;
 
     while ((tid = __atomic_load_n(&control->tid, __ATOMIC_ACQUIRE)) != 0) {
         int err = futex_wait_word(&control->tid, tid);

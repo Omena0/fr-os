@@ -32,6 +32,7 @@
 #include <sched.h>
 #include <interrupt.h>
 #include <process.h>
+#include <futex.h>
 #include <signals.h>
 #include <fs.h>
 #include <uapi/syscall.h>
@@ -106,7 +107,13 @@ static int setup_console_fds(struct task *t)
 
         if (!f)
             return -ENOMEM;
-        t->fds[i] = f;
+        int fd = fd_install(t, f);
+        if (fd < 0) {
+            file_put(f);
+            return fd;
+        }
+        if (fd != i)
+            return -EMFILE;
     }
     return 0;
 }
@@ -470,34 +477,90 @@ __noreturn void sys_exit(int code)
 __noreturn void sys_exit_group(int code)
 {
     struct task *me = current_task();
-    struct address_space *mm = me ? me->mm : NULL;
+    struct task *init = task_find_by_pid(1);
+    bool wake_init = false;
+
+    if (!me) {
+        if (init)
+            task_put(init);
+        panic("sys_exit_group with no current task");
+    }
+
+    if (init == me) {
+        task_put(init);
+        init = NULL;
+    }
 
     /*
-     * Every other task sharing this address space dies too. In a
-     * single-threaded system that is a no-op, which is why it is written as
-     * a scan rather than special-cased: a CLONE_VM thread group is the
-     * normal case, and the scan is O(tasks) on a path that runs once per
-     * process.
+     * exit_group is scoped to a thread group, not every task that happens
+     * to share an address space. CLONE_VM without CLONE_THREAD creates a
+     * separate process and must survive another group's exit_group().
+     *
+     * Mark siblings and remove them from scheduling while the global task
+     * lock serializes the group membership/state transition. Destructive
+     * teardown is deferred: file release can wake other tasks, and futex
+     * cleanup also takes locks, so neither belongs under task_all_lock.
      */
-    if (mm) {
-        struct list_head *pos, *tmp;
+    {
+        struct list_head *pos;
         u64 flags = spinlock_irqsave(&task_all_lock);
 
-        list_for_each_safe(pos, tmp, &task_all_list) {
+        list_for_each(pos, &task_all_list) {
             struct task *t = list_entry(pos, struct task, all_node);
 
-            if (t == me || t->mm != mm || t->detached)
+            if (t == me || t->tgid != me->tgid || t->detached)
                 continue;
+
             t->exit_code = code;
-            t->state = TASK_ZOMBIE;
-            t->detached = true;
+            __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
+            t->group_exit_pending = true;
             sched_remove(t);
-            task_release_resources(t);
-            if (t->parent && t->parent->state == TASK_BLOCKED)
-                sched_wake(t->parent);
+            wake_init |= task_reparent_children_locked(t, init);
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
     }
+
+    if (init && wake_init && init->state == TASK_BLOCKED)
+        sched_wake(init);
+
+    /*
+     * Each marked sibling still owns its original live reference. Claim a
+     * temporary reference under task_all_lock, then clean it up with no
+     * global task-list lock held. Drop both the live reference and our
+     * temporary pin after resources are released; a concurrent wait4 may
+     * independently drop the parent/child-list reference.
+     */
+    for (;;) {
+        struct task *pending = NULL;
+        struct list_head *pos;
+        u64 flags = spinlock_irqsave(&task_all_lock);
+
+        list_for_each(pos, &task_all_list) {
+            struct task *t = list_entry(pos, struct task, all_node);
+
+            if (!t->group_exit_pending)
+                continue;
+            t->group_exit_pending = false;
+            task_get(t);
+            pending = t;
+            break;
+        }
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+        if (!pending)
+            break;
+
+        futex_cancel_task(pending);
+        futex_clear_child_tid(pending);
+        task_release_resources(pending);
+        task_put(pending); /* task's live reference */
+        task_put(pending); /* temporary reference */
+    }
+
+    if (init)
+        task_put(init);
+
     task_exit_current(code);
     __builtin_unreachable();
 }
@@ -540,14 +603,20 @@ static bool child_matches(struct task *me, struct task *child, s64 pid)
 static bool has_matching_child(struct task *me, s64 pid)
 {
     struct list_head *pos;
+    bool found = false;
+    u64 flags = spinlock_irqsave(&task_all_lock);
 
     list_for_each(pos, &me->children) {
         struct task *c = list_entry(pos, struct task, sibling);
 
-        if (child_matches(me, c, pid))
-            return true;
+        if (child_matches(me, c, pid)) {
+            found = true;
+            break;
+        }
     }
-    return false;
+
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return found;
 }
 
 long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
@@ -569,24 +638,22 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
         return -ENOSYS;
 
     /*
-     * Fast path: the caller asked for a specific child that does not exist,
-     * or asked for any child but has none. POSIX says return ECHILD
-     * immediately in both cases.
-     *
-     * The kernel returns -1 and stores ECHILD in the caller's thread-local
-     * errno rather than returning -ECHILD. libc's wrapper does that
-     * translation for a libc caller, but the raw-syscall ABI this kernel
-     * documents is "negative errno in the return register", and a caller
-     * that issues the syscall itself sees the raw value. Both spellings
-     * have to be right for the same call: -1 in the return register is
-     * what a POSIX caller checks, and errno is what a caller that wants
-     * the reason checks.
+     * The syscall ABI returns negative errno values. libc translates
+     * -ECHILD into the POSIX pair (-1, errno=ECHILD); the kernel must not
+     * write into an assumed TLS offset, which is linker-layout dependent
+     * and would also bypass libc's per-thread errno handling.
      */
-    if (!has_matching_child(me, pid)) {
-        if (me->fs_base)
-            copy_to_user(me->fs_base - 8, (const int[]){ECHILD}, sizeof(int));
-        return -1;
-    }
+    if (!has_matching_child(me, pid))
+        return -ECHILD;
+
+    /*
+     * Fault the status destination in before taking a zombie off the child
+     * list. A bad pointer must not consume the child's wait status.
+     */
+    if (wstatus &&
+        (!me->mm || user_write_range_prepare(me->mm, wstatus,
+                                             sizeof(int)) < 0))
+        return -EFAULT;
 
     for (;;) {
         struct task *reaped = NULL;
@@ -647,8 +714,18 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
                 long rc = copy_to_user(wstatus, &status,
                                sizeof(status));
 
-                if (rc < 0)
+                if (rc < 0) {
+                    /*
+                     * Another thread may have changed the mapping after
+                     * user_write_range_prepare(). Put the zombie back so an
+                     * EFAULT does not reap it or strand its parent reference.
+                     */
+                    u64 restore_flags = spinlock_irqsave(&task_all_lock);
+                    reaped->reaped = false;
+                    list_add_tail(&reaped->sibling, &me->children);
+                    spinlock_unlock_irqrestore(&task_all_lock, restore_flags);
                     return rc;
+                }
             }
             klog_emit(KLOG_DEBUG, "process",
                   "sys_wait4: reaped pid=%u status=%#x wstatus=%p rp=%u",
@@ -657,9 +734,6 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
             task_put(reaped);
             return (long)rp;
         }
-
-        if (options & WNOHANG)
-            return 0;
 
         if (options & WNOHANG)
             return 0;
@@ -857,14 +931,9 @@ long sys_fork(const struct fork_regs *fr)
         return -ENOMEM;
     }
 
-    /* The descriptor table is shared by reference: both tasks get a pointer
-     * to the same array and the refcount on the array's owner decides when
-     * the files actually go away. Until CLONE_FILES arrives, a full private
-     * copy is the correct behaviour for fork. */
-    for (u32 i = 0; i < me->fd_count; i++) {
-        child->fds[i] = me->fds[i];
-        child->fd_flags[i] = me->fd_flags[i];
-        file_get(child->fds[i]);
+    if (fd_table_inherit(child, me, false) < 0) {
+        task_put(child);
+        return -ENOMEM;
     }
 
     task_inherit(child, me);
@@ -1005,12 +1074,9 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
         }
     }
 
-    for (u32 i = 0; i < me->fd_count; i++) {
-        if (!me->fds[i])
-            continue;
-        child->fds[i] = me->fds[i];
-        child->fd_flags[i] = me->fd_flags[i];
-        file_get(child->fds[i]);
+    if (fd_table_inherit(child, me, (flags & CLONE_FILES) != 0) < 0) {
+        task_put(child);
+        return -ENOMEM;
     }
 
     task_inherit(child, me);
