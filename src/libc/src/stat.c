@@ -17,6 +17,7 @@ extern int sys_fstatat(int dirfd, const char *path, struct kstat *st,
                        int flags);
 extern int sys_fstat(int fd, struct kstat *st);
 extern int sys_mkdir(const char *path, unsigned int mode);
+extern int sys_mkdirat(int dirfd, const char *path, unsigned int mode);
 extern int sys_chmod(const char *path, unsigned int mode);
 extern int sys_fchmod(int fd, unsigned int mode);
 extern int sys_chown(const char *path, int uid, int gid);
@@ -78,6 +79,11 @@ int fstatat(int dirfd, const char *path, struct stat *buf, int flags)
 int mkdir(const char *path, mode_t mode)
 {
     return sys_mkdir(path, mode);
+}
+
+int mkdirat(int dirfd, const char *path, mode_t mode)
+{
+    return sys_mkdirat(dirfd, path, mode);
 }
 
 int chmod(const char *path, mode_t mode)

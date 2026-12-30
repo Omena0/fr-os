@@ -43,8 +43,11 @@ extern int    fdatasync(int fd);
 extern int    ftruncate(int fd, off_t length);
 extern int    isatty(int fd);
 extern int    unlink(const char *pathname);
+extern int    unlinkat(int dirfd, const char *pathname, int flags);
 extern int    rmdir(const char *pathname);
 extern int    rename(const char *oldpath, const char *newpath);
+extern int    renameat(int olddirfd, const char *oldpath, int newdirfd,
+                       const char *newpath);
 extern int    link(const char *oldpath, const char *newpath);
 extern int    symlink(const char *target, const char *linkpath);
 extern ssize_t readlink(const char *path, char *buf, size_t bufsiz);

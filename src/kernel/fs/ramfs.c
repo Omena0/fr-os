@@ -555,6 +555,7 @@ static int ramfs_mount(struct fs_type *fs, const char *devname,
     root->nlink = 2;
     root->i_private = rootd;
     root->i_ops = &ramfs_inode_ops;
+    root->i_fops = &vfs_file_ops;
 
     rootdentry = vfs_dentry_create(root, "/", NULL);
     if (!rootdentry) {

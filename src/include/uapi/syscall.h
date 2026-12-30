@@ -149,6 +149,9 @@
 #define SYS_pwrite       103u
 #define SYS_readv        104u
 #define SYS_writev       105u
+#define SYS_mkdirat      106u
+#define SYS_unlinkat     107u
+#define SYS_renameat     108u
 
 /* access(2) mode bits. */
 #define F_OK    0

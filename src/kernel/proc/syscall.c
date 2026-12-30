@@ -1178,6 +1178,74 @@ static long sc_rename(struct syscall_regs *r)
     return vfs_rename(oldpath, newpath);
 }
 
+/* mkdirat(2)/unlinkat(2)/renameat(2): the dirfd-relative mutating forms.
+ * unlinkat honours AT_REMOVEDIR (rmdir) when set. */
+static long sc_mkdirat(struct syscall_regs *r)
+{
+    char path[256];
+    int dirfd = (int)(s32)arg0(r);
+    u32 mode = (u32)arg2(r);
+    struct vfs_dentry *base;
+    long rc;
+
+    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
+        return -EFAULT;
+    rc = vfs_dirfd_base(dirfd, &base);
+    if (rc < 0)
+        return rc;
+    rc = vfs_mkdir_base(base, path, mode & 07777);
+    vfs_dentry_put(base);
+    return rc;
+}
+
+static long sc_unlinkat(struct syscall_regs *r)
+{
+    char path[256];
+    int dirfd = (int)(s32)arg0(r);
+    u32 flags = (u32)arg2(r);
+    struct vfs_dentry *base;
+    long rc;
+
+    if (flags & ~AT_REMOVEDIR)
+        return -EINVAL;
+    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
+        return -EFAULT;
+    rc = vfs_dirfd_base(dirfd, &base);
+    if (rc < 0)
+        return rc;
+    rc = (flags & AT_REMOVEDIR) ? vfs_rmdir_base(base, path)
+                                : vfs_unlink_base(base, path);
+    vfs_dentry_put(base);
+    return rc;
+}
+
+static long sc_renameat(struct syscall_regs *r)
+{
+    char oldpath[256];
+    char newpath[256];
+    int odirfd = (int)(s32)arg0(r);
+    int ndirfd = (int)(s32)arg2(r);
+    struct vfs_dentry *obase, *nbase;
+    long rc;
+
+    if (copy_string_from_user(oldpath, arg1(r), sizeof(oldpath)) < 0)
+        return -EFAULT;
+    if (copy_string_from_user(newpath, arg3(r), sizeof(newpath)) < 0)
+        return -EFAULT;
+    rc = vfs_dirfd_base(odirfd, &obase);
+    if (rc < 0)
+        return rc;
+    rc = vfs_dirfd_base(ndirfd, &nbase);
+    if (rc < 0) {
+        vfs_dentry_put(obase);
+        return rc;
+    }
+    rc = vfs_rename_base(obase, nbase, oldpath, newpath);
+    vfs_dentry_put(nbase);
+    vfs_dentry_put(obase);
+    return rc;
+}
+
 static long sc_symlink(struct syscall_regs *r)
 {
     char target[VFS_PATH_MAX];
@@ -3184,9 +3252,12 @@ void syscall_init(void)
     syscall_table[SYS_chdir] = sc_chdir;
     syscall_table[SYS_getcwd] = sc_getcwd;
     syscall_table[SYS_mkdir] = sc_mkdir;
+    syscall_table[SYS_mkdirat] = sc_mkdirat;
     syscall_table[SYS_rmdir] = sc_rmdir;
     syscall_table[SYS_unlink] = sc_unlink;
+    syscall_table[SYS_unlinkat] = sc_unlinkat;
     syscall_table[SYS_rename] = sc_rename;
+    syscall_table[SYS_renameat] = sc_renameat;
     syscall_table[SYS_symlink] = sc_symlink;
     syscall_table[SYS_link] = sc_link;
     syscall_table[SYS_readlink] = sc_readlink;

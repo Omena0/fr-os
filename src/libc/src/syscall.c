@@ -203,6 +203,11 @@ int sys_mkdir(const char *path, unsigned int mode)
     return (int)check0(__syscall2(SYS_mkdir, (long)path, mode));
 }
 
+int sys_mkdirat(int dirfd, const char *path, unsigned int mode)
+{
+    return (int)check0(__syscall3(SYS_mkdirat, dirfd, (long)path, mode));
+}
+
 int sys_rmdir(const char *path)
 {
     return (int)check0(__syscall1(SYS_rmdir, (long)path));
@@ -213,9 +218,21 @@ int sys_unlink(const char *path)
     return (int)check0(__syscall1(SYS_unlink, (long)path));
 }
 
+int sys_unlinkat(int dirfd, const char *path, int flags)
+{
+    return (int)check0(__syscall3(SYS_unlinkat, dirfd, (long)path, flags));
+}
+
 int sys_rename(const char *oldpath, const char *newpath)
 {
     return (int)check0(__syscall2(SYS_rename, (long)oldpath, (long)newpath));
+}
+
+int sys_renameat(int olddirfd, const char *oldpath, int newdirfd,
+                 const char *newpath)
+{
+    return (int)check0(__syscall4(SYS_renameat, olddirfd, (long)oldpath,
+                                  newdirfd, (long)newpath));
 }
 
 int sys_fchdir(int fd)

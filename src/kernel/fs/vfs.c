@@ -200,6 +200,23 @@ static struct vfs_dentry *vfs_cache_install(struct vfs_dentry *dir,
     return d;
 }
 
+/* Drop the cached child dentry named `name` from `dir`'s dcache. The driver
+ * has already removed the name from the on-disk directory, so any cached
+ * dentry (and the inode it pins) must be released or it leaks: the dentry
+ * stays in d_subdirs forever and keeps the inode's ramfs storage alive. */
+static void vfs_cache_remove(struct vfs_dentry *dir, const char *name)
+{
+    struct vfs_dentry *d, *tmp;
+
+    list_for_each_entry_safe(d, tmp, &dir->d_subdirs, d_child) {
+        if (!strcmp(d->d_name, name)) {
+            list_del_init(&d->d_child);
+            vfs_dentry_put(d);
+            break;
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ mounts */
 
 /* The mount rooted at dentry `d` (d is a mount root), or NULL. */
@@ -820,8 +837,13 @@ int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
 
 int vfs_mkdir(const char *path, u32 mode)
 {
+    return vfs_mkdir_base(vfs_task_cwd_base(), path, mode);
+}
+
+int vfs_mkdir_base(struct vfs_dentry *base, const char *path, u32 mode)
+{
     struct vfs_dentry *pd, *d;
-    int rc = vfs_path_lookup_parent(path, &pd, &d);
+    int rc = vfs_path_lookup_parent_base(base, path, &pd, &d);
 
     if (rc < 0)
         return rc;
@@ -840,8 +862,13 @@ out:
 
 int vfs_unlink(const char *path)
 {
+    return vfs_unlink_base(vfs_task_cwd_base(), path);
+}
+
+int vfs_unlink_base(struct vfs_dentry *base, const char *path)
+{
     struct vfs_dentry *pd, *d;
-    int rc = vfs_path_lookup_parent(path, &pd, &d);
+    int rc = vfs_path_lookup_parent_base(base, path, &pd, &d);
 
     if (rc < 0)
         return rc;
@@ -850,8 +877,11 @@ int vfs_unlink(const char *path)
         goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->unlink)
         rc = -EACCES;
-    else
+    else {
         rc = pd->d_inode->i_ops->unlink(pd->d_inode, d->d_name);
+        if (rc == 0)
+            vfs_cache_remove(pd, d->d_name);
+    }
 out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
@@ -860,8 +890,13 @@ out:
 
 int vfs_rmdir(const char *path)
 {
+    return vfs_rmdir_base(vfs_task_cwd_base(), path);
+}
+
+int vfs_rmdir_base(struct vfs_dentry *base, const char *path)
+{
     struct vfs_dentry *pd, *d;
-    int rc = vfs_path_lookup_parent(path, &pd, &d);
+    int rc = vfs_path_lookup_parent_base(base, path, &pd, &d);
 
     if (rc < 0)
         return rc;
@@ -870,8 +905,11 @@ int vfs_rmdir(const char *path)
         goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->rmdir)
         rc = -EACCES;
-    else
+    else {
         rc = pd->d_inode->i_ops->rmdir(pd->d_inode, d->d_name);
+        if (rc == 0)
+            vfs_cache_remove(pd, d->d_name);
+    }
 out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
@@ -880,12 +918,19 @@ out:
 
 int vfs_rename(const char *oldpath, const char *newpath)
 {
+    return vfs_rename_base(vfs_task_cwd_base(), vfs_task_cwd_base(),
+                           oldpath, newpath);
+}
+
+int vfs_rename_base(struct vfs_dentry *obase, struct vfs_dentry *nbase,
+                    const char *oldpath, const char *newpath)
+{
     struct vfs_dentry *opd, *od, *npd, *nd;
-    int rc = vfs_path_lookup_parent(oldpath, &opd, &od);
+    int rc = vfs_path_lookup_parent_base(obase, oldpath, &opd, &od);
 
     if (rc < 0)
         return rc;
-    rc = vfs_path_lookup_parent(newpath, &npd, &nd);
+    rc = vfs_path_lookup_parent_base(nbase, newpath, &npd, &nd);
     if (rc < 0) {
         vfs_dentry_put(od);
         vfs_dentry_put(opd);
@@ -899,9 +944,15 @@ int vfs_rename(const char *oldpath, const char *newpath)
         goto out;
     if (!opd->d_inode->i_ops || !opd->d_inode->i_ops->rename)
         rc = -EACCES;
-    else
+    else {
         rc = opd->d_inode->i_ops->rename(opd->d_inode, od->d_name,
                                          npd->d_inode, nd->d_name);
+        if (rc == 0) {
+            /* The old name is gone; drop its cached dentry so it cannot pin
+             * the inode (and its ramfs storage) forever. */
+            vfs_cache_remove(opd, od->d_name);
+        }
+    }
 out:
     vfs_dentry_put(nd);
     vfs_dentry_put(npd);

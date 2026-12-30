@@ -191,9 +191,14 @@ struct vfs_dentry *vfs_dentry_create(struct vfs_inode *in, const char *name,
                                      struct vfs_dentry *parent);
 
 int vfs_mkdir(const char *path, u32 mode);
+int vfs_mkdir_base(struct vfs_dentry *base, const char *path, u32 mode);
 int vfs_unlink(const char *path);
+int vfs_unlink_base(struct vfs_dentry *base, const char *path);
 int vfs_rmdir(const char *path);
+int vfs_rmdir_base(struct vfs_dentry *base, const char *path);
 int vfs_rename(const char *oldpath, const char *newpath);
+int vfs_rename_base(struct vfs_dentry *obase, struct vfs_dentry *nbase,
+                    const char *oldpath, const char *newpath);
 int vfs_symlink(const char *target, const char *linkpath);
 int vfs_link(const char *oldpath, const char *newpath);
 int vfs_readlink(const char *path, char *buf, size_t size);

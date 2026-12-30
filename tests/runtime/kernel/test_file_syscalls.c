@@ -1241,6 +1241,36 @@ static int test_readv_writev(void) {
     return TEST_PASS;
 }
 
+/* ===== dirfd-relative mutation ===== */
+
+static int test_mkdirat_unlinkat_renameat(void) {
+    /* mkdirat /tmp/at creates under it; unlinkat AT_REMOVEDIR removes it. */
+    long dir = syscall3(SYS_open, (long)"/tmp", O_RDONLY | O_DIRECTORY, 0);
+    TEST_ASSERT(dir >= 0, "open /tmp should succeed");
+    if (dir < 0)
+        return TEST_PASS;
+
+    TEST_ASSERT_EQ(syscall3(SYS_mkdirat, dir, (long)"atd", 0755), 0,
+                   "mkdirat /tmp/atd should succeed");
+
+    /* renameat from atd2 -> atd3 under the same dirfd. */
+    TEST_ASSERT_EQ(syscall3(SYS_mkdirat, dir, (long)"atd2", 0755), 0,
+                   "mkdirat /tmp/atd2 should succeed");
+    TEST_ASSERT_EQ(syscall4(SYS_renameat, dir, (long)"atd2", dir, (long)"atd3"),
+                   0, "renameat atd2 -> atd3 should succeed");
+
+    /* unlinkat AT_REMOVEDIR acts like rmdir. */
+    TEST_ASSERT_EQ(syscall3(SYS_unlinkat, dir, (long)"atd", AT_REMOVEDIR), 0,
+                   "unlinkat AT_REMOVEDIR removes the empty dir");
+    /* Without AT_REMOVEDIR a directory is refused (EISDIR). */
+    TEST_ASSERT_EQ(syscall3(SYS_unlinkat, dir, (long)"atd3", 0), -EISDIR,
+                   "unlinkat without AT_REMOVEDIR refuses a directory");
+    TEST_ASSERT_EQ(syscall3(SYS_unlinkat, dir, (long)"atd3", AT_REMOVEDIR), 0,
+                   "unlinkat AT_REMOVEDIR removes atd3");
+    syscall1(SYS_close, dir);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1323,6 +1353,7 @@ struct test_suite test_file_syscalls = {
         { "openat", test_openat, false },
         { "pread_pwrite", test_pread_pwrite, false },
         { "readv_writev", test_readv_writev, false },
+        { "mkdirat_unlinkat_renameat", test_mkdirat_unlinkat_renameat, false },
     },
-    .num_cases = 77,
+    .num_cases = 78,
 };
