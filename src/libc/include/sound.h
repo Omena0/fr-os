@@ -11,7 +11,7 @@ typedef struct sound_note {
     uint16_t duration_ms;
 } sound_note_t;
 
-#define SOUND_MAX_NOTES 64u
+#define SOUND_MAX_NOTES 128u
 
 /* Start the asynchronous sound worker at `sample_rate_hz`. */
 int sound_init(unsigned int sample_rate_hz);
