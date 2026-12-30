@@ -174,6 +174,8 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     else
         strlcpy(t->comm, "task", TASK_COMM_LEN);
 
+    strlcpy(t->cwd, "/", sizeof(t->cwd));
+
     u64 flags = spinlock_irqsave(&task_all_lock);
     list_add_tail(&t->all_node, &task_all_list);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
@@ -224,6 +226,7 @@ void task_inherit(struct task *child, struct task *parent)
     child->mlfq_level = parent->mlfq_level;
     child->exec_budget = parent->exec_budget;
     child->io_boost = 1;
+    memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
 }
 
 /*

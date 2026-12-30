@@ -127,6 +127,12 @@
 #define SYS_truncate     90u
 #define SYS_ftruncate    91u
 
+/* access(2) mode bits. */
+#define F_OK    0
+#define X_OK    1
+#define W_OK    2
+#define R_OK    4
+
 /* poll(2). */
 struct pollfd {
     int32_t  fd;

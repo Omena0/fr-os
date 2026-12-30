@@ -54,6 +54,9 @@ ssize_t fs_read_inode_data(const struct fs_inode *in, u64 off, void *buf,
 /* Read a whole regular file into a freshly allocated buffer. */
 int fs_read_all(const struct fs_inode *in, void **buf, size_t *size);
 
+/* Fill a kstat from an inode's metadata (stat, lstat). Returns 0. */
+int fs_inode_stat(const struct fs_inode *in, struct kstat *st);
+
 /* The file operations for a regular file or directory on this filesystem. */
 const struct file_ops *fs_file_ops(void);
 struct file *fs_open_inode(const struct fs_inode *in, u32 flags);

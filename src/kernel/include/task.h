@@ -286,6 +286,10 @@ struct task {
     u32 pgid;
     u32 sid;
     char comm[TASK_COMM_LEN];
+    /* Current working directory, canonical path. task_alloc sets "/"; fork
+     * inherits it; execve keeps it. No lock: written by chdir on this task,
+     * read by getcwd on this task. */
+    char cwd[256];
 
     /* --- lifecycle ------------------------------------------------------ */
     task_state_t state;

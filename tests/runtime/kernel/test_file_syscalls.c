@@ -303,6 +303,68 @@ static int test_fs_fstat(void) {
     return TEST_PASS;
 }
 
+static int test_fs_stat_access(void) {
+    struct kstat st;
+
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/bin/hello", (long)&st), 0,
+                   "stat /bin/hello should succeed");
+    TEST_ASSERT(st.size > 4, "stat should report the file size");
+    TEST_ASSERT_EQ(st.mode & 0170000, 0100000, "stat should say regular file");
+    TEST_ASSERT(st.ino != 0, "stat should report an inode number");
+
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", F_OK), 0,
+                   "access F_OK on an existing file should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", R_OK), 0,
+                   "access R_OK on a readable file should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", W_OK), -EROFS,
+                   "access W_OK on a read-only mount should return EROFS");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", R_OK | W_OK),
+                   -EROFS, "access with W_OK set should return EROFS");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/no/such/file", F_OK),
+                   -ENOENT, "access on a missing file should return ENOENT");
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/no/such/file", (long)&st),
+                   -ENOENT, "stat on a missing file should return ENOENT");
+    return TEST_PASS;
+}
+
+static int test_fs_chdir_getcwd(void) {
+    char cwd[256];
+
+    /* getcwd starts at the root. */
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, sizeof(cwd)), 0,
+                   "getcwd should succeed");
+    TEST_ASSERT_EQ(strcmp(cwd, "/"), 0, "the initial cwd should be /");
+
+    /* chdir to /bin (a directory), then getcwd reports it. */
+    TEST_ASSERT_EQ(syscall1(SYS_chdir, (long)"/bin"), 0,
+                   "chdir /bin should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, sizeof(cwd)), 0,
+                   "getcwd should succeed after chdir");
+    TEST_ASSERT_EQ(strcmp(cwd, "/bin"), 0,
+                   "cwd should now be /bin");
+
+    /* chdir to .. returns to /. */
+    TEST_ASSERT_EQ(syscall1(SYS_chdir, (long)".."), 0,
+                   "chdir .. should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, sizeof(cwd)), 0,
+                   "getcwd should succeed");
+    TEST_ASSERT_EQ(strcmp(cwd, "/"), 0, "cwd should be back at /");
+
+    /* chdir to a regular file must fail with ENOTDIR; the cwd is unchanged. */
+    TEST_ASSERT_EQ(syscall1(SYS_chdir, (long)"/bin/hello"), -ENOTDIR,
+                   "chdir to a regular file should return ENOTDIR");
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, sizeof(cwd)), 0,
+                   "getcwd should succeed after a failed chdir");
+    TEST_ASSERT_EQ(strcmp(cwd, "/"), 0, "the failed chdir must not move the cwd");
+
+    /* A missing directory and a tiny getcwd buffer. */
+    TEST_ASSERT_EQ(syscall1(SYS_chdir, (long)"/no/such"), -ENOENT,
+                   "chdir to a missing dir should return ENOENT");
+    TEST_ASSERT_EQ(syscall2(SYS_getcwd, (long)cwd, 1), -ERANGE,
+                   "getcwd with a too-small buffer should return ERANGE");
+    return TEST_PASS;
+}
+
 static int test_fs_write_is_erofs(void) {
     char byte = 0;
     long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
@@ -552,6 +614,8 @@ struct test_suite test_file_syscalls = {
         { "fs_open_cloexec", test_fs_open_cloexec, false },
         { "fs_lseek", test_fs_lseek, false },
         { "fs_fstat", test_fs_fstat, false },
+        { "fs_stat_access", test_fs_stat_access, false },
+        { "fs_chdir_getcwd", test_fs_chdir_getcwd, false },
         { "fs_write_is_erofs", test_fs_write_is_erofs, false },
         { "fs_open_missing", test_fs_open_missing, false },
         { "fs_getdents_root", test_fs_getdents_root, false },
@@ -574,5 +638,5 @@ struct test_suite test_file_syscalls = {
         { "ioctl_invalid_fd", test_ioctl_invalid_fd, false },
         { "getdents_invalid_fd", test_getdents_invalid_fd, false },
     },
-    .num_cases = 47,
+    .num_cases = 49,
 };

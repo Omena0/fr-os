@@ -794,6 +794,176 @@ static long sc_fstat(struct syscall_regs *r)
     return rc;
 }
 
+/* stat(2) / lstat(2): fill a kstat by resolving a path. No symlinks exist on
+ * FrFS yet, so stat and lstat are identical. */
+static long sc_stat(struct syscall_regs *r)
+{
+    char path[256];
+    struct fs_inode in;
+    struct kstat st;
+    long rc;
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    if (!fs_mounted())
+        return -ENOENT;
+    rc = fs_path_lookup(path, &in);
+    if (rc < 0)
+        return rc;
+    rc = fs_inode_stat(&in, &st);
+    if (rc < 0)
+        return rc;
+    if (copy_to_user(arg1(r), &st, sizeof(st)) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+/* access(2): check whether the file exists and the requested access bits.
+ * Everything is a single root user, so only existence (F_OK) is meaningful
+ * today; the filesystem is read-only, so W_OK that isn't F_OK is refused. */
+static long sc_access(struct syscall_regs *r)
+{
+    char path[256];
+    int mode = (int)(s32)arg1(r);
+    struct fs_inode in;
+    long rc;
+
+    if (mode & ~(R_OK | W_OK | X_OK))
+        return -EINVAL;
+    if (!fs_mounted())
+        return -ENOENT;
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    rc = fs_path_lookup(path, &in);
+    if (rc < 0)
+        return rc;
+    if (mode & W_OK)
+        return -EROFS;
+    return 0;
+}
+
+/*
+ * Normalise a path onto the task's cwd. A relative path is resolved against
+ * the canonical `cwd`; then "." and ".." components are collapsed. Writes a
+ * canonical absolute path into `out` (at least `size` bytes, which must be
+ * >= 256).
+ */
+static long path_rebase(const char *cwd, const char *path, char *out,
+                        size_t size)
+{
+    char buf[256];
+    size_t len;
+
+    if (size < sizeof(buf))
+        return -ENAMETOOLONG;
+
+    /* Seed with the cwd unless path is absolute. */
+    if (path[0] == '/') {
+        len = 0;
+        buf[0] = '\0';
+    } else {
+        if (strlcpy(buf, cwd, sizeof(buf)) >= sizeof(buf))
+            return -ENAMETOOLONG;
+        len = strlen(buf);
+    }
+
+    const char *p = path;
+
+    while (*p) {
+        while (*p == '/')
+            p++;
+        if (!*p)
+            break;
+        const char *comp = p;
+
+        while (*p && *p != '/')
+            p++;
+
+        size_t clen = (size_t)(p - comp);
+
+        if (clen == 1 && comp[0] == '.') {
+            continue;
+        }
+        if (clen == 2 && comp[0] == '.' && comp[1] == '.') {
+            /* Pop the trailing component of buf. */
+            size_t end = len;
+
+            while (end > 0 && buf[end - 1] == '/')
+                end--;
+            while (end > 0 && buf[end - 1] != '/')
+                end--;
+            /* end is now after the previous slash (0 for root). */
+            len = end ? end : 1;   /* keep the leading '/' */
+            buf[len] = '\0';
+            continue;
+        }
+        if (len + 1 + clen + 1 > sizeof(buf))
+            return -ENAMETOOLONG;
+        if (len && buf[len - 1] != '/')
+            buf[len++] = '/';
+        else if (len == 0)
+            buf[len++] = '/';
+        memcpy(buf + len, comp, clen);
+        len += clen;
+        buf[len] = '\0';
+    }
+    if (len == 0) {
+        buf[0] = '/';
+        buf[1] = '\0';
+        len = 1;
+    }
+    memcpy(out, buf, len + 1);
+    return 0;
+}
+
+/* chdir(2): resolve a path against the current directory, require a
+ * directory, and record it as the task's cwd. */
+static long sc_chdir(struct syscall_regs *r)
+{
+    struct task *t = current_task();
+    char user[256];
+    char path[256];
+    char cwd_copy[256];
+    struct fs_inode in;
+    long rc;
+
+    if (!t)
+        return -ESRCH;
+    if (copy_string_from_user(user, arg0(r), sizeof(user)) < 0)
+        return -EFAULT;
+    memcpy(cwd_copy, t->cwd, sizeof(cwd_copy));
+    rc = path_rebase(cwd_copy, user, path, sizeof(path));
+    if (rc < 0)
+        return rc;
+    if (!fs_mounted())
+        return -ENOENT;
+    rc = fs_path_lookup(path, &in);
+    if (rc < 0)
+        return rc;
+    if (!(in.mode & FS_IFDIR))
+        return -ENOTDIR;
+    memcpy(t->cwd, path, sizeof(t->cwd) < 256 ? sizeof(t->cwd) : 256);
+    return 0;
+}
+
+static long sc_getcwd(struct syscall_regs *r)
+{
+    struct task *t = current_task();
+    size_t size = (size_t)arg1(r);
+    const char *cwd;
+    long len;
+
+    if (!t)
+        return -ESRCH;
+    cwd = t->cwd;
+    len = (long)strlen(cwd) + 1;
+    if (size < (size_t)len)
+        return -ERANGE;
+    if (copy_to_user(arg0(r), cwd, (size_t)len) < 0)
+        return -EFAULT;
+    return 0;
+}
+
 static long sc_fcntl(struct syscall_regs *r)
 {
     struct task *t = caller();
@@ -2117,6 +2287,11 @@ void syscall_init(void)
     syscall_table[SYS_write] = sc_write;
     syscall_table[SYS_lseek] = sc_lseek;
     syscall_table[SYS_fstat] = sc_fstat;
+    syscall_table[SYS_stat] = sc_stat;
+    syscall_table[SYS_lstat] = sc_stat;
+    syscall_table[SYS_access] = sc_access;
+    syscall_table[SYS_chdir] = sc_chdir;
+    syscall_table[SYS_getcwd] = sc_getcwd;
     syscall_table[SYS_ioctl] = sc_ioctl;
     syscall_table[SYS_fcntl] = sc_fcntl;
     syscall_table[SYS_getdents] = sc_getdents;

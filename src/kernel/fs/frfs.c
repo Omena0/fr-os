@@ -355,6 +355,13 @@ static int fs_file_stat(struct file *f, struct kstat *st)
 {
     struct fs_inode *in = f->private;
 
+    return fs_inode_stat(in, st);
+}
+
+/* Fill a kstat from an inode's metadata. Shared by fstat (via fs_file_stat)
+ * and the path-based stat/lstat syscalls. */
+int fs_inode_stat(const struct fs_inode *in, struct kstat *st)
+{
     if (!in)
         return -EBADF;
     memset(st, 0, sizeof(*st));
