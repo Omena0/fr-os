@@ -1006,6 +1006,15 @@ long sys_fork(const struct fork_regs *fr)
         return -ENOMEM;
     }
 
+    /*
+     * task_alloc() takes its own reference on the address space, so the
+     * mm_create() reference is spent here. Skipping this left the child's
+     * mm at refcount 2, and exit drops only one: every fork leaked the whole
+     * copied address space (page tables and all eagerly copied frames), which
+     * is why long-running shells that fork per command exhausted memory.
+     */
+    mm_put(child_mm);
+
     if (fd_table_inherit(child, me, false) < 0) {
         task_put(child);
         return -ENOMEM;
@@ -1579,12 +1588,18 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
      * responsible for having arranged CR3. The caller's half of that contract
      * is exec_enter_image() below.
      */
+    /*
+     * The task takes over the mm_create() reference directly rather than
+     * mm_get()ing on top of it: 1 (create) + 1 (get) would leave two
+     * references, and exit drops only one. Every exec leaked the freshly
+     * loaded address space that way, which showed up in long-running
+     * shells as a 256 KiB-per-command decay.
+     */
     if (t->mm) {
         mm_put(t->mm);
         t->mm = NULL;
     }
     t->mm = new_mm;
-    mm_get(t->mm);
 
     t->user_rip = info.entry;
     t->user_rsp = sp;
