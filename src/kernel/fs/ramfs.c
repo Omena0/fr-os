@@ -211,6 +211,20 @@ static int ramfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
     return 0;
 }
 
+/* link(2): add a new directory entry that shares the target inode. Refuse a
+ * target that is a directory (POSIX) and a link within the same directory. */
+static int ramfs_link(struct vfs_inode *dir, const char *name,
+                      struct vfs_inode *target)
+{
+    if (!dir || !name || !target)
+        return -EINVAL;
+    if ((target->mode & VFS_IFMT) == VFS_IFDIR)
+        return -EPERM;
+    if (ramfs_find(dir, name))
+        return -EEXIST;
+    return ramfs_add_entry(dir, name, target);
+}
+
 static int ramfs_symlink(struct vfs_inode *dir, const char *name,
                          const char *target)
 {
@@ -484,6 +498,7 @@ static const struct inode_ops ramfs_inode_ops = {
     .unlink   = ramfs_unlink,
     .rename   = ramfs_rename,
     .symlink  = ramfs_symlink,
+    .link     = ramfs_link,
     .readlink = ramfs_readlink,
     .read     = ramfs_read,
     .write    = ramfs_write,

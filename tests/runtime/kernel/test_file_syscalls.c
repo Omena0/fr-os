@@ -945,6 +945,60 @@ static int test_chmod_chown_truncate(void) {
     return TEST_PASS;
 }
 
+static int test_link_hard_link(void) {
+    /* link(2) adds a second name sharing the inode; unlinking one name leaves
+     * the other readable. */
+    long fd = syscall3(SYS_open, (long)"/tmp/hl_a", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/hl_a should succeed");
+    if (fd >= 0) {
+        TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)"hi", 2), 2,
+                       "write to the first name should succeed");
+        syscall1(SYS_close, fd);
+    }
+
+    TEST_ASSERT_EQ(syscall2(SYS_link, (long)"/tmp/hl_a", (long)"/tmp/hl_b"), 0,
+                   "link /tmp/hl_b -> /tmp/hl_a should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_link, (long)"/tmp/hl_a", (long)"/tmp/hl_b"),
+                   -EEXIST, "linking an existing name is EEXIST");
+
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/hl_a"), 0,
+                   "unlink the first name should succeed");
+
+    char buf[4];
+    fd = syscall3(SYS_open, (long)"/tmp/hl_b", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "the surviving name still opens");
+    if (fd >= 0) {
+        memset(buf, 0, sizeof(buf));
+        TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)buf, sizeof(buf)), 2,
+                       "the surviving name still reads the data");
+        TEST_ASSERT_EQ(memcmp(buf, "hi", 2), 0, "the data matches");
+        syscall1(SYS_close, fd);
+    }
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/hl_b"), 0,
+                   "unlink the second name should succeed");
+    return TEST_PASS;
+}
+
+static int test_lstat_vs_stat(void) {
+    /* On a symlink, stat follows to the target (a regular file) while lstat
+     * reports the link itself. The kstat mode's file-type bits differ. */
+    long fd = syscall3(SYS_open, (long)"/tmp/ls_tgt", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/ls_tgt should succeed");
+    if (fd >= 0)
+        syscall1(SYS_close, fd);
+    TEST_ASSERT_EQ(syscall2(SYS_symlink, (long)"/tmp/ls_tgt", (long)"/tmp/ls"), 0,
+                   "symlink /tmp/ls -> /tmp/ls_tgt should succeed");
+
+    struct kstat s, l;
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/tmp/ls", (long)&s), 0,
+                   "stat follows the symlink");
+    TEST_ASSERT_EQ(syscall2(SYS_lstat, (long)"/tmp/ls", (long)&l), 0,
+                   "lstat does not follow the symlink");
+    TEST_ASSERT_EQ((l.mode & 0170000), 0120000, "lstat sees a symlink type");
+    TEST_ASSERT_EQ((s.mode & 0170000), 0100000, "stat sees the target file type");
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1018,6 +1072,8 @@ struct test_suite test_file_syscalls = {
         { "rename_move_and_replace", test_rename_move_and_replace, false },
         { "symlink_readlink", test_symlink_readlink, false },
         { "chmod_chown_truncate", test_chmod_chown_truncate, false },
+        { "link_hard_link", test_link_hard_link, false },
+        { "lstat_vs_stat", test_lstat_vs_stat, false },
     },
-    .num_cases = 68,
+    .num_cases = 70,
 };

@@ -40,6 +40,7 @@ extern int    isatty(int fd);
 extern int    unlink(const char *pathname);
 extern int    rmdir(const char *pathname);
 extern int    rename(const char *oldpath, const char *newpath);
+extern int    link(const char *oldpath, const char *newpath);
 extern int    symlink(const char *target, const char *linkpath);
 extern ssize_t readlink(const char *path, char *buf, size_t bufsiz);
 extern int    access(const char *pathname, int mode);

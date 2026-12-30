@@ -59,6 +59,8 @@ struct inode_ops {
                   struct vfs_inode *ndir, const char *nname);
     int (*symlink)(struct vfs_inode *dir, const char *name,
                    const char *target);
+    int (*link)(struct vfs_inode *dir, const char *name,
+                struct vfs_inode *target);
     ssize_t (*readlink)(struct vfs_inode *in, char *buf, size_t cap);
     ssize_t (*read)(struct vfs_inode *in, u64 off, void *buf, size_t len);
     ssize_t (*write)(struct vfs_inode *in, u64 off, const void *buf,
@@ -191,6 +193,7 @@ int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_rename(const char *oldpath, const char *newpath);
 int vfs_symlink(const char *target, const char *linkpath);
+int vfs_link(const char *oldpath, const char *newpath);
 int vfs_readlink(const char *path, char *buf, size_t size);
 int vfs_truncate_path(const char *path, u64 size);
 int vfs_setattr_path(const char *path, u32 mode, u32 uid, u32 gid);

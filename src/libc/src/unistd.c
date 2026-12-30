@@ -496,6 +496,7 @@ extern long sys_getcwd(char *buf, unsigned long size);
 extern int sys_unlink(const char *path);
 extern int sys_rmdir(const char *path);
 extern int sys_rename(const char *oldpath, const char *newpath);
+extern int sys_link(const char *oldpath, const char *newpath);
 extern int sys_symlink(const char *target, const char *linkpath);
 extern int sys_readlink(const char *path, char *buf, unsigned long bufsiz);
 extern int sys_access(const char *path, int mode);
@@ -534,6 +535,11 @@ int rmdir(const char *pathname)
 int rename(const char *oldpath, const char *newpath)
 {
     return sys_rename(oldpath, newpath);
+}
+
+int link(const char *oldpath, const char *newpath)
+{
+    return sys_link(oldpath, newpath);
 }
 
 int symlink(const char *target, const char *linkpath)

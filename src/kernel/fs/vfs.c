@@ -848,6 +848,37 @@ out:
     return rc;
 }
 
+/* link(2): create a new directory entry `newpath` that shares the inode of
+ * `oldpath`. The old path is resolved (following symlinks, like POSIX); the
+ * new entry goes through the new parent's driver. */
+int vfs_link(const char *oldpath, const char *newpath)
+{
+    struct vfs_dentry *src = NULL;
+    struct vfs_dentry *npd, *nd;
+    int rc = vfs_path_lookup(oldpath, vfs_task_cwd_base(), &src);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_path_lookup_parent(newpath, &npd, &nd);
+    if (rc < 0) {
+        vfs_dentry_put(src);
+        return rc;
+    }
+    rc = vfs_may_write(npd->d_inode);
+    if (rc < 0)
+        goto out;
+    if (!npd->d_inode->i_ops || !npd->d_inode->i_ops->link)
+        rc = -EACCES;
+    else
+        rc = npd->d_inode->i_ops->link(npd->d_inode, nd->d_name,
+                                       src->d_inode);
+out:
+    vfs_dentry_put(nd);
+    vfs_dentry_put(npd);
+    vfs_dentry_put(src);
+    return rc;
+}
+
 int vfs_readlink(const char *path, char *buf, size_t size)
 {
     struct vfs_dentry *d = NULL;
