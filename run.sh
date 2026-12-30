@@ -226,7 +226,11 @@ if [ -n "${HEADLESS:-}" ]; then
     QEMU_ARGS+=(-display none)
     note "HEADLESS=1, no display"
 elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    QEMU_ARGS+=(-display gtk)
+    # SDL with guest GL disabled. The gtk backend on a Wayland-only session
+    # froze the whole QEMU window (its own menus stopped responding) while the
+    # guest animated, and only repainted when the test exited; sdl,gl=off
+    # updates the framebuffer live. gl=off avoids depending on host GL.
+    QEMU_ARGS+=(-display sdl,gl=off)
 else
     QEMU_ARGS+=(-display none)
 fi
