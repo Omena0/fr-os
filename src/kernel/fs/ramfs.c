@@ -26,7 +26,6 @@ struct ramfs_dir {
     struct {
         char name[VFS_NAME_MAX + 1];
         struct vfs_inode *inode;   /* reference owned by the entry */
-        u8 type;                   /* VFS_IFDIR/VFS_IFREG/VFS_IFLNK */
     } ent[RAMFS_MAXENT];
 };
 
@@ -147,7 +146,7 @@ static int ramfs_lookup(struct vfs_inode *dir, const char *name,
 }
 
 static int ramfs_add_entry(struct vfs_inode *dir, const char *name,
-                           struct vfs_inode *child, u8 type)
+                           struct vfs_inode *child)
 {
     struct ramfs_dir *d = ramfs_dir(dir);
 
@@ -159,7 +158,6 @@ static int ramfs_add_entry(struct vfs_inode *dir, const char *name,
         return -EEXIST;
     strlcpy(d->ent[d->count].name, name, sizeof(d->ent[d->count].name));
     d->ent[d->count].inode = vfs_inode_get(child);
-    d->ent[d->count].type = type;
     d->count++;
     child->nlink++;
     return 0;
@@ -182,7 +180,7 @@ static int ramfs_create(struct vfs_inode *dir, const char *name, u32 mode,
         kfree(f, sizeof(*f));
         return -ENOMEM;
     }
-    rc = ramfs_add_entry(dir, name, in, VFS_IFREG);
+    rc = ramfs_add_entry(dir, name, in);
     if (rc < 0) {
         vfs_inode_put(in);
         return rc;
@@ -204,7 +202,7 @@ static int ramfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
         kfree(d, sizeof(*d));
         return -ENOMEM;
     }
-    rc = ramfs_add_entry(dir, name, in, VFS_IFDIR);
+    rc = ramfs_add_entry(dir, name, in);
     if (rc < 0) {
         vfs_inode_put(in);
         return rc;
@@ -228,7 +226,7 @@ static int ramfs_symlink(struct vfs_inode *dir, const char *name,
         kfree(t, strlen(target) + 1);
         return -ENOMEM;
     }
-    rc = ramfs_add_entry(dir, name, in, VFS_IFLNK);
+    rc = ramfs_add_entry(dir, name, in);
     if (rc < 0)
         vfs_inode_put(in);
     return rc;
@@ -310,16 +308,12 @@ static int ramfs_rename(struct vfs_inode *odir, const char *oname,
                 strlcpy(nd->ent[nd->count].name, nname,
                         sizeof(nd->ent[nd->count].name));
                 nd->ent[nd->count].inode = keep;   /* ref moves, no get */
-                nd->ent[nd->count].type =
-                    (keep->mode & VFS_IFDIR) ? VFS_IFDIR : VFS_IFREG;
                 nd->count++;
             } else if (od == nd) {
                 /* Same directory: re-link the entry. */
                 strlcpy(nd->ent[od->count].name, nname,
                         sizeof(nd->ent[od->count].name));
                 nd->ent[od->count].inode = keep;
-                nd->ent[od->count].type =
-                    (keep->mode & VFS_IFDIR) ? VFS_IFDIR : VFS_IFREG;
                 nd->count++;
             }
             return 0;
@@ -387,16 +381,18 @@ static ssize_t ramfs_write(struct vfs_inode *in, u64 off, const void *buf,
 static int ramfs_truncate(struct vfs_inode *in, u64 size)
 {
     struct ramfs_file *f = ramfs_file(in);
+    u64 oldcap;
 
     if ((in->mode & VFS_IFMT) != VFS_IFREG)
         return -EISDIR;
-    if (size > f->capacity) {
+    oldcap = f->capacity;
+    if (size > oldcap) {
         if (ramfs_grow(f, size, 0) < 0)
             return -ENOMEM;
-        /* grow with len 0 returns without copying; zero the tail */
-        memset(f->data + f->capacity, 0, size - f->capacity);
-        f->capacity = (size_t)size;
+        /* ramfs_grow already zeroed the new tail up to capacity. */
     }
+    if (size < oldcap)
+        memset(f->data + size, 0, oldcap - size);
     in->size = size;
     in->blocks = (size + 511) / 512;
     return 0;
@@ -470,9 +466,12 @@ static int ramfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
 
 static int ramfs_setattr(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
 {
-    in->uid = uid;
-    in->gid = gid;
-    if (mode)
+    /* (u32)-1 means "leave unchanged" for each field. */
+    if (uid != (u32)-1)
+        in->uid = uid;
+    if (gid != (u32)-1)
+        in->gid = gid;
+    if (mode != (u32)-1)
         in->mode = (in->mode & VFS_IFMT) | (mode & 07777);
     return 0;
 }

@@ -68,6 +68,8 @@ static inline long syscall4(long n, long a1, long a2, long a3, long a4) {
 #define ENOSPC      28
 #define ESPIPE      29
 #define ENOTTY      25
+#define ENOTEMPTY   39
+#define EROFS       30
 
 /* ===== open / close ===== */
 
@@ -836,6 +838,113 @@ static int test_tmp_write_grow_and_truncate(void) {
     return TEST_PASS;
 }
 
+/* ===== mutating path operations ===== */
+
+static int test_mkdir_mixed(void) {
+    /* A fresh name in the writable /tmp mount is created; an existing one is
+     * refused with EEXIST. Repeated mkdir on the fresh name after creation
+     * must also be EEXIST. */
+    long rc = syscall2(SYS_mkdir, (long)"/tmp/mkd", 0755);
+    TEST_ASSERT_EQ(rc, 0, "mkdir /tmp/mkd should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/mkd", 0755), -EEXIST,
+                   "mkdir an existing dir should return EEXIST");
+    /* On the read-only root, creation is refused. */
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/root_new", 0755), -EROFS,
+                   "mkdir on the read-only root should return EROFS");
+    return TEST_PASS;
+}
+
+static int test_rmdir_and_unlink(void) {
+    /* rmdir succeeds on an empty directory, unlink succeeds on a file, and
+     * the type mismatch is refused. Check the mismatch while the object
+     * still exists, before removing it. */
+    long fd = syscall3(SYS_open, (long)"/tmp/rd_file", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/rd_file should succeed");
+    if (fd >= 0)
+        syscall1(SYS_close, fd);
+
+    /* File present: rmdir on it must refuse (the file is not a dir). */
+    TEST_ASSERT_EQ(syscall1(SYS_rmdir, (long)"/tmp/rd_file"), -ENOTDIR,
+                   "rmdir on a file is ENOTDIR");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/rd_file"), 0,
+                   "unlink /tmp/rd_file should succeed");
+
+    /* Directory present: unlink on it must refuse; rmdir succeeds. */
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/rd_dir", 0755), 0,
+                   "mkdir /tmp/rd_dir should succeed");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/rd_dir"), -EISDIR,
+                   "unlink on a directory is EISDIR");
+    TEST_ASSERT_EQ(syscall1(SYS_rmdir, (long)"/tmp/rd_dir"), 0,
+                   "rmdir /tmp/rd_dir (empty) should succeed");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/no/such"), -ENOENT,
+                   "unlink a missing file is ENOENT");
+    return TEST_PASS;
+}
+
+static int test_rmdir_nonempty(void) {
+    /* A directory that still holds entries cannot be removed. */
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/ne", 0755), 0,
+                   "mkdir /tmp/ne should succeed");
+    long fd = syscall3(SYS_open, (long)"/tmp/ne/f", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/ne/f should succeed");
+    if (fd >= 0)
+        syscall1(SYS_close, fd);
+    TEST_ASSERT_EQ(syscall1(SYS_rmdir, (long)"/tmp/ne"), -ENOTEMPTY,
+                   "rmdir a non-empty dir should return ENOTEMPTY");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/ne/f"), 0,
+                   "drop the file first");
+    TEST_ASSERT_EQ(syscall1(SYS_rmdir, (long)"/tmp/ne"), 0,
+                   "rmdir now succeeds");
+    return TEST_PASS;
+}
+
+static int test_rename_move_and_replace(void) {
+    /* rename moves a file between names in /tmp and refuses on the root. */
+    long fd = syscall3(SYS_open, (long)"/tmp/rn_a", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/rn_a should succeed");
+    if (fd >= 0)
+        syscall1(SYS_close, fd);
+    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_a", (long)"/tmp/rn_b"), 0,
+                   "rename /tmp/rn_a -> /tmp/rn_b should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_a", (long)"/tmp/rn_c"),
+                   -ENOENT, "rename a missing source is ENOENT");
+    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_b", (long)"/x"),
+                   -EROFS, "rename onto the read-only root is EROFS");
+    return TEST_PASS;
+}
+
+static int test_symlink_readlink(void) {
+    /* A symlink is created and readlink returns its target bytes. */
+    long fd = syscall3(SYS_open, (long)"/tmp/sl_tgt", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/sl_tgt should succeed");
+    if (fd >= 0)
+        syscall1(SYS_close, fd);
+    TEST_ASSERT_EQ(syscall2(SYS_symlink, (long)"/tmp/sl_tgt", (long)"/tmp/sl"), 0,
+                   "symlink /tmp/sl -> /tmp/sl_tgt should succeed");
+    char buf[64];
+    long n = syscall3(SYS_readlink, (long)"/tmp/sl", (long)buf, sizeof(buf));
+    TEST_ASSERT_EQ(n, 11, "readlink returns the target length");
+    TEST_ASSERT_EQ(memcmp(buf, "/tmp/sl_tgt", 11), 0,
+                   "readlink returns the target bytes");
+    return TEST_PASS;
+}
+
+static int test_chmod_chown_truncate(void) {
+    /* chmod and chown use the setattr op; truncate changes size through the
+     * truncate op. All on /tmp, the writable mount. */
+    long fd = syscall3(SYS_open, (long)"/tmp/attr", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/attr should succeed");
+    if (fd >= 0)
+        syscall1(SYS_close, fd);
+    TEST_ASSERT_EQ(syscall2(SYS_chmod, (long)"/tmp/attr", 0600), 0,
+                   "chmod /tmp/attr should succeed");
+    TEST_ASSERT_EQ(syscall3(SYS_chown, (long)"/tmp/attr", 1000, 1000), 0,
+                   "chown /tmp/attr should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_truncate, (long)"/tmp/attr", 0), 0,
+                   "truncate /tmp/attr to 0 should succeed");
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -903,6 +1012,12 @@ struct test_suite test_file_syscalls = {
         { "fs_fstat_dir_blocks", test_fs_fstat_dir_blocks, false },
         { "tmp_write_roundtrip", test_tmp_write_roundtrip, false },
         { "tmp_write_grow_and_truncate", test_tmp_write_grow_and_truncate, false },
+        { "mkdir_mixed", test_mkdir_mixed, false },
+        { "rmdir_and_unlink", test_rmdir_and_unlink, false },
+        { "rmdir_nonempty", test_rmdir_nonempty, false },
+        { "rename_move_and_replace", test_rename_move_and_replace, false },
+        { "symlink_readlink", test_symlink_readlink, false },
+        { "chmod_chown_truncate", test_chmod_chown_truncate, false },
     },
-    .num_cases = 62,
+    .num_cases = 68,
 };

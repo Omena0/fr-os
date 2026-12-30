@@ -309,9 +309,11 @@ static struct vfs_dentry *vfs_lookup_child(struct vfs_dentry *dir,
 }
 
 /* Walk the absolute path `p` (no components left to interpret) from `cur`.
- * Returns 0 and *out with a new-ref dentry, or an errno. */
+ * Returns 0 and *out with a new-ref dentry, or an errno. When follow_final is
+ * false, a symlink at the last component is returned itself (readlink/lstat
+ * semantics) instead of being resolved. */
 static int vfs_walk_rest(const char *p, struct vfs_dentry *cur,
-                         struct vfs_dentry **out)
+                         struct vfs_dentry **out, bool follow_final)
 {
     struct vfs_dentry *next;
     char name[VFS_NAME_MAX + 1];
@@ -359,32 +361,49 @@ static int vfs_walk_rest(const char *p, struct vfs_dentry *cur,
         vfs_dentry_put(cur);
         cur = next;
 
-        /* Follow symlinks. */
-        while (cur->d_inode &&
-               (cur->d_inode->mode & VFS_IFMT) == VFS_IFLNK) {
-            char target[VFS_PATH_MAX];
-            ssize_t n;
-            struct vfs_dentry *tbase, *resolved = NULL;
-            int rc;
+        /* Resolve a symlink here unless this is the final component and the
+         * caller asked for a no-follow lookup (readlink/lstat). "Final" means
+         * only slashes (or nothing) remain in the path. */
+        {
+            const char *q = p;
+            bool final = true;
 
-            if (++hops > VFS_SYMLINK_MAX)
-                goto eloop;
-            n = cur->d_inode->i_ops->readlink(cur->d_inode, target,
-                                              sizeof(target) - 1);
-            if (n < 0)
-                goto enoent;
-            target[n] = '\0';
-            if (target[0] == '/')
-                tbase = vfs_dentry_get(root_mount->mnt_root);
-            else
-                tbase = vfs_dentry_get(cur->d_sb == cur->d_parent->d_sb
-                                       ? cur->d_parent : cur->d_parent);
-            vfs_dentry_put(cur);
-            rc = vfs_path_lookup(target, tbase, &resolved);
-            vfs_dentry_put(tbase);
-            if (rc < 0)
-                return -ENOENT;
-            cur = resolved;
+            while (*q) {
+                if (*q != '/') {
+                    final = false;
+                    break;
+                }
+                q++;
+            }
+            if (follow_final || !final) {
+                while (cur->d_inode &&
+                       (cur->d_inode->mode & VFS_IFMT) == VFS_IFLNK) {
+                    char target[VFS_PATH_MAX];
+                    ssize_t n;
+                    struct vfs_dentry *tbase, *resolved = NULL;
+                    int rc;
+
+                    if (++hops > VFS_SYMLINK_MAX)
+                        goto eloop;
+                    n = cur->d_inode->i_ops->readlink(cur->d_inode, target,
+                                                      sizeof(target) - 1);
+                    if (n < 0)
+                        goto enoent;
+                    target[n] = '\0';
+                    if (target[0] == '/')
+                        tbase = vfs_dentry_get(root_mount->mnt_root);
+                    else
+                        tbase = vfs_dentry_get(cur->d_parent ?
+                                               cur->d_parent :
+                                               root_mount->mnt_root);
+                    vfs_dentry_put(cur);
+                    rc = vfs_path_lookup(target, tbase, &resolved);
+                    vfs_dentry_put(tbase);
+                    if (rc < 0)
+                        return -ENOENT;
+                    cur = resolved;
+                }
+            }
         }
     }
 
@@ -402,8 +421,25 @@ enoent:
     return -ENOENT;
 }
 
+static int vfs_path_lookup_flags(const char *path, struct vfs_dentry *base,
+                                 struct vfs_dentry **out, bool follow_final);
+
 int vfs_path_lookup(const char *path, struct vfs_dentry *base,
                     struct vfs_dentry **out)
+{
+    return vfs_path_lookup_flags(path, base, out, true);
+}
+
+/* Like vfs_path_lookup, but the final component is not dereferenced if it is a
+ * symlink: the caller gets the link's own dentry (readlink/lstat). */
+int vfs_path_lookup_nofollow(const char *path, struct vfs_dentry *base,
+                             struct vfs_dentry **out)
+{
+    return vfs_path_lookup_flags(path, base, out, false);
+}
+
+static int vfs_path_lookup_flags(const char *path, struct vfs_dentry *base,
+                                 struct vfs_dentry **out, bool follow_final)
 {
     struct vfs_dentry *cur;
 
@@ -415,7 +451,7 @@ int vfs_path_lookup(const char *path, struct vfs_dentry *base,
     else
         cur = vfs_dentry_get(base);
 
-    return vfs_walk_rest(path, cur, out);
+    return vfs_walk_rest(path, cur, out, follow_final);
 }
 
 int vfs_d_path(const struct vfs_dentry *d, char *buf, size_t size)
@@ -642,6 +678,17 @@ const struct file_ops vfs_file_ops = {
 
 /* ----------------------------------------------- mutating ops (path) ---- */
 
+/* Refuse a mutating operation when the target's superblock is mounted
+ * read-only: POSIX reports EROFS, not EACCES, for a read-only mount. */
+static int vfs_may_write(struct vfs_inode *in)
+{
+    if (!in || !in->i_sb)
+        return -ENXIO;
+    if (in->i_sb->s_flags & VFS_RDONLY)
+        return -EROFS;
+    return 0;
+}
+
 /* Resolve the parent of `path` and return it plus a leaf dentry (inode may be
  * NULL). The leaf is not in the dcache; the caller frees both refs. */
 int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
@@ -696,10 +743,14 @@ int vfs_mkdir(const char *path, u32 mode)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(pd->d_inode);
+    if (rc < 0)
+        goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->mkdir)
         rc = -EACCES;
     else
         rc = pd->d_inode->i_ops->mkdir(pd->d_inode, d->d_name, mode);
+out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
     return rc;
@@ -712,10 +763,14 @@ int vfs_unlink(const char *path)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(pd->d_inode);
+    if (rc < 0)
+        goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->unlink)
         rc = -EACCES;
     else
         rc = pd->d_inode->i_ops->unlink(pd->d_inode, d->d_name);
+out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
     return rc;
@@ -728,10 +783,14 @@ int vfs_rmdir(const char *path)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(pd->d_inode);
+    if (rc < 0)
+        goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->rmdir)
         rc = -EACCES;
     else
         rc = pd->d_inode->i_ops->rmdir(pd->d_inode, d->d_name);
+out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
     return rc;
@@ -750,11 +809,18 @@ int vfs_rename(const char *oldpath, const char *newpath)
         vfs_dentry_put(opd);
         return rc;
     }
+    rc = vfs_may_write(opd->d_inode);
+    if (rc < 0)
+        goto out;
+    rc = vfs_may_write(npd->d_inode);
+    if (rc < 0)
+        goto out;
     if (!opd->d_inode->i_ops || !opd->d_inode->i_ops->rename)
         rc = -EACCES;
     else
         rc = opd->d_inode->i_ops->rename(opd->d_inode, od->d_name,
                                          npd->d_inode, nd->d_name);
+out:
     vfs_dentry_put(nd);
     vfs_dentry_put(npd);
     vfs_dentry_put(od);
@@ -769,10 +835,14 @@ int vfs_symlink(const char *target, const char *linkpath)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(pd->d_inode);
+    if (rc < 0)
+        goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->symlink)
         rc = -EACCES;
     else
         rc = pd->d_inode->i_ops->symlink(pd->d_inode, d->d_name, target);
+out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
     return rc;
@@ -781,7 +851,7 @@ int vfs_symlink(const char *target, const char *linkpath)
 int vfs_readlink(const char *path, char *buf, size_t size)
 {
     struct vfs_dentry *d = NULL;
-    int rc = vfs_path_lookup(path, vfs_task_cwd_base(), &d);
+    int rc = vfs_path_lookup_nofollow(path, vfs_task_cwd_base(), &d);
 
     if (rc < 0)
         return rc;
@@ -802,12 +872,16 @@ int vfs_truncate_path(const char *path, u64 size)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(d->d_inode);
+    if (rc < 0)
+        goto out;
     if ((d->d_inode->mode & VFS_IFMT) != VFS_IFREG)
         rc = -EINVAL;
     else if (!d->d_inode->i_ops || !d->d_inode->i_ops->truncate)
         rc = -EACCES;
     else
         rc = d->d_inode->i_ops->truncate(d->d_inode, size);
+out:
     vfs_dentry_put(d);
     return rc;
 }
@@ -819,10 +893,14 @@ int vfs_setattr_path(const char *path, u32 mode, u32 uid, u32 gid)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(d->d_inode);
+    if (rc < 0)
+        goto out;
     if (!d->d_inode->i_ops || !d->d_inode->i_ops->setattr)
         rc = -EACCES;
     else
         rc = d->d_inode->i_ops->setattr(d->d_inode, mode, uid, gid);
+out:
     vfs_dentry_put(d);
     return rc;
 }
@@ -874,6 +952,9 @@ int vfs_creat(const char *path, u32 mode)
 
     if (rc < 0)
         return rc;
+    rc = vfs_may_write(pd->d_inode);
+    if (rc < 0)
+        goto out;
     if (!pd->d_inode->i_ops || !pd->d_inode->i_ops->create)
         rc = -EACCES;
     else {
@@ -888,6 +969,7 @@ int vfs_creat(const char *path, u32 mode)
             vfs_inode_put(created);
         }
     }
+out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
     return rc;

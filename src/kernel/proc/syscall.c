@@ -918,6 +918,138 @@ static long sc_getcwd(struct syscall_regs *r)
     return copy_to_user(arg0(r), buf, strlen(buf) + 1) < 0 ? -EFAULT : 0;
 }
 
+/* --------------- mutating path operations (VFS inode_ops) --------------- */
+
+static long sc_mkdir(struct syscall_regs *r)
+{
+    char path[256];
+    u32 mode = (u32)arg1(r);
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    return vfs_mkdir(path, mode & 07777);
+}
+
+static long sc_rmdir(struct syscall_regs *r)
+{
+    char path[256];
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    return vfs_rmdir(path);
+}
+
+static long sc_unlink(struct syscall_regs *r)
+{
+    char path[256];
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    return vfs_unlink(path);
+}
+
+static long sc_rename(struct syscall_regs *r)
+{
+    char oldpath[256];
+    char newpath[256];
+
+    if (copy_string_from_user(oldpath, arg0(r), sizeof(oldpath)) < 0)
+        return -EFAULT;
+    if (copy_string_from_user(newpath, arg1(r), sizeof(newpath)) < 0)
+        return -EFAULT;
+    return vfs_rename(oldpath, newpath);
+}
+
+static long sc_symlink(struct syscall_regs *r)
+{
+    char target[VFS_PATH_MAX];
+    char linkpath[256];
+
+    if (copy_string_from_user(target, arg0(r), sizeof(target)) < 0)
+        return -EFAULT;
+    if (copy_string_from_user(linkpath, arg1(r), sizeof(linkpath)) < 0)
+        return -EFAULT;
+    return vfs_symlink(target, linkpath);
+}
+
+static long sc_readlink(struct syscall_regs *r)
+{
+    char path[256];
+    size_t size = (size_t)arg2(r);
+    char buf[VFS_PATH_MAX];
+    int rc;
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    if (size > sizeof(buf))
+        return -EINVAL;
+    rc = vfs_readlink(path, buf, size);
+    if (rc < 0)
+        return rc;
+    /* readlink returns the byte count written into the user buffer: the
+     * link contents without a terminator. */
+    if (copy_to_user(arg1(r), buf, (size_t)rc) < 0)
+        return -EFAULT;
+    return rc;
+}
+
+static long sc_chmod(struct syscall_regs *r)
+{
+    char path[256];
+    u32 mode = (u32)arg1(r);
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    return vfs_setattr_path(path, mode & 07777, 0xffffffffu, 0xffffffffu);
+}
+
+static long sc_chown(struct syscall_regs *r)
+{
+    char path[256];
+    u32 uid = (u32)arg1(r);
+    u32 gid = (u32)arg2(r);
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    return vfs_setattr_path(path, 0xffffffffu, uid, gid);
+}
+
+static long sc_truncate(struct syscall_regs *r)
+{
+    char path[256];
+    s64 len = (s64)arg1(r);
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    if (len < 0)
+        return -EINVAL;
+    return vfs_truncate_path(path, (u64)len);
+}
+
+static long sc_ftruncate(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    s64 len = (s64)arg1(r);
+    struct file *f;
+    struct vfs_inode *in;
+    long rc;
+
+    if (len < 0)
+        return -EINVAL;
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    in = vfs_file_inode(f);
+    if (!in || (in->mode & VFS_IFMT) != VFS_IFREG ||
+        !in->i_ops || !in->i_ops->truncate)
+        rc = -EINVAL;
+    else
+        rc = in->i_ops->truncate(in, (u64)len);
+    file_put(f);
+    return rc;
+}
+
 static long sc_fcntl(struct syscall_regs *r)
 {
     struct task *t = caller();
@@ -2745,6 +2877,16 @@ void syscall_init(void)
     syscall_table[SYS_access] = sc_access;
     syscall_table[SYS_chdir] = sc_chdir;
     syscall_table[SYS_getcwd] = sc_getcwd;
+    syscall_table[SYS_mkdir] = sc_mkdir;
+    syscall_table[SYS_rmdir] = sc_rmdir;
+    syscall_table[SYS_unlink] = sc_unlink;
+    syscall_table[SYS_rename] = sc_rename;
+    syscall_table[SYS_symlink] = sc_symlink;
+    syscall_table[SYS_readlink] = sc_readlink;
+    syscall_table[SYS_chmod] = sc_chmod;
+    syscall_table[SYS_chown] = sc_chown;
+    syscall_table[SYS_truncate] = sc_truncate;
+    syscall_table[SYS_ftruncate] = sc_ftruncate;
     syscall_table[SYS_ioctl] = sc_ioctl;
     syscall_table[SYS_fcntl] = sc_fcntl;
     syscall_table[SYS_getdents] = sc_getdents;
