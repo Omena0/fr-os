@@ -1094,6 +1094,44 @@ static int test_fstatat(void) {
     return TEST_PASS;
 }
 
+/* ===== dirfd-relative open ===== */
+
+static int test_openat(void) {
+    long fd;
+
+    /* openat relative to the /bin directory fd: open hello. */
+    long dir = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
+    TEST_ASSERT(dir >= 0, "open /bin should succeed");
+    if (dir < 0)
+        return TEST_PASS;
+    fd = syscall4(SYS_openat, dir, (long)"hello", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "openat hello relative to /bin should succeed");
+    if (fd >= 0) {
+        char magic[4] = {0};
+        TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)magic, 4), 4,
+                       "read the first bytes of hello");
+        TEST_ASSERT_EQ((unsigned char)magic[0], 0x7f,
+                       "hello is an ELF file");
+        syscall1(SYS_close, fd);
+    }
+    syscall1(SYS_close, dir);
+
+    /* openat with O_CREAT relative to a /tmp dir fd creates there. */
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/oat", 0755), 0,
+                   "mkdir /tmp/oat should succeed");
+    dir = syscall3(SYS_open, (long)"/tmp/oat", O_RDONLY | O_DIRECTORY, 0);
+    TEST_ASSERT(dir >= 0, "open /tmp/oat should succeed");
+    if (dir >= 0) {
+        fd = syscall4(SYS_openat, dir, (long)"newfile",
+                      O_CREAT | O_WRONLY, 0644);
+        TEST_ASSERT(fd >= 0, "openat O_CREAT relative to the dir should succeed");
+        if (fd >= 0)
+            syscall1(SYS_close, fd);
+        syscall1(SYS_close, dir);
+    }
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1172,6 +1210,7 @@ struct test_suite test_file_syscalls = {
         { "fchmod_fchown", test_fchmod_fchown, false },
         { "fchdir", test_fchdir, false },
         { "fstatat", test_fstatat, false },
+        { "openat", test_openat, false },
     },
-    .num_cases = 73,
+    .num_cases = 74,
 };

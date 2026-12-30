@@ -201,5 +201,6 @@ int vfs_truncate_path(const char *path, u64 size);
 int vfs_setattr_path(const char *path, u32 mode, u32 uid, u32 gid);
 int vfs_read_all_path(const char *path, void **buf, size_t *size);
 int vfs_creat(const char *path, u32 mode);
+int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode);
 
 #endif /* VFS_H */

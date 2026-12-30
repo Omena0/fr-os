@@ -31,6 +31,7 @@ extern int    write(int fd, const void *buf, size_t count);
 extern int    read(int fd, void *buf, size_t count);
 extern int    close(int fd);
 extern int    open(const char *pathname, int flags, ...);
+extern int    openat(int dirfd, const char *pathname, int flags, ...);
 extern int    creat(const char *pathname, mode_t mode);
 extern off_t  lseek(int fd, off_t offset, int whence);
 extern int    fsync(int fd);

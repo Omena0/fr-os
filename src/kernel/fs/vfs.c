@@ -756,10 +756,13 @@ static int vfs_may_write(struct vfs_inode *in)
     return 0;
 }
 
-/* Resolve the parent of `path` and return it plus a leaf dentry (inode may be
- * NULL). The leaf is not in the dcache; the caller frees both refs. */
-int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
-                           struct vfs_dentry **d)
+/* Resolve the parent of `path` against `base` and return it plus a leaf
+ * dentry (inode may be NULL). The leaf is not in the dcache; the caller
+ * frees both refs. */
+static int vfs_path_lookup_parent_base(struct vfs_dentry *base,
+                                       const char *path,
+                                       struct vfs_dentry **parent,
+                                       struct vfs_dentry **d)
 {
     char dir[VFS_PATH_MAX];
     const char *slash, *last;
@@ -772,7 +775,7 @@ int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
 
     slash = strrchr(path, '/');
     if (!slash) {
-        pd = vfs_dentry_get(vfs_task_cwd_base());
+        pd = vfs_dentry_get(base);
         last = path;
     } else if (slash == path) {
         pd = vfs_dentry_get(root_mount->mnt_root);
@@ -784,7 +787,7 @@ int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
             return -ENAMETOOLONG;
         memcpy(dir, path, dirlen);
         dir[dirlen] = '\0';
-        rc = vfs_path_lookup(dir, vfs_task_cwd_base(), &pd);
+        rc = vfs_path_lookup(dir, base, &pd);
         if (rc < 0)
             return rc;
         last = slash + 1;
@@ -801,6 +804,13 @@ int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
     *parent = pd;
     *d = leaf;
     return 0;
+}
+
+/* cwd-relative wrapper, kept for the path-based mutating syscalls. */
+int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
+                           struct vfs_dentry **d)
+{
+    return vfs_path_lookup_parent_base(vfs_task_cwd_base(), path, parent, d);
 }
 
 int vfs_mkdir(const char *path, u32 mode)
@@ -1042,11 +1052,11 @@ out:
     return rc;
 }
 
-int vfs_creat(const char *path, u32 mode)
+int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode)
 {
     struct vfs_dentry *pd, *d;
     struct vfs_inode *created = NULL;
-    int rc = vfs_path_lookup_parent(path, &pd, &d);
+    int rc = vfs_path_lookup_parent_base(base, path, &pd, &d);
 
     if (rc < 0)
         return rc;
@@ -1071,6 +1081,12 @@ out:
     vfs_dentry_put(d);
     vfs_dentry_put(pd);
     return rc;
+}
+
+/* cwd-relative wrapper (used by the path-based open path). */
+int vfs_creat(const char *path, u32 mode)
+{
+    return vfs_creat_base(vfs_task_cwd_base(), path, mode);
 }
 
 /* Called after block_init(): mount the FrFS root at / and a writable RAM

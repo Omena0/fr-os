@@ -42,6 +42,7 @@ extern int sys_write(int fd, const void *buf, size_t count);
 extern int sys_read(int fd, void *buf, size_t count);
 extern int sys_close(int fd);
 extern int sys_open(const char *path, int flags, mode_t mode);
+extern int sys_openat(int dirfd, const char *path, int flags, mode_t mode);
 extern off_t sys_lseek(int fd, off_t offset, int whence);
 extern pid_t sys_getpid(void);
 extern pid_t sys_gettid(void);
@@ -121,6 +122,18 @@ int open(const char *pathname, int flags, ...)
         va_end(ap);
     }
     return sys_open(pathname, flags, mode);
+}
+
+int openat(int dirfd, const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return sys_openat(dirfd, pathname, flags, mode);
 }
 
 off_t lseek(int fd, off_t offset, int whence)

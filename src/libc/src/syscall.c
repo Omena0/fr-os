@@ -64,6 +64,12 @@ int sys_open(const char *path, int flags, mode_t mode)
     return (int)check0(__syscall3(SYS_open, (long)path, flags, (long)mode));
 }
 
+int sys_openat(int dirfd, const char *path, int flags, mode_t mode)
+{
+    return (int)check0(__syscall4(SYS_openat, dirfd, (long)path, flags,
+                                  (long)mode));
+}
+
 int sys_close(int fd)
 {
     return (int)check0(__syscall1(SYS_close, fd));

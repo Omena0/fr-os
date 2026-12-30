@@ -144,6 +144,7 @@
 #define SYS_fchown       98u
 #define SYS_fchdir       99u
 #define SYS_fstatat      100u
+#define SYS_openat       101u
 
 /* access(2) mode bits. */
 #define F_OK    0

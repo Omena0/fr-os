@@ -532,26 +532,25 @@ static long sc_shutdown(struct syscall_regs *r)
 
 /* ------------------------------------------------------------- files ------- */
 
-static long sc_open(struct syscall_regs *r)
+/* The shared open core: resolve `path` against `base` (a ref the caller
+ * must free) and return a descriptor. Used by open(2) with the cwd and by
+ * openat(2) with a directory fd. */
+static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
+                         u32 mode)
 {
-    char path[256];
-    u32 flags = (u32)arg1(r);
-    u32 mode = (u32)arg2(r);
     const u32 supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC |
                           O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
     struct vfs_dentry *d = NULL;
-    struct vfs_dentry *base = NULL;
     struct vfs_inode *in;
     struct file *f;
     long rc;
     int fd;
 
-    if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE)
+    if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE) {
+        vfs_dentry_put(base);
         return -EINVAL;
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
+    }
 
-    base = vfs_cwd();
     rc = vfs_path_lookup(path, base, &d);
     if (rc == 0) {
         /* The name exists. O_EXCL...O_CREAT must not clobber it. */
@@ -564,7 +563,7 @@ static long sc_open(struct syscall_regs *r)
         /* O_CREAT creates the file in its parent when the name is absent.
          * The create itself runs in the driver (ramfs), whose read-only
          * status decides, like writing an existing file does below. */
-        rc = vfs_creat(path, (mode & 07777) | VFS_IFREG);
+        rc = vfs_creat_base(base, path, (mode & 07777) | VFS_IFREG);
         if (rc == 0)
             rc = vfs_path_lookup(path, base, &d);
         if (rc < 0 || !d) {
@@ -627,6 +626,40 @@ static long sc_open(struct syscall_regs *r)
         }
     }
     return fd;
+}
+
+/* open(2): resolve against the cwd. */
+static long sc_open(struct syscall_regs *r)
+{
+    char path[256];
+    u32 flags = (u32)arg1(r);
+    u32 mode = (u32)arg2(r);
+    struct vfs_dentry *base;
+    long rc;
+
+    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+        return -EFAULT;
+    base = vfs_cwd();
+    rc = open_at_base(base, path, flags, mode);
+    return rc;
+}
+
+/* openat(2): resolve against a directory fd (AT_FDCWD = the cwd). */
+static long sc_openat(struct syscall_regs *r)
+{
+    char path[256];
+    int dirfd = (int)(s32)arg0(r);
+    u32 flags = (u32)arg2(r);
+    u32 mode = (u32)arg3(r);
+    struct vfs_dentry *base;
+    long rc;
+
+    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
+        return -EFAULT;
+    rc = vfs_dirfd_base(dirfd, &base);
+    if (rc < 0)
+        return rc;
+    return open_at_base(base, path, flags, mode);
 }
 
 static long sc_close(struct syscall_regs *r)
@@ -3011,6 +3044,7 @@ void syscall_init(void)
     syscall_table[SYS_nanosleep] = sc_nanosleep;
     syscall_table[SYS_clock_gettime] = sc_clock_gettime;
     syscall_table[SYS_open] = sc_open;
+    syscall_table[SYS_openat] = sc_openat;
     syscall_table[SYS_close] = sc_close;
     syscall_table[SYS_read] = sc_read;
     syscall_table[SYS_write] = sc_write;
