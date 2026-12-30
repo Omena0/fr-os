@@ -217,6 +217,16 @@ struct iovec {
 };
 #define IOV_MAX 1024
 
+/* eventfd(2). */
+#define EFD_SEMAPHORE 0x0001u
+#define EFD_CLOEXEC   O_CLOEXEC
+#define EFD_NONBLOCK  O_NONBLOCK
+
+/* timerfd(2). */
+#define TFD_TIMER_ABSTIME 0x0001u
+#define TFD_CLOEXEC       O_CLOEXEC
+#define TFD_NONBLOCK      O_NONBLOCK
+
 /* IPC. */
 #define SYS_pipe        128u
 #define SYS_pipe2       129u
@@ -227,6 +237,12 @@ struct iovec {
 #define SYS_audio_write     131u
 #define SYS_audio_stop      132u
 #define SYS_audio_set_format 133u
+/* Event-loop file descriptors. */
+#define SYS_eventfd2      135u
+#define SYS_timerfd_create 136u
+#define SYS_timerfd_settime 137u
+#define SYS_timerfd_gettime 138u
+#define SYS_signalfd4     139u
 
 /* Sockets. */
 #define SYS_socket      160u
@@ -315,6 +331,11 @@ struct timespec {
 struct timeval {
     int64_t tv_sec;
     int64_t tv_usec;
+};
+
+struct itimerspec {
+    struct timespec it_interval;
+    struct timespec it_value;
 };
 
 /* Enough for the stat fields this kernel actually maintains, with `size` so a

@@ -1953,6 +1953,155 @@ static const struct file_ops pipe_ops = {
     .release = pipe_release,
 };
 
+/* ------------------------------------------------------------ eventfd ------ */
+
+/* eventfd(2): a u64 counter exposed as a file. Reading drains it (all of it,
+ * or one in EFD_SEMAPHORE mode); writing adds to it. It exists to be polled
+ * and epoll-ed like a pipe, without the pipe's byte semantics. */
+
+#define EVENTFD_MAX (0xFFFFFFFFFFFFFFFEULL)
+
+struct eventfd {
+    spinlock_t lock;
+    u64 count;
+    bool semaphore;
+};
+
+static struct eventfd *eventfd_alloc(bool semaphore)
+{
+    struct eventfd *ef = kmalloc_zeroed(sizeof(*ef));
+
+    if (!ef)
+        return NULL;
+    spinlock_init(&ef->lock);
+    ef->semaphore = semaphore;
+    return ef;
+}
+
+static ssize_t eventfd_read_op(struct file *f, void *buf, size_t count)
+{
+    struct eventfd *ef = f->private;
+    struct task *self = caller();
+    bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
+    u64 out;
+
+    if (count < sizeof(out))
+        return -EINVAL;
+
+    for (;;) {
+        spinlock_acquire(&ef->lock);
+        if (ef->count) {
+            if (ef->semaphore) {
+                ef->count--;
+                out = 1;
+            } else {
+                out = ef->count;
+                ef->count = 0;
+            }
+            spinlock_release(&ef->lock);
+            /* file_io passes a kernel bounce buffer; the user copy happens
+             * above in the dispatcher. */
+            memcpy(buf, &out, sizeof(out));
+            return (ssize_t)sizeof(out);
+        }
+        spinlock_release(&ef->lock);
+        if (nonblock)
+            return -EAGAIN;
+        if (__atomic_load_n(&self->sig_pending, __ATOMIC_ACQUIRE))
+            return -EINTR;
+        sched_sleep_ns(5000000ULL);
+    }
+}
+
+static ssize_t eventfd_write_op(struct file *f, const void *buf, size_t count)
+{
+    struct eventfd *ef = f->private;
+    struct task *self = caller();
+    bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
+    u64 in;
+
+    if (count < sizeof(in))
+        return -EINVAL;
+    memcpy(&in, buf, sizeof(in));   /* kernel bounce buffer, not user memory */
+    if (in == EVENTFD_MAX)
+        return -EINVAL;
+
+    for (;;) {
+        spinlock_acquire(&ef->lock);
+        if (ef->count <= EVENTFD_MAX - in) {
+            ef->count += in;
+            spinlock_release(&ef->lock);
+            return (ssize_t)sizeof(in);
+        }
+        spinlock_release(&ef->lock);
+        if (nonblock)
+            return -EAGAIN;
+        if (__atomic_load_n(&self->sig_pending, __ATOMIC_ACQUIRE))
+            return -EINTR;
+        sched_sleep_ns(5000000ULL);
+    }
+}
+
+static u16 eventfd_poll_op(struct file *f, u16 events)
+{
+    struct eventfd *ef = f->private;
+    u16 revents = 0;
+
+    spinlock_acquire(&ef->lock);
+    if ((events & POLLIN) && ef->count > 0)
+        revents |= POLLIN;
+    if ((events & POLLOUT) && ef->count < EVENTFD_MAX)
+        revents |= POLLOUT;
+    spinlock_release(&ef->lock);
+    return revents;
+}
+
+static int eventfd_release(struct file *f)
+{
+    struct eventfd *ef = f->private;
+
+    f->private = NULL;
+    if (ef)
+        kfree(ef, sizeof(*ef));
+    return 0;
+}
+
+static const struct file_ops eventfd_ops = {
+    .read = eventfd_read_op,
+    .write = eventfd_write_op,
+    .poll = eventfd_poll_op,
+    .release = eventfd_release,
+};
+
+static long sc_eventfd2(struct syscall_regs *r)
+{
+    u32 flags = (u32)arg0(r);
+    struct eventfd *ef;
+    struct file *f;
+    int fd;
+
+    if (flags & ~(EFD_SEMAPHORE | EFD_CLOEXEC | EFD_NONBLOCK))
+        return -EINVAL;
+    ef = eventfd_alloc((flags & EFD_SEMAPHORE) != 0);
+    if (!ef)
+        return -ENOMEM;
+    /* eventfd is a read-write object: give the file O_RDWR so file_read and
+     * file_write both accept it (a plain 0 flag would read as O_RDONLY and
+     * write would be rejected as EBADF). */
+    f = file_alloc(&eventfd_ops, ef,
+                   O_RDWR | (flags & (EFD_CLOEXEC | EFD_NONBLOCK)));
+    if (!f) {
+        kfree(ef, sizeof(*ef));
+        return -ENOMEM;
+    }
+    fd = fd_install(caller(), f);
+    if (fd < 0) {
+        file_put(f);
+        return fd;
+    }
+    return fd;
+}
+
 /* -------------------------------------------------------------- poll -------- */
 
 #define POLL_MAX_FDS 1024
@@ -3381,6 +3530,7 @@ void syscall_init(void)
     syscall_table[SYS_get_tls_size] = sc_get_tls_size;
     syscall_table[SYS_get_init_cmd] = sc_get_init_cmd;
     syscall_table[SYS_pipe] = sc_pipe;
+    syscall_table[SYS_eventfd2] = sc_eventfd2;
     syscall_table[SYS_futex] = sc_futex;
     syscall_table[SYS_audio_write] = sc_audio_write;
     syscall_table[SYS_audio_stop] = sc_audio_stop;

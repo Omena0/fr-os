@@ -18,6 +18,12 @@ static inline long syscall1(long n, long a1) {
     return ret;
 }
 
+static inline long syscall2(long n, long a1, long a2) {
+    long ret;
+    asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2) : "rcx", "r11", "memory");
+    return ret;
+}
+
 static inline long syscall3(long n, long a1, long a2, long a3) {
     long ret;
     asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2), "d"(a3) : "rcx", "r11", "memory");
@@ -209,6 +215,49 @@ static int test_epoll_ctl_errors(void) {
     return TEST_PASS;
 }
 
+static int test_eventfd_write_read(void) {
+    /* eventfd starts at 0; write adds, read drains the whole count. Use the
+     * nonblocking flag so a bare read cannot hang the suite. */
+    uint64_t val = 5;
+    uint64_t got = 0;
+    long efd = syscall2(SYS_eventfd2, EFD_NONBLOCK, 0);
+
+    TEST_ASSERT(efd >= 0, "eventfd2(EFD_NONBLOCK,0) should succeed");
+    if (efd < 0)
+        return TEST_PASS;
+
+    /* Empty + nonblocking: EAGAIN. */
+    long n = syscall3(SYS_read, efd, (long)&got, sizeof(got));
+    TEST_ASSERT_EQ(n, -11, "reading an empty eventfd returns EAGAIN (-11)");
+
+    /* Write 5, poll says readable, read drains exactly 5 and zeroes. */
+    TEST_ASSERT_EQ(syscall3(SYS_write, efd, (long)&val, sizeof(val)), 8,
+                   "writing 8 bytes to an eventfd should succeed");
+    got = 0;
+    n = syscall3(SYS_read, efd, (long)&got, sizeof(got));
+    TEST_ASSERT_EQ(n, 8, "reading the eventfd returns 8 bytes");
+    TEST_ASSERT_EQ(got, 5, "the drained value is what was written");
+
+    /* Polled readiness works like a pipe. */
+    val = 7;
+    TEST_ASSERT_EQ(syscall3(SYS_write, efd, (long)&val, sizeof(val)), 8,
+                   "a second write should succeed");
+    struct pollfd pf;
+
+    pf.fd = efd;
+    pf.events = POLLIN;
+    pf.revents = 0;
+    TEST_ASSERT_EQ(syscall3(SYS_poll, (long)&pf, 1, 0), 1,
+                   "poll should report the eventfd readable");
+    TEST_ASSERT(pf.revents & POLLIN, "POLLIN should be set");
+
+    /* Too-small buffer is EINVAL, not a hang. */
+    TEST_ASSERT_EQ(syscall3(SYS_read, efd, (long)&got, 4), -22,
+                   "reading with a <8 byte buffer is EINVAL (-22)");
+    syscall1(SYS_close, efd);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_mux_syscalls = {
@@ -221,6 +270,7 @@ struct test_suite test_mux_syscalls = {
         { "ppoll_timeout_waits", test_ppoll_timeout_waits, false },
         { "epoll_pipe_wakeup", test_epoll_pipe_wakeup, false },
         { "epoll_ctl_errors", test_epoll_ctl_errors, false },
+        { "eventfd_write_read", test_eventfd_write_read, false },
     },
-    .num_cases = 7,
+    .num_cases = 8,
 };
