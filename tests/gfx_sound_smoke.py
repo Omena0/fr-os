@@ -2,6 +2,7 @@
 """Verify gfx_sound_test changes actual QEMU framebuffer pixels."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -158,13 +159,19 @@ def main():
         print("qemu-system-x86_64 and timeout are required", file=sys.stderr)
         return 77
 
+    # Reproduce run.sh's accelerator/audio so the observed pixels match an
+    # interactive session. Default to TCG (headless CI); GFX_SMOKE_KVM=1 uses
+    # KVM like run.sh.
+    machine_args = ["-cpu", "max", "-audiodev", "none,id=snd0"]
+    if os.environ.get("GFX_SMOKE_KVM") == "1":
+        machine_args = ["-enable-kvm", "-cpu", "host", "-audiodev", "none,id=snd0"]
+
     qemu_args = [
         timeout, "-s", "TERM", "-k", "2", "30", qemu,
         "-drive", f"file={os_image},format=raw,if=ide,index=0,media=disk",
         "-drive", f"file={fs_image},format=raw,if=ide,index=1,media=disk",
         "-m", "1024", "-smp", "1", "-machine", "pc,acpi=off",
-        "-no-reboot", "-cpu", "max", "-device", "VGA", "-display", "none",
-        "-audiodev", "none,id=snd0",
+        "-no-reboot", *machine_args, "-device", "VGA", "-display", "none",
         "-device", "sb16,iobase=0x220,irq=5,dma=1,audiodev=snd0",
         "-chardev", f"file,id=ser0,path={serial_log}", "-serial", "chardev:ser0",
         "-qmp", f"unix:{qmp_path},server=on,wait=off",
