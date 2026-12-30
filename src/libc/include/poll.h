@@ -5,6 +5,7 @@
 #define POLL_H
 
 #include <uapi/syscall.h>
+#include <signal.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,8 @@ extern "C" {
 typedef unsigned long nfds_t;
 
 int poll(struct pollfd *fds, nfds_t nfds, int timeout);
+int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+          const sigset_t *sigmask);
 
 #ifdef __cplusplus
 }

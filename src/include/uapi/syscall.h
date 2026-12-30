@@ -126,6 +126,13 @@
 #define SYS_chown        89u
 #define SYS_truncate     90u
 #define SYS_ftruncate    91u
+/* I/O multiplexing: same readiness model as poll(2), with a persistent
+ * interest set for epoll. */
+#define SYS_select       92u
+#define SYS_ppoll        93u
+#define SYS_epoll_create1 94u
+#define SYS_epoll_ctl    95u
+#define SYS_epoll_wait   96u
 
 /* access(2) mode bits. */
 #define F_OK    0
@@ -146,6 +153,41 @@ struct pollfd {
 #define POLLERR   0x008
 #define POLLHUP   0x010
 #define POLLNVAL  0x020
+
+/* select(2): a fixed-size fd bitmap (1024 descriptors fits one page in user
+ * space and keeps the copy to the kernel to a single page). */
+typedef struct {
+    unsigned long fds_bits[16];   /* 16 * 64 = 1024 bits */
+} fd_set;
+
+#define FD_SETSIZE    1024
+#define FD_ZERO(set)  do { __builtin_memset((set), 0, sizeof(fd_set)); } while (0)
+#define FD_CLR(fd, set) \
+    do { ((set)->fds_bits[(fd) / (sizeof(unsigned long) * 8)]) &= \
+              ~(1UL << ((fd) % (sizeof(unsigned long) * 8))); } while (0)
+#define FD_ISSET(fd, set) \
+    (((set)->fds_bits[(fd) / (sizeof(unsigned long) * 8)]) & \
+        (1UL << ((fd) % (sizeof(unsigned long) * 8))))
+#define FD_SET(fd, set) \
+    do { ((set)->fds_bits[(fd) / (sizeof(unsigned long) * 8)]) |= \
+              (1UL << ((fd) % (sizeof(unsigned long) * 8))); } while (0)
+
+/* epoll(2). The instance is a kernel object reachable as an fd; the epoll_
+ * events above are the same bits as POLL*, with the data word attached. */
+#define EPOLLIN   POLLIN
+#define EPOLLPRI  POLLPRI
+#define EPOLLOUT  POLLOUT
+#define EPOLLERR  POLLERR
+#define EPOLLHUP  POLLHUP
+
+#define EPOLL_CTL_ADD 1
+#define EPOLL_CTL_MOD 2
+#define EPOLL_CTL_DEL 3
+
+struct epoll_event {
+    uint32_t events;
+    uint64_t data;
+};
 
 /* IPC. */
 #define SYS_pipe        128u

@@ -6,6 +6,9 @@
 
 #include <types.h>
 
+#define SIG_BIT(sig) (1ULL << ((sig) - 1))
+#define SIG_UNBLOCKABLE (SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP))
+
 struct task;
 struct syscall_regs;
 struct interrupt_frame;

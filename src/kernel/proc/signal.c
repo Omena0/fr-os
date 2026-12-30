@@ -21,9 +21,6 @@
  * above it could never be entered from ring 3. */
 #define USER_ADDR_LIMIT 0x0000800000000000ULL
 
-#define SIG_BIT(sig) (1ULL << ((sig) - 1))
-#define SIG_UNBLOCKABLE (SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP))
-
 /* Signals raised by the instruction that was running. They cannot be left
  * pending while blocked: the instruction would simply fault again. */
 #define SIG_FAULT_MASK (SIG_BIT(SIGSEGV) | SIG_BIT(SIGBUS) | SIG_BIT(SIGFPE) | \
@@ -729,7 +726,6 @@ long sys_kill(s64 pid, s64 sig)
  * the number of tasks signalled. Callable from syscall or ioctl context. */
 long signal_group(u32 pgid, int sig)
 {
-    struct task *me = current_task();
     struct list_head *pos;
     u64 flags;
     long matched = 0;

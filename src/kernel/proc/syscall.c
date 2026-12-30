@@ -1366,6 +1366,48 @@ static const struct file_ops pipe_ops = {
 
 #define POLL_MAX_FDS 1024
 
+/* The readiness of one descriptor, shared by poll/select/ppoll/epoll_wait.
+ * Returns the interesting POLL* revents for `events`. A descriptor that does
+ * not exist is reported through POLLNVAL. */
+static u16 poll_fd_revents(struct task *t, int fd, u16 events)
+{
+    struct file *f;
+    u16 revents;
+
+    if (fd < 0)
+        return 0;
+    f = fd_get(t, fd);
+    if (!f)
+        return POLLNVAL;
+    if (f->ops && f->ops->poll)
+        revents = f->ops->poll(f, events);
+    else
+        revents = events & (POLLIN | POLLOUT);
+    file_put(f);
+    return revents & (events | POLLERR | POLLHUP | POLLNVAL);
+}
+
+/* Sleep in 5 ms slices. Returns 1 once `deadline` (0 means forever) is
+ * reached; -EINTR if a signal became pending; 0 after sleeping a slice so
+ * the caller re-checks readiness. */
+static int poll_maybe_sleep(u64 deadline, u64 *now_out)
+{
+    struct task *t = current_task();
+    u64 now = ktime_mono_ns();
+    u64 slice = 5000000ULL;                 /* 5 ms */
+
+    if (t && __atomic_load_n(&t->sig_pending, __ATOMIC_ACQUIRE))
+        return -EINTR;
+    if (deadline && now >= deadline)
+        return 1;
+    if (deadline && now + slice > deadline)
+        slice = deadline - now;
+    sched_sleep_ns(slice);
+    if (now_out)
+        *now_out = ktime_mono_ns();
+    return 0;
+}
+
 /*
  * poll(2). Readiness is asked of each file's ops->poll hook; a file without
  * one is always ready in both directions, which is the right answer for a
@@ -1403,36 +1445,16 @@ static long sc_poll(struct syscall_regs *r)
         return -EFAULT;
     }
 
-    if (timeout > 0) {
-        u64 ns = (u64)timeout * 1000000ULL;
-
-        deadline = ktime_mono_ns() + ns;
-    }
+    if (timeout > 0)
+        deadline = ktime_mono_ns() + (u64)timeout * 1000000ULL;
 
     for (;;) {
         long ready = 0;
+        int waitrc;
 
         for (s64 i = 0; i < nfds; i++) {
-            struct file *f;
-            u16 revents = 0;
-
-            fds[i].revents = 0;
-            if (fds[i].fd < 0)
-                continue;
-            f = fd_get(t, fds[i].fd);
-            if (!f) {
-                fds[i].revents = POLLNVAL;
-                ready++;
-                continue;
-            }
-            if (f->ops && f->ops->poll)
-                revents = f->ops->poll(f, fds[i].events);
-            else
-                revents = fds[i].events & (POLLIN | POLLOUT);
-            revents &= fds[i].events | POLLERR | POLLHUP | POLLNVAL;
-            fds[i].revents = revents;
-            file_put(f);
-            if (revents)
+            fds[i].revents = poll_fd_revents(t, fds[i].fd, fds[i].events);
+            if (fds[i].revents)
                 ready++;
         }
 
@@ -1444,25 +1466,495 @@ static long sc_poll(struct syscall_regs *r)
             kfree(fds, bytes);
             return ready;
         }
-
-        {
-            u64 now = ktime_mono_ns();
-            u64 slice = 5000000ULL;      /* 5 ms */
-
-            if (deadline && now + slice > deadline) {
-                if (now >= deadline) {
-                    if (copy_to_user(ufds, fds, bytes) < 0) {
-                        kfree(fds, bytes);
-                        return -EFAULT;
-                    }
-                    kfree(fds, bytes);
-                    return 0;
-                }
-                slice = deadline - now;
+        waitrc = poll_maybe_sleep(deadline, NULL);
+        if (waitrc == 1) {
+            if (copy_to_user(ufds, fds, bytes) < 0) {
+                kfree(fds, bytes);
+                return -EFAULT;
             }
-            sched_sleep_ns(slice);
+            kfree(fds, bytes);
+            return 0;
+        }
+        if (waitrc < 0) {
+            if (copy_to_user(ufds, fds, bytes) < 0) {
+                kfree(fds, bytes);
+                return -EFAULT;
+            }
+            kfree(fds, bytes);
+            return -EINTR;
         }
     }
+}
+
+/* select(2): nfds is the highest fd to consider + 1. The three sets are
+ * in/out: on return only the descriptors that were ready stay set. A null
+ * timeout blocks forever, a zero one probes. */
+static long sc_select(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    s64 nfds = (s64)arg0(r);
+    u64 u_rfds = arg1(r);
+    u64 u_wfds = arg2(r);
+    u64 u_xfds = arg3(r);
+    u64 u_timeout = arg4(r);
+    fd_set rfds, wfds, xfds;
+    struct pollfd *fds;
+    s64 timeout = -1;
+    u64 deadline = 0;
+    long rc = 0;
+    bool have_r = false, have_w = false, have_x = false;
+
+    if (!t)
+        return -ESRCH;
+    if (nfds < 0 || nfds > POLL_MAX_FDS)
+        return -EINVAL;
+    if (nfds == 0)
+        return 0;
+
+    if (u_timeout) {
+        struct timeval tv;
+
+        if (copy_from_user(&tv, u_timeout, sizeof(tv)) < 0)
+            return -EFAULT;
+        if (tv.tv_sec < 0 || tv.tv_usec < 0)
+            return -EINVAL;
+        timeout = tv.tv_sec * 1000LL + (tv.tv_usec + 999) / 1000;
+        if (timeout < 0)
+            return -EINVAL;
+    }
+    if (timeout >= 0)
+        deadline = ktime_mono_ns() + (u64)timeout * 1000000ULL;
+
+    if (u_rfds) {
+        if (copy_from_user(&rfds, u_rfds, sizeof(fd_set)) < 0)
+            return -EFAULT;
+        have_r = true;
+    }
+    if (u_wfds) {
+        if (copy_from_user(&wfds, u_wfds, sizeof(fd_set)) < 0)
+            return -EFAULT;
+        have_w = true;
+    }
+    if (u_xfds) {
+        if (copy_from_user(&xfds, u_xfds, sizeof(fd_set)) < 0)
+            return -EFAULT;
+        have_x = true;
+    }
+
+    /* Materialise the bitmap sets as pollfds. */
+    fds = kmalloc((size_t)nfds * sizeof(*fds));
+    if (!fds)
+        return -ENOMEM;
+    for (s64 i = 0; i < nfds; i++) {
+        u16 events = 0;
+
+        if (have_r && FD_ISSET(i, &rfds))
+            events |= POLLIN;
+        if (have_w && FD_ISSET(i, &wfds))
+            events |= POLLOUT;
+        if (have_x && FD_ISSET(i, &xfds))
+            events |= POLLPRI;
+        fds[i].fd = events ? (int)i : -1;
+        fds[i].events = events;
+        fds[i].revents = 0;
+    }
+
+    for (;;) {
+        long ready = 0;
+        int waitrc;
+
+        for (s64 i = 0; i < nfds; i++) {
+            if (fds[i].fd < 0)
+                continue;
+            fds[i].revents = poll_fd_revents(t, fds[i].fd, fds[i].events);
+            if (fds[i].revents)
+                ready++;
+        }
+
+        if (ready || timeout == 0) {
+            rc = ready;
+            break;
+        }
+        waitrc = poll_maybe_sleep(deadline, NULL);
+        if (waitrc == 1) {
+            rc = 0;
+            break;
+        }
+        if (waitrc < 0) {
+            rc = -EINTR;
+            break;
+        }
+    }
+
+    /* Fold revents back into the bitsets, clearing the unready bits. */
+    if (have_r)
+        FD_ZERO(&rfds);
+    if (have_w)
+        FD_ZERO(&wfds);
+    if (have_x)
+        FD_ZERO(&xfds);
+    for (s64 i = 0; i < nfds; i++) {
+        long fd = fds[i].fd;
+
+        if (fd < 0)
+            continue;
+        if (have_r && (fds[i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)))
+            FD_SET(fd, &rfds);
+        if (have_w && (fds[i].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)))
+            FD_SET(fd, &wfds);
+        if (have_x && (fds[i].revents & POLLPRI))
+            FD_SET(fd, &xfds);
+    }
+    kfree(fds, (size_t)nfds * sizeof(struct pollfd));
+
+    if (rc >= 0) {
+        if (have_r && copy_to_user(u_rfds, &rfds, sizeof(fd_set)) < 0)
+            return -EFAULT;
+        if (have_w && copy_to_user(u_wfds, &wfds, sizeof(fd_set)) < 0)
+            return -EFAULT;
+        if (have_x && copy_to_user(u_xfds, &xfds, sizeof(fd_set)) < 0)
+            return -EFAULT;
+    }
+    return rc;
+}
+
+/* ppoll(2): like poll, but with a signal mask applied during the wait and a
+ * timespec timeout. SIG_SETMASK semantics: the waiting mask is the given one;
+ * the previous mask is restored before returning. */
+static long sc_ppoll(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    struct pollfd *fds;
+    u64 ufds = arg0(r);
+    s64 nfds = (s64)arg1(r);
+    u64 u_timespec = arg2(r);
+    u64 u_sigmask = arg3(r);
+    u64 sigsetsize = arg4(r);
+    u64 saved_mask = 0;
+    bool mask_set = false;
+    u64 deadline = 0;
+    u64 bytes;
+    long rc = 0;
+
+    if (!t)
+        return -ESRCH;
+    if (nfds < 0 || nfds > POLL_MAX_FDS)
+        return -EINVAL;
+    if (nfds == 0)
+        return 0;
+    if (u_timespec) {
+        struct timespec ts;
+
+        if (copy_from_user(&ts, u_timespec, sizeof(ts)) < 0)
+            return -EFAULT;
+        if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec > 999999999LL)
+            return -EINVAL;
+        deadline = ktime_mono_ns() + (u64)ts.tv_sec * 1000000000ULL +
+                   (u64)ts.tv_nsec;
+    }
+
+    bytes = (u64)nfds * sizeof(struct pollfd);
+    fds = kmalloc(bytes);
+    if (!fds)
+        return -ENOMEM;
+    if (copy_from_user(fds, ufds, bytes) < 0) {
+        kfree(fds, bytes);
+        return -EFAULT;
+    }
+
+    if (u_sigmask) {
+        u64 new_mask;
+
+        if (sigsetsize != sizeof(sigset_t)) {
+            kfree(fds, bytes);
+            return -EINVAL;
+        }
+        if (copy_from_user(&new_mask, u_sigmask, sizeof(new_mask)) < 0) {
+            kfree(fds, bytes);
+            return -EFAULT;
+        }
+        saved_mask = t->sig_mask;
+        t->sig_mask = new_mask & ~SIG_UNBLOCKABLE;
+        mask_set = true;
+    }
+
+    for (;;) {
+        long ready = 0;
+        int waitrc;
+
+        for (s64 i = 0; i < nfds; i++) {
+            fds[i].revents = poll_fd_revents(t, fds[i].fd, fds[i].events);
+            if (fds[i].revents)
+                ready++;
+        }
+
+        if (ready || (u_timespec && deadline <= ktime_mono_ns())) {
+            rc = ready;
+            break;
+        }
+        waitrc = poll_maybe_sleep(deadline, NULL);
+        if (waitrc == 1) {
+            rc = 0;
+            break;
+        }
+        if (waitrc < 0) {
+            rc = -EINTR;
+            break;
+        }
+    }
+
+    if (mask_set)
+        t->sig_mask = saved_mask;
+
+    if (rc >= 0) {
+        if (copy_to_user(ufds, fds, bytes) < 0)
+            rc = -EFAULT;
+    }
+    kfree(fds, bytes);
+    return rc;
+}
+
+/* -------------------------------------------------------------- epoll -------- */
+
+#define EPOLL_MAX 1024
+
+/* A persistent interest entry on one descriptor. */
+struct epoll_item {
+    struct list_head list;
+    int fd;
+    u32 events;      /* requested POLL* bits */
+    u64 data;        /* the caller's opaque value */
+};
+
+/* One epoll instance, owned by the descriptor epoll_create1 returns. */
+struct epoll_inst {
+    spinlock_t lock;
+    struct list_head items;
+    u32 num_items;
+};
+
+static int epoll_release(struct file *f)
+{
+    struct epoll_inst *ep = f->private;
+    struct epoll_item *it, *tmp;
+
+    f->private = NULL;
+    if (!ep)
+        return 0;
+    list_for_each_entry_safe(it, tmp, &ep->items, list) {
+        list_del_init(&it->list);
+        kfree(it, sizeof(*it));
+    }
+    kfree(ep, sizeof(*ep));
+    return 0;
+}
+
+static const struct file_ops epoll_file_ops = {
+    .release = epoll_release,
+};
+
+static struct epoll_inst *epoll_find(struct file *f)
+{
+    return f && f->ops == &epoll_file_ops ? f->private : NULL;
+}
+
+static struct epoll_item *epoll_find_fd(struct epoll_inst *ep, int fd)
+{
+    struct epoll_item *it;
+
+    list_for_each_entry(it, &ep->items, list)
+        if (it->fd == fd)
+            return it;
+    return NULL;
+}
+
+static long sc_epoll_create1(struct syscall_regs *r)
+{
+    struct epoll_inst *ep;
+    struct file *f;
+    u32 flags = (u32)arg0(r);
+    int fd;
+
+    if (flags & ~(u32)O_CLOEXEC)
+        return -EINVAL;
+    ep = kmalloc_zeroed(sizeof(*ep));
+    if (!ep)
+        return -ENOMEM;
+    spinlock_init(&ep->lock);
+    list_init(&ep->items);
+
+    f = file_alloc(&epoll_file_ops, ep, flags & O_CLOEXEC);
+    if (!f) {
+        kfree(ep, sizeof(*ep));
+        return -ENOMEM;
+    }
+    fd = fd_install(caller(), f);
+    if (fd < 0) {
+        file_put(f);
+        return fd;
+    }
+    return fd;
+}
+
+static long sc_epoll_ctl(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int epfd = (int)(s32)arg0(r);
+    int op = (int)(s32)arg1(r);
+    int fd = (int)(s32)arg2(r);
+    u64 u_event = arg3(r);
+    struct file *ef;
+    struct epoll_inst *ep;
+    struct epoll_event ev;
+    struct epoll_item *it, *n;
+    u64 flags;
+    long rc = 0;
+
+    if (op < EPOLL_CTL_ADD || op > EPOLL_CTL_DEL)
+        return -EINVAL;
+    if (op != EPOLL_CTL_DEL &&
+        copy_from_user(&ev, u_event, sizeof(ev)) < 0)
+        return -EFAULT;
+
+    ef = fd_get(t, epfd);
+    if (!ef)
+        return -EBADF;
+    ep = epoll_find(ef);
+    if (!ep) {
+        file_put(ef);
+        return -EINVAL;
+    }
+    if (fd < 0) {
+        file_put(ef);
+        return -EBADF;
+    }
+
+    flags = spinlock_irqsave(&ep->lock);
+    it = epoll_find_fd(ep, fd);
+
+    switch (op) {
+    case EPOLL_CTL_ADD:
+        if (it) {
+            rc = -EEXIST;
+            break;
+        }
+        n = kmalloc(sizeof(*n));
+        if (!n) {
+            rc = -ENOMEM;
+            break;
+        }
+        n->fd = fd;
+        n->events = ev.events & (POLLIN | POLLOUT | POLLPRI);
+        n->data = ev.data;
+        list_add_tail(&n->list, &ep->items);
+        ep->num_items++;
+        break;
+    case EPOLL_CTL_MOD:
+        if (!it) {
+            rc = -ENOENT;
+            break;
+        }
+        it->events = ev.events & (POLLIN | POLLOUT | POLLPRI);
+        it->data = ev.data;
+        break;
+    case EPOLL_CTL_DEL:
+        if (!it) {
+            rc = -ENOENT;
+            break;
+        }
+        list_del_init(&it->list);
+        ep->num_items--;
+        break;
+    }
+    spinlock_unlock_irqrestore(&ep->lock, flags);
+
+    if (op == EPOLL_CTL_DEL && !rc && it)
+        kfree(it, sizeof(*it));
+    file_put(ef);
+    return rc;
+}
+
+static long sc_epoll_wait(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int epfd = (int)(s32)arg0(r);
+    u64 u_events = arg1(r);
+    int maxevents = (int)(s32)arg2(r);
+    s64 timeout = (s64)arg3(r);
+    struct file *ef;
+    struct epoll_inst *ep;
+    struct epoll_event *out;
+    u64 deadline = 0;
+    long rc;
+
+    if (!t)
+        return -ESRCH;
+    if (maxevents <= 0 || maxevents > EPOLL_MAX)
+        return -EINVAL;
+
+    ef = fd_get(t, epfd);
+    if (!ef)
+        return -EBADF;
+    ep = epoll_find(ef);
+    if (!ep) {
+        file_put(ef);
+        return -EINVAL;
+    }
+
+    out = kmalloc((size_t)maxevents * sizeof(*out));
+    if (!out) {
+        file_put(ef);
+        return -ENOMEM;
+    }
+    if (timeout > 0)
+        deadline = ktime_mono_ns() + (u64)timeout * 1000000ULL;
+
+    for (;;) {
+        struct epoll_item *it;
+        long nready = 0;
+        int waitrc;
+
+        if (!(timeout == 0 || (deadline && ktime_mono_ns() >= deadline))) {
+            spinlock_acquire(&ep->lock);
+            list_for_each_entry(it, &ep->items, list) {
+                u16 rev;
+
+                rev = poll_fd_revents(t, it->fd, (u16)it->events);
+                if (rev) {
+                    if (nready >= maxevents)
+                        break;
+                    out[nready].events = rev;
+                    out[nready].data = it->data;
+                    nready++;
+                }
+            }
+            spinlock_release(&ep->lock);
+        }
+
+        if (nready || timeout == 0 ||
+            (deadline && ktime_mono_ns() >= deadline)) {
+            rc = nready;
+            break;
+        }
+        waitrc = poll_maybe_sleep(deadline, NULL);
+        if (waitrc == 1) {
+            rc = 0;
+            break;
+        }
+        if (waitrc < 0) {
+            rc = -EINTR;
+            break;
+        }
+    }
+
+    if (rc >= 0) {
+        if (rc > 0 &&
+            copy_to_user(u_events, out, (size_t)rc * sizeof(*out)) < 0)
+            rc = -EFAULT;
+    }
+    kfree(out, (size_t)maxevents * sizeof(*out));
+    file_put(ef);
+    return rc;
 }
 
 static long sc_pipe(struct syscall_regs *r)
@@ -2259,6 +2751,11 @@ void syscall_init(void)
     syscall_table[SYS_dup] = sc_dup;
     syscall_table[SYS_dup3] = sc_dup3;
     syscall_table[SYS_poll] = sc_poll;
+    syscall_table[SYS_select] = sc_select;
+    syscall_table[SYS_ppoll] = sc_ppoll;
+    syscall_table[SYS_epoll_create1] = sc_epoll_create1;
+    syscall_table[SYS_epoll_ctl] = sc_epoll_ctl;
+    syscall_table[SYS_epoll_wait] = sc_epoll_wait;
     syscall_table[SYS_mmap] = sc_mmap;
     syscall_table[SYS_munmap] = sc_munmap;
     syscall_table[SYS_mprotect] = sc_mprotect;

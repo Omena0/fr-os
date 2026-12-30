@@ -22,6 +22,13 @@ struct list_head {
 
 #define LIST_HEAD_INIT(name) { &(name), &(name) }
 
+#define list_for_each_entry_safe(entry, tmp, head, member)                \
+    for (entry = list_entry((head)->next, typeof(*entry), member),        \
+         tmp = list_entry(entry->member.next, typeof(*entry), member);    \
+         &entry->member != (head);                                        \
+         entry = tmp,                                                     \
+         tmp = list_entry(entry->member.next, typeof(*entry), member))
+
 #define list_for_each_entry(entry, head, member)                          \
     for (entry = list_entry((head)->next, typeof(*entry), member);        \
          &entry->member != (head);                                        \

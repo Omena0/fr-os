@@ -234,6 +234,40 @@ int sys_poll(struct pollfd *fds, unsigned long nfds, int timeout)
     return (int)check0(__syscall3(SYS_poll, (long)fds, (long)nfds, timeout));
 }
 
+int sys_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
+               struct timeval *timeout)
+{
+    return (int)check0(__syscall5(SYS_select, nfds, (long)readfds,
+                                  (long)writefds, (long)exceptfds,
+                                  (long)timeout));
+}
+
+int sys_ppoll(struct pollfd *fds, unsigned long nfds,
+              const struct timespec *timeout, const sigset_t *sigmask,
+              size_t sigsetsize)
+{
+    return (int)check0(__syscall5(SYS_ppoll, (long)fds, (long)nfds,
+                                  (long)timeout, (long)sigmask,
+                                  (long)sigsetsize));
+}
+
+int sys_epoll_create1(int flags)
+{
+    return (int)check0(__syscall1(SYS_epoll_create1, flags));
+}
+
+int sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
+{
+    return (int)check0(__syscall4(SYS_epoll_ctl, epfd, op, fd, (long)event));
+}
+
+int sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
+                   int timeout)
+{
+    return (int)check0(__syscall4(SYS_epoll_wait, epfd, (long)events,
+                                  maxevents, timeout));
+}
+
 int sys_kill(pid_t pid, int sig)
 {
     return (int)check0(__syscall2(SYS_kill, pid, sig));
