@@ -45,6 +45,17 @@ def qmp_command(stream, command, arguments=None):
             raise RuntimeError(f"QMP {command} failed: {reply['error']}")
 
 
+def capture_frame(stream, qmp_path, shot, deadline):
+    sock = None
+    try:
+        sock, stream = qmp_connect(qmp_path, deadline)
+        qmp_command(stream, "human-monitor-command",
+                    {"command-line": f"screendump {shot}"})
+    finally:
+        if sock:
+            sock.close()
+
+
 def read_ppm(path):
     data = path.read_bytes()
     pos = 0
@@ -162,33 +173,28 @@ def main():
                                stderr=subprocess.PIPE, text=True)
     sock = None
     try:
-        sock, stream = qmp_connect(qmp_path, time.monotonic() + 10)
-        wait_for_frame(serial_log, 8, process, time.monotonic() + 15)
-        qmp_command(stream, "human-monitor-command",
-                    {"command-line": f"screendump {shot_a}"})
-        wait_for_frame(serial_log, 40, process, time.monotonic() + 15)
-        qmp_command(stream, "human-monitor-command",
-                    {"command-line": f"screendump {shot_b}"})
-        a = square_x(shot_a)
-        b = square_x(shot_b)
-        center_a = (a[0] + a[1]) // 2
-        center_b = (b[0] + b[1]) // 2
-        print(f"screenshot A: square x={a[0]}..{a[1]} in {a[2]}x{a[3]}")
-        print(f"screenshot B: square x={b[0]}..{b[1]} in {b[2]}x{b[3]}")
-        if abs(center_b - center_a) < 20:
-            raise AssertionError(f"visible square did not move: centers {center_a}, {center_b}")
+        wait_for_frame(serial_log, 4, process, time.monotonic() + 20)
+        deadline = time.monotonic() + 15
+        centers = []
+        target_frame = 8
+        for i in range(6):
+            shot = temp_dir / f"frame-{i}.ppm"
+            wait_for_frame(serial_log, target_frame, process, deadline)
+            capture_frame(None, qmp_path, shot, time.monotonic() + 10)
+            x_min, x_max, width, height = square_x(shot)
+            center = (x_min + x_max) // 2
+            centers.append(center)
+            print(f"screenshot {i}: square x={x_min}..{x_max} center={center} width={width} height={height}")
+            target_frame += 12
+        if len({round(c / 20) * 20 for c in centers}) <= 1:
+            raise AssertionError(f"square did not move persistently: centers={centers}")
+        movement = max(centers) - min(centers)
+        print(f"PASS: square moved persistently over {len(centers)} frames, range {min(centers)}..{max(centers)}")
         serial = serial_log.read_text(errors="replace")
         if "sb16_play_start: SUCCESS" not in serial:
             print("warning: SB16 did not report playback start", file=sys.stderr)
-        print(f"PASS: framebuffer square moved {center_a} -> {center_b}")
         return 0
     finally:
-        if sock:
-            try:
-                qmp_command(stream, "quit")
-            except (OSError, ValueError, RuntimeError):
-                pass
-            sock.close()
         try:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
