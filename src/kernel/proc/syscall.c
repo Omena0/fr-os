@@ -1088,6 +1088,51 @@ static long sc_ftruncate(struct syscall_regs *r)
     return rc;
 }
 
+/* fchmod(2)/fchown(2): setattr on an open descriptor's inode. The (u32)-1
+ * sentinel means "leave unchanged", matching vfs_setattr_path. */
+static long sc_fchmod(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    u32 mode = (u32)arg1(r);
+    struct file *f;
+    struct vfs_inode *in;
+    long rc;
+
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    in = vfs_file_inode(f);
+    if (!in || !in->i_ops || !in->i_ops->setattr)
+        rc = -EINVAL;
+    else
+        rc = in->i_ops->setattr(in, mode & 07777, (u32)-1, (u32)-1);
+    file_put(f);
+    return rc;
+}
+
+static long sc_fchown(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    u32 uid = (u32)arg1(r);
+    u32 gid = (u32)arg2(r);
+    struct file *f;
+    struct vfs_inode *in;
+    long rc;
+
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    in = vfs_file_inode(f);
+    if (!in || !in->i_ops || !in->i_ops->setattr)
+        rc = -EINVAL;
+    else
+        rc = in->i_ops->setattr(in, (u32)-1, uid, gid);
+    file_put(f);
+    return rc;
+}
+
 static long sc_fcntl(struct syscall_regs *r)
 {
     struct task *t = caller();
@@ -2926,6 +2971,8 @@ void syscall_init(void)
     syscall_table[SYS_chown] = sc_chown;
     syscall_table[SYS_truncate] = sc_truncate;
     syscall_table[SYS_ftruncate] = sc_ftruncate;
+    syscall_table[SYS_fchmod] = sc_fchmod;
+    syscall_table[SYS_fchown] = sc_fchown;
     syscall_table[SYS_ioctl] = sc_ioctl;
     syscall_table[SYS_fcntl] = sc_fcntl;
     syscall_table[SYS_getdents] = sc_getdents;

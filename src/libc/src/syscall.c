@@ -214,9 +214,19 @@ int sys_chmod(const char *path, unsigned int mode)
     return (int)check0(__syscall2(SYS_chmod, (long)path, mode));
 }
 
+int sys_fchmod(int fd, unsigned int mode)
+{
+    return (int)check0(__syscall2(SYS_fchmod, fd, mode));
+}
+
 int sys_chown(const char *path, int uid, int gid)
 {
     return (int)check0(__syscall3(SYS_chown, (long)path, uid, gid));
+}
+
+int sys_fchown(int fd, int uid, int gid)
+{
+    return (int)check0(__syscall3(SYS_fchown, fd, uid, gid));
 }
 
 int sys_truncate(const char *path, long length)

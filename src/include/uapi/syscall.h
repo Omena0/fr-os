@@ -133,6 +133,9 @@
 #define SYS_epoll_create1 94u
 #define SYS_epoll_ctl    95u
 #define SYS_epoll_wait   96u
+/* fd-based file metadata: fchmod/fchown act on an open descriptor's inode. */
+#define SYS_fchmod       97u
+#define SYS_fchown       98u
 
 /* access(2) mode bits. */
 #define F_OK    0

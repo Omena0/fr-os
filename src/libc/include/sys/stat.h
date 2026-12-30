@@ -48,6 +48,8 @@ int fstat(int fd, struct stat *buf);
 int mkdir(const char *path, mode_t mode);
 int chmod(const char *path, mode_t mode);
 int chown(const char *path, uid_t owner, gid_t group);
+int fchmod(int fd, mode_t mode);
+int fchown(int fd, uid_t owner, gid_t group);
 int mknod(const char *path, mode_t mode, dev_t dev);
 
 #ifdef __cplusplus

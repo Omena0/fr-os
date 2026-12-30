@@ -1,10 +1,9 @@
 /*
  * stat.c - stat-family wrappers.
  *
- * fstat works today (the kernel fills its kstat). stat, lstat, mkdir, chmod
- * and chown call syscall numbers the kernel has assigned but not implemented;
- * they return ENOSYS and the kernel logs a NOT IMPLEMENTED warning, which is
- * the intended signal while those paths are being built.
+ * fstat, stat, lstat, mkdir, chmod, fchmod, chown and fchown all route
+ * through the kernel's VFS (the fd- and path-based variants resolve the
+ * same inode). from_kstat marshals the kernel kstat into the libc stat.
  */
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -17,7 +16,9 @@ extern int sys_lstat(const char *path, struct kstat *st);
 extern int sys_fstat(int fd, struct kstat *st);
 extern int sys_mkdir(const char *path, unsigned int mode);
 extern int sys_chmod(const char *path, unsigned int mode);
+extern int sys_fchmod(int fd, unsigned int mode);
 extern int sys_chown(const char *path, int uid, int gid);
+extern int sys_fchown(int fd, int uid, int gid);
 
 static int from_kstat(const struct kstat *k, struct stat *st)
 {
@@ -73,7 +74,17 @@ int chmod(const char *path, mode_t mode)
     return sys_chmod(path, mode);
 }
 
+int fchmod(int fd, mode_t mode)
+{
+    return sys_fchmod(fd, mode);
+}
+
 int chown(const char *path, uid_t owner, gid_t group)
 {
     return sys_chown(path, owner, group);
+}
+
+int fchown(int fd, uid_t owner, gid_t group)
+{
+    return sys_fchown(fd, owner, group);
 }

@@ -999,6 +999,32 @@ static int test_lstat_vs_stat(void) {
     return TEST_PASS;
 }
 
+/* ===== fd-based metadata ===== */
+
+static int test_fchmod_fchown(void) {
+    /* fchmod/fchown act on an open descriptor, so the mode and owner change
+     * without needing a path. */
+    long fd = syscall3(SYS_open, (long)"/tmp/fdattr", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/fdattr should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    TEST_ASSERT_EQ(syscall2(SYS_fchmod, fd, 0600), 0,
+                   "fchmod on the open fd should succeed");
+    TEST_ASSERT_EQ(syscall3(SYS_fchown, fd, 1000, 1000), 0,
+                   "fchown on the open fd should succeed");
+    syscall1(SYS_close, fd);
+
+    struct kstat st;
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/tmp/fdattr", (long)&st), 0,
+                   "stat /tmp/fdattr should succeed");
+    TEST_ASSERT_EQ(st.mode & 07777, 0600, "the mode changed via fchmod");
+    TEST_ASSERT_EQ(st.uid, 1000, "the uid changed via fchown");
+    TEST_ASSERT_EQ(st.gid, 1000, "the gid changed via fchown");
+    TEST_ASSERT_EQ(syscall2(SYS_fchmod, 999, 0600), -EBADF,
+                   "fchmod on a bad fd is EBADF");
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1074,6 +1100,7 @@ struct test_suite test_file_syscalls = {
         { "chmod_chown_truncate", test_chmod_chown_truncate, false },
         { "link_hard_link", test_link_hard_link, false },
         { "lstat_vs_stat", test_lstat_vs_stat, false },
+        { "fchmod_fchown", test_fchmod_fchown, false },
     },
-    .num_cases = 70,
+    .num_cases = 71,
 };
