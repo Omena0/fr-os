@@ -1,0 +1,82 @@
+# run.sh — Running Fr OS under QEMU
+
+`run.sh` boots `build/os.img` (and the second-disk filesystem image
+`build/fs.img`) under `qemu-system-x86_64`. It is the script `make run`,
+`make check`, and the host-side test harnesses all drive.
+
+## Usage
+
+```sh
+./run.sh                                   # interactive, kernel defaults
+./run.sh loglevel=0 postloglevel=0         # verbose kernel logging
+./run.sh init=hello                        # run a command after boot
+./run.sh init="hello arg"                  # values with spaces are quoted
+./run.sh --gdb loglevel=2                  # QEMU GDB stub on :1234
+RUN_TIMEOUT=15 ./run.sh init=gfx_sound_test
+make run RUN_CMD=hello                     # passes init=hello for you
+```
+
+Every positional argument is a word of the kernel command line. If
+`RUN_CMD` is set in the environment and no `init=`/`autorun=` argument is
+given, `init=$RUN_CMD` is appended. The kernel command line is delivered
+through QEMU's fw_cfg as the file `opt/fr-os/cmdline`; the kernel prints it
+in the boot banner.
+
+### Kernel command-line arguments
+
+| Argument | Meaning |
+|---|---|
+| `loglevel=N` | Minimum kernel log level while booting: 0 DEBUG (default), 1 INFO, 2 WARN, 3 ERROR, 4 FATAL |
+| `postloglevel=N` | Minimum kernel log level once PID 1 is up (default WARN) |
+| `init=CMD` | Command for init to run once after the banner (alias: `autorun=CMD`) |
+
+`init=CMD` replaces the old `/etc/autorun` file; `CMD` is split on whitespace
+with shell-style quoting.
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IMAGE` | `build/os.img` | Boot disk image |
+| `FS_IMAGE` | `build/fs.img` | Second disk (root filesystem); omitted if the file is missing |
+| `MEM` | `4G` | Guest RAM |
+| `SMP` | `1` | Guest CPUs (1 is required; see `sched_init`) |
+| `MACHINE` | `pc,acpi=off` | QEMU machine type (ACPI off: the kernel has no ACPI support) |
+| `LOG` | `build/serial.log` | Serial log destination (and `<LOG>.debug` for port 0xE9) |
+| `RUN_TIMEOUT` | unset | Seconds before a bounded non-interactive run stops QEMU; `0` or unset is interactive |
+| `DEBUG` | `0` | `1` enables run.sh diagnostics and tails the log |
+| `FORCE_TCG` | unset | Any value pins `-cpu max` (TCG) instead of KVM |
+| `HEADLESS` | unset | Any value forces `-display none` |
+| `AUDIO` | `1` | `0` omits the SB16 device |
+| `AUDIO_BACKEND` | `pa` | QEMU `-audiodev` backend (`pa`, `alsa`, `sdl`, `none`, ...) |
+| `RUN_CMD` | unset | Startup command passed as `init=` |
+| `BOOT_SMOKE_SERIAL_SOCKET` | unset | Put serial on a unix socket instead of stdio (used by `boot_smoke.py`) |
+
+## Behaviour
+
+- **Accelerator**: KVM with `-cpu host` when `/dev/kvm` is readable and
+  writable, otherwise TCG with `-cpu max`. `FORCE_TCG=1` pins TCG.
+- **Serial**: one COM1 chardev tees the guest's serial to both stdio and
+  `$LOG` via QEMU's `logfile=`. In `BOOT_SMOKE_SERIAL_SOCKET` mode the guest
+  serial is a unix socket instead.
+- **Display**: a window only when `HEADLESS` is unset and `DISPLAY` or
+  `WAYLAND_DISPLAY` is set. It uses SDL with guest GL disabled
+  (`-display sdl,gl=off`); the GTK backend on a Wayland-only session froze
+  its own menus while the guest animated. Otherwise `-display none`.
+- **Bounded runs** (`RUN_TIMEOUT=N`): QEMU runs in the background. A watchdog
+  writes `${LOG}.watchdog` before sending SIGTERM to QEMU, so the marker
+  distinguishes a timeout from a clean exit. run.sh then gives QEMU up to
+  five seconds to drain the serial chardev before reading the log. A timed
+  out run prints `run.sh: stopped after Ns` and exits 0; the serial log is
+  the verdict, not the exit code. An empty log prints an error to stderr.
+- **Signals**: SIGINT/SIGTERM stop QEMU with SIGTERM (never SIGKILL, which
+  truncates the serial log).
+
+SIGKILL is deliberately never used here: QEMU's chardev writes are
+asynchronous, and killing it loses the tail of the serial log, which reads
+as a hang at the last printed line rather than as a failure.
+
+`qemu-system-x86_64` receives the image drives, optional SB16, serial
+chardev, `-debugcon`, `-device VGA`, the display option, and (when kernel
+arguments are present) `-fw_cfg name=opt/fr-os/cmdline,string=...`. Additional
+QEMU arguments are not accepted as positionals; everything goes to the kernel.

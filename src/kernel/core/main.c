@@ -23,12 +23,14 @@
 #include <drivers/serial.h>
 #include <block.h>
 #include <fs.h>
+#include <fw_cfg.h>
 #include <drivers/ps2kbd.h>
 #include <cpu_features.h>
 #include <cpu_features.h>
 #include <gdt.h>
 #include <interrupt.h>
 #include <klog.h>
+#include <kstring.h>
 #include <ktime.h>
 #include <panic.h>
 #include <percpu.h>
@@ -138,51 +140,83 @@ void kmain(uint64_t bootinfo_phys)
     boot = *src;
 
     /*
-     * Parse kernel command line for loglevel=NNN, postloglevel=NNN, and init=CMD.
-     * loglevel (0..4): verbosity while booting (default DEBUG).
-     * postloglevel (0..4): verbosity once PID 1 is up (default WARN).
-     * init=CMD: command for init to run on startup (stored in init_cmdline).
+     * Kernel command line. The bootloader leaves cmdline empty; QEMU's
+     * fw_cfg "opt/fr-os/cmdline" file carries it instead (set by run.sh).
+     * Recognised parameters:
+     *   loglevel=N     verbosity during boot (0=DEBUG .. 4=FATAL, default DEBUG)
+     *   postloglevel=N verbosity once PID 1 is up (default WARN)
+     *   init=CMD       command for init to run on startup (also: autorun=CMD)
+     * Values may be double-quoted to include spaces.
      */
-    static klog_level_t boot_loglevel = KLOG_DEBUG;
-    static klog_level_t post_loglevel = KLOG_WARN;
     {
-        const char *cmd = boot.cmdline[0] ? boot.cmdline : "";
-        uint32_t off = 0;
-        while (cmd[off]) {
-            if (cmd[off] == 'l' && cmd[off+1] == 'o' && cmd[off+2] == 'g' &&
-                cmd[off+3] == 'l' && cmd[off+4] == 'e' && cmd[off+5] == 'v' &&
-                cmd[off+6] == 'e' && cmd[off+7] == 'l' && cmd[off+8] == '=') {
-                unsigned long v = 0;
-                off += 9;
-                while (cmd[off] >= '0' && cmd[off] <= '9') {
-                    v = v * 10 + (unsigned long)(cmd[off] - '0');
-                    off++;
+        char fwcmd[sizeof(boot.cmdline)];
+        size_t n = 0;
+
+        if (fw_cfg_read_file("opt/fr-os/cmdline", fwcmd, sizeof(fwcmd), &n) &&
+            n > 0)
+            memcpy(boot.cmdline, fwcmd, sizeof(boot.cmdline));
+    }
+
+    klog_level_t boot_loglevel = KLOG_DEBUG;
+    klog_level_t post_loglevel = KLOG_WARN;
+    {
+        const char *p = boot.cmdline;
+
+        while (*p) {
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (!*p)
+                break;
+
+            const char *key = p;
+
+            while (*p && *p != '=' && *p != ' ' && *p != '\t')
+                p++;
+            size_t klen = (size_t)(p - key);
+
+            if (*p != '=') {
+                while (*p && *p != ' ' && *p != '\t')
+                    p++;
+                continue;
+            }
+            p++;
+
+            char val[128];
+            size_t vlen = 0;
+
+            if (*p == '"') {
+                p++;
+                while (*p && *p != '"') {
+                    if (*p == '\\' && p[1])
+                        p++;
+                    if (vlen + 1 < sizeof(val))
+                        val[vlen++] = *p;
+                    p++;
                 }
-                if (v <= 4)
-                    boot_loglevel = (klog_level_t)v;
-            } else if (cmd[off] == 'p' && cmd[off+1] == 'o' && cmd[off+2] == 's' &&
-                       cmd[off+3] == 't' && cmd[off+4] == 'l' && cmd[off+5] == 'o' &&
-                       cmd[off+6] == 'g' && cmd[off+7] == 'l' && cmd[off+8] == 'e' &&
-                       cmd[off+9] == 'v' && cmd[off+10] == 'e' && cmd[off+11] == 'l' &&
-                       cmd[off+12] == '=') {
-                unsigned long v = 0;
-                off += 13;
-                while (cmd[off] >= '0' && cmd[off] <= '9') {
-                    v = v * 10 + (unsigned long)(cmd[off] - '0');
-                    off++;
-                }
-                if (v <= 4)
-                    post_loglevel = (klog_level_t)v;
-            } else if (cmd[off] == 'i' && cmd[off+1] == 'n' && cmd[off+2] == 'i' &&
-                       cmd[off+3] == 't' && cmd[off+4] == '=') {
-                off += 5;
-                uint32_t i = 0;
-                while (cmd[off] && cmd[off] != ' ' && i < sizeof(init_cmdline) - 1) {
-                    init_cmdline[i++] = cmd[off++];
-                }
-                init_cmdline[i] = '\0';
+                if (*p == '"')
+                    p++;
             } else {
-                off++;
+                while (*p && *p != ' ' && *p != '\t') {
+                    if (vlen + 1 < sizeof(val))
+                        val[vlen++] = *p;
+                    p++;
+                }
+            }
+            val[vlen] = '\0';
+
+            if (klen == 8 && strncmp(key, "loglevel", 8) == 0) {
+                unsigned long v = 0;
+
+                if (kstrtoul(val, &v, 10) == vlen && vlen > 0 && v <= 4)
+                    boot_loglevel = (klog_level_t)v;
+            } else if (klen == 12 && strncmp(key, "postloglevel", 12) == 0) {
+                unsigned long v = 0;
+
+                if (kstrtoul(val, &v, 10) == vlen && vlen > 0 && v <= 4)
+                    post_loglevel = (klog_level_t)v;
+            } else if ((klen == 4 && strncmp(key, "init", 4) == 0) ||
+                       (klen == 7 && strncmp(key, "autorun", 7) == 0)) {
+                strlcpy(init_cmdline, val, sizeof(init_cmdline));
             }
         }
     }

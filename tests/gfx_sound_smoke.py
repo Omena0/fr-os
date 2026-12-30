@@ -148,8 +148,6 @@ def main():
     shot_a = temp_dir / "frame-a.ppm"
     shot_b = temp_dir / "frame-b.ppm"
     shutil.copytree(fs_source, fs_root)
-    (fs_root / "etc").mkdir(exist_ok=True)
-    (fs_root / "etc/autorun").write_text("gfx_sound_test\n")
     subprocess.run([sys.executable, "tools/mkfs.py", str(fs_root), "--out",
                     str(fs_image), "--size-mb", "64"], check=True)
 
@@ -173,6 +171,7 @@ def main():
         "-m", "1024", "-smp", "1", "-machine", "pc,acpi=off",
         "-no-reboot", *machine_args, "-device", "VGA", "-display", "none",
         "-device", "sb16,iobase=0x220,irq=5,dma=1,audiodev=snd0",
+        "-fw_cfg", "name=opt/fr-os/cmdline,string=init=gfx_sound_test",
         "-chardev", f"file,id=ser0,path={serial_log}", "-serial", "chardev:ser0",
         "-qmp", f"unix:{qmp_path},server=on,wait=off",
     ]

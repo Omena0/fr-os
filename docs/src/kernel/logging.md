@@ -14,7 +14,7 @@ The kernel logging system (`klog`) provides structured, level-filtered log outpu
 | `KLOG_ERROR` | 3 | Errors that affect functionality |
 | `KLOG_PANIC` | 4 | Used by the panic system; bypasses filters |
 
-The minimum log level is configurable at boot time via the kernel command line (`loglevel=N`).
+The minimum log level is configurable at boot time via the kernel command line (`loglevel=N` while booting, `postloglevel=N` once PID 1 is up). With `run.sh` these are positional arguments, for example `./run.sh loglevel=0 postloglevel=0`; see [`run-script.md`](../build/run-script.md).
 
 ## API
 

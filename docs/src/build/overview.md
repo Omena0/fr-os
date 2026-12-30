@@ -46,5 +46,6 @@ build/
 | [toolchain.md](toolchain.md) | Cross-compiler setup |
 | [makefile-structure.md](makefile-structure.md) | Makefile layout and targets |
 | [qemu-setup.md](qemu-setup.md) | QEMU configuration and flags |
+| [run-script.md](run-script.md) | `run.sh`: options, kernel command-line arguments, display and timeout behaviour |
 | [cross-compilation.md](cross-compilation.md) | Sysroot and cross-compilation details |
 | [testing.md](testing.md) | Unit and integration testing |

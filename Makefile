@@ -344,23 +344,14 @@ $(FS_DIR)/bin/%: $(BUILD)/%.elf
 	@mkdir -p $(dir $@)
 	cp -f $< $@
 
-# RUN_CMD: a command to run automatically after boot. If set, the command is
-# written to filesystem/etc/autorun before building the filesystem image, and
-# init will execute it on startup.
+# RUN_CMD: a command to run automatically after boot. It is passed to run.sh as
+# the kernel argument init=CMD (see docs/src/build/run-script.md).
 RUN_CMD := $(strip $(RUN_CMD))
 
 # Pack the tree into the raw image QEMU exposes as the second IDE disk.
 $(FS_IMAGE): $(FS_BIN) $(FS_SOURCES) tools/mkfs.py
 	@mkdir -p $(dir $@)
-	@if [ -n "$(RUN_CMD)" ]; then \
-		mkdir -p $(FS_DIR)/etc; \
-		printf '%s\n' "$(RUN_CMD)" > $(FS_DIR)/etc/autorun; \
-		echo "mkfs: writing RUN_CMD to $(FS_DIR)/etc/autorun"; \
-	fi
 	python3 tools/mkfs.py $(FS_DIR) --out $@ --size-mb 64
-	@if [ -n "$(RUN_CMD)" ]; then \
-		rm -f $(FS_DIR)/etc/autorun; \
-	fi
 
 # ----------------------------------------------------------------- top level --
 
@@ -485,19 +476,10 @@ frscript-smoke: $(BUILD)/os-frscript.img
 	@FR_TMPDIR=$(BUILD) BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-frscript.img --run-command frhello
 	@echo "=== frscript smoke complete ==="
 
-# The normal filesystem autoruns a game from /etc/autorun. Runtime tests
-# need PID 1 to return to its command loop so boot_smoke.py can inject
-# "runtime-tests"; use an otherwise identical root image with autorun removed.
-$(BUILD)/fs-runtime.img: $(FS_IMAGE) tools/mkfs.py
-	@rm -rf $(BUILD)/filesystem-runtime
-	cp -a $(FS_DIR) $(BUILD)/filesystem-runtime
-	rm -f $(BUILD)/filesystem-runtime/etc/autorun
-	python3 tools/mkfs.py $(BUILD)/filesystem-runtime --out $@ --size-mb 64
-
 .PHONY: test-runtime
-test-runtime: $(BUILD)/os-runtime.img build/test-runner $(BUILD)/fs-runtime.img
+test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
 	@echo "=== Booting runtime tests ==="
-	@FR_TMPDIR=$(BUILD) AUDIO=0 FS_IMAGE=$(BUILD)/fs-runtime.img BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
+	@FR_TMPDIR=$(BUILD) AUDIO=0 FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
 	@echo "=== Runtime tests complete ==="
 
 .PHONY: check
@@ -580,11 +562,11 @@ clean:
 
 .PHONY: run
 run: $(DISK) $(FS_IMAGE)
-	./run.sh
+	./run.sh $(if $(RUN_CMD),init="$(RUN_CMD)")
 
 .PHONY: run-gdb
 run-gdb: $(DISK) $(FS_IMAGE)
-	./run.sh --gdb
+	./run.sh --gdb $(if $(RUN_CMD),init="$(RUN_CMD)")
 
 .PHONY: help
 help:

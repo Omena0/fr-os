@@ -84,6 +84,12 @@ make help       # every target and the boot-smoke environment variables
 make frscript-smoke  # compile frscript's fr-os hello, boot it, run it
 ```
 
+`./run.sh` positional arguments are kernel command-line words (passed via QEMU
+fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
+`loglevel=`, `postloglevel=` and `init=`/`autorun=`. There is no `/etc/autorun`
+file. See `docs/src/build/run-script.md` for run.sh's environment variables and
+behaviour.
+
 `make check` runs, in order: `verify-isa-test`, `boot-smoke`, `test-harnesses`
 and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
