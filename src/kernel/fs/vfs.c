@@ -446,7 +446,12 @@ int vfs_dirfd_base(int dirfd, struct vfs_dentry **base)
 
     if (!f)
         return -EBADF;
-    if (!vfs_file_is_fs(f) || !f->dentry) {
+    if (!vfs_file_is_fs(f) || !f->dentry || !f->dentry->d_inode) {
+        file_put(f);
+        return -ENOTDIR;
+    }
+    /* POSIX: the dirfd must refer to a directory. */
+    if (!(f->dentry->d_inode->mode & VFS_IFDIR)) {
         file_put(f);
         return -ENOTDIR;
     }

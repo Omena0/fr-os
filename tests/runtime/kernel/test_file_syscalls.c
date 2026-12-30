@@ -1094,6 +1094,23 @@ static int test_fstatat(void) {
     return TEST_PASS;
 }
 
+static int test_dirfd_errors(void) {
+    /* A plain file fd used as a dirfd is ENOTDIR, not EBADF. */
+    struct kstat st;
+    long ff = syscall3(SYS_open, (long)"/tmp/nodir", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(ff >= 0, "create /tmp/nodir should succeed");
+    if (ff < 0)
+        return TEST_PASS;
+    TEST_ASSERT_EQ(syscall4(SYS_fstatat, ff, (long)"x", (long)&st, 0),
+                   -ENOTDIR, "fstatat with a non-directory dirfd is ENOTDIR");
+    long o = syscall4(SYS_openat, ff, (long)"x", O_RDONLY, 0);
+    TEST_ASSERT_EQ(o, -ENOTDIR, "openat with a non-directory dirfd is ENOTDIR");
+    TEST_ASSERT_EQ(syscall4(SYS_fstatat, 999, (long)"x", (long)&st, 0),
+                   -EBADF, "fstatat with a bad dirfd is EBADF");
+    syscall1(SYS_close, ff);
+    return TEST_PASS;
+}
+
 /* ===== dirfd-relative open ===== */
 
 static int test_openat(void) {
@@ -1302,9 +1319,10 @@ struct test_suite test_file_syscalls = {
         { "fchmod_fchown", test_fchmod_fchown, false },
         { "fchdir", test_fchdir, false },
         { "fstatat", test_fstatat, false },
+        { "dirfd_errors", test_dirfd_errors, false },
         { "openat", test_openat, false },
         { "pread_pwrite", test_pread_pwrite, false },
         { "readv_writev", test_readv_writev, false },
     },
-    .num_cases = 76,
+    .num_cases = 77,
 };
