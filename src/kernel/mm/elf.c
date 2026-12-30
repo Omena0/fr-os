@@ -28,11 +28,7 @@
 #include <task.h>
 #include <process.h>
 
-#define ELF_LOG(level, ...)                                   \
-    do {                                                      \
-        if ((level) >= klog_runtime_level)                    \
-            klog_emit((level), "elf", __VA_ARGS__);           \
-    } while (0)
+KLOG_SUBSYSTEM("elf");
 
 /* ------------------------------------------------------------- on-disk ------- */
 
@@ -293,7 +289,7 @@ static int elf_load_tls(struct address_space *mm, const u8 *base, u64 offset,
     mm->tls_ptr = tp;
     mm->tls_size = memsz;
 
-    ELF_LOG(KLOG_INFO,
+    klog(KLOG_INFO,
         "loaded TLS block [%#lx,%#lx) %lu bytes initialised, tp %#lx (p_align %#lx)",
         start, start + memsz, (unsigned long)filesz,
         (unsigned long)mm->tls_ptr, (unsigned long)align);
@@ -611,7 +607,7 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
     if (mm->tls_ptr > mm->end_data)
         mm->end_data = mm->tls_ptr;
 
-    ELF_LOG(KLOG_INFO, "loaded ELF entry %#lx phdr %#lx count %u [%#lx,%#lx)",
+    klog(KLOG_INFO, "loaded ELF entry %#lx phdr %#lx count %u [%#lx,%#lx)",
         out->entry, out->phdr_vaddr, out->phdr_count, min_vaddr, max_vaddr);
     return 0;
 }

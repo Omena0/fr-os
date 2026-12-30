@@ -51,11 +51,7 @@
 #include <drivers/ps2mouse.h>
 #include <drivers/ps2kbd.h>
 
-#define SYSCALL_LOG(level, ...)                                              \
-    do {                                                               \
-        if ((level) >= klog_runtime_level)                         \
-            klog_emit((level), "syscall", __VA_ARGS__);         \
-    } while (0)
+KLOG_SUBSYSTEM("syscall");
 
 struct syscall_cpu syscall_cpus[MAX_CPUS];
 
@@ -2202,7 +2198,7 @@ long syscall_dispatch(struct syscall_regs *regs)
 
     if (regs->rax >= SYSCALL_MAX) {
         struct task *t = current_task();
-        SYSCALL_LOG(KLOG_WARN, "unknown syscall %llu from pid %u (%s): out of range, returning ENOSYS",
+        klog(KLOG_WARN, "unknown syscall %llu from pid %u (%s): out of range, returning ENOSYS",
                     (unsigned long long)regs->rax, t ? t->pid : 0, t ? t->comm : "?");
         return -ENOSYS;
     }
@@ -2211,7 +2207,7 @@ long syscall_dispatch(struct syscall_regs *regs)
 
     if (!fn) {
         struct task *t = current_task();
-        SYSCALL_LOG(KLOG_WARN, "NOT IMPLEMENTED: syscall %llu requested by pid %u (%s), returning ENOSYS",
+        klog(KLOG_WARN, "NOT IMPLEMENTED: syscall %llu requested by pid %u (%s), returning ENOSYS",
                     (unsigned long long)regs->rax, t ? t->pid : 0, t ? t->comm : "?");
         return -ENOSYS;
     }
@@ -2370,6 +2366,6 @@ void syscall_init(void)
     syscall_cpus[this_cpu_id()].ret_to_user = 1;
     syscall_set_kernel_stack(task_bootstrap_stack_top());
 
-    SYSCALL_LOG(KLOG_INFO, "syscall entry installed at %#lx",
+    klog(KLOG_INFO, "syscall entry installed at %#lx",
             (u64)syscall_entry);
 }

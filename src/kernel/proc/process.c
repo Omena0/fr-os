@@ -39,11 +39,7 @@
 #include <uapi/errno.h>
 #include "console.h"
 
-#define PROC_LOG(level, ...)                                                 \
-    do {                                                               \
-        if ((level) >= klog_runtime_level)                         \
-            klog_emit((level), "process", __VA_ARGS__);        \
-    } while (0)
+KLOG_SUBSYSTEM("process");
 
 /*
  * The user half of the address space. Anything at or above this is either
@@ -1521,7 +1517,7 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
          * start, so it is written first, where it survives whatever the
          * teardown does next.
          */
-        PROC_LOG(KLOG_ERROR, "exec: elf_load failed: %d", r);
+        klog(KLOG_ERROR, "exec: elf_load failed: %d", r);
         mm_put(new_mm);
         return r;
     }
@@ -1537,7 +1533,7 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
                (virt_addr_t)USER_STACK_TOP,
                VM_READ | VM_WRITE | VM_USER, VM_ANON);
     if (r < 0) {
-        PROC_LOG(KLOG_ERROR, "exec: stack VMA failed: %d", r);
+        klog(KLOG_ERROR, "exec: stack VMA failed: %d", r);
         mm_put(new_mm);
         return r;
     }
@@ -1545,7 +1541,7 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
 
     r = build_user_stack(new_mm, argv, envp, &info, &sp);
     if (r < 0) {
-        PROC_LOG(KLOG_ERROR, "exec: user stack failed: %d", r);
+        klog(KLOG_ERROR, "exec: user stack failed: %d", r);
         mm_put(new_mm);
         return r;
     }
@@ -1555,7 +1551,7 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
      * it was -- the same property every other failure above preserves. */
     r = exec_thread_pointer_ok(new_mm);
     if (r < 0) {
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "exec: refusing thread pointer %#lx for a %lu-byte "
              "TLS block: %d", (unsigned long)new_mm->tls_ptr,
              (unsigned long)new_mm->tls_size, r);
@@ -1628,7 +1624,7 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
      * lookup has already reduced the path to the one name that identifies
      * the entry, and that is the name that was actually matched.
      */
-    PROC_LOG(KLOG_INFO,
+    klog(KLOG_INFO,
          "exec: \"%s\" for \"%s\" entry %#lx sp %#lx, thread pointer "
          "%#lx for a %lu-byte TLS block",
          name, t->comm, (unsigned long)t->user_rip,
@@ -1822,7 +1818,7 @@ static const unsigned char *initrd_find_program(const void *blob,
         int found = 0;
 
         if (total > blob_size || total < INITRD_HEADER_SIZE) {
-            PROC_LOG(KLOG_FATAL,
+            klog(KLOG_FATAL,
                  "initrd total_len %lu exceeds blob %lu",
                  total, blob_size);
             return NULL;
@@ -1862,13 +1858,13 @@ static const unsigned char *initrd_find_program(const void *blob,
         payload = pos;
 
         if (!found) {
-            PROC_LOG(KLOG_DEBUG,
+            klog(KLOG_DEBUG,
                  "initrd has no entry named \"%.*s\" (%lu bytes)",
                  (int)name_len, name, blob_size);
             return NULL;
         }
         if (off + size > total) {
-            PROC_LOG(KLOG_FATAL,
+            klog(KLOG_FATAL,
                  "initrd \"init\" payload out of range: off %lu size %lu",
                  off, size);
             return NULL;
@@ -1894,7 +1890,7 @@ struct task *process_create_init(void)
 
     t = task_alloc("init", NULL);
     if (!t) {
-        PROC_LOG(KLOG_FATAL, "cannot allocate the init task");
+        klog(KLOG_FATAL, "cannot allocate the init task");
         return NULL;
     }
 
@@ -1908,7 +1904,7 @@ struct task *process_create_init(void)
      * the link fails rather than producing a kernel that boots to a panic.
      */
     if (init_image_size == 0) {
-        PROC_LOG(KLOG_FATAL, "no init image linked into the kernel");
+        klog(KLOG_FATAL, "no init image linked into the kernel");
         task_put(t);
         return NULL;
     }
@@ -1925,7 +1921,7 @@ struct task *process_create_init(void)
     }
 
     if (exec_load_and_run(t, elf, elf_size, "init", argv, envp) < 0) {
-        PROC_LOG(KLOG_FATAL, "cannot load the init image");
+        klog(KLOG_FATAL, "cannot load the init image");
         task_put(t);
         return NULL;
     }
@@ -1952,7 +1948,7 @@ struct task *process_create_init(void)
     t->state = TASK_NEW;
 
     sched_add(t);
-    PROC_LOG(KLOG_INFO, "init task created, entry %#lx", t->user_rip);
+    klog(KLOG_INFO, "init task created, entry %#lx", t->user_rip);
     return t;
 }
 
@@ -1999,7 +1995,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     long n;
 
     if (!t || !t->mm) {
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "execve: called by a task with no address space");
         return -ESRCH;
     }
@@ -2007,7 +2003,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     n = copy_string_from_user(kpath, path, sizeof(kpath));
     if (n < 0) {
         /* No path in the message: see the note above. */
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "execve: pid %u path is not a readable user string: %ld",
              t->pid, n);
         return (int)n;
@@ -2039,7 +2035,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     prog_len = strlen(prog);
 
     if (prog_len == 0) {
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "execve: pid %u asked for \"%s\", which names no program",
              t->pid, kpath);
         return -ENOENT;
@@ -2060,7 +2056,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     n = count_user_strings(argv, &argv_buf[0][0], kargv, MAX_EXEC_ARGS,
                    MAX_EXEC_ARGS * MAX_ARG_LEN, &used);
     if (n < 0) {
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "execve: pid %u \"%s\" argv is unreadable or too long: "
              "%ld", t->pid, kpath, n);
         return n;
@@ -2075,7 +2071,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     n = count_user_strings(envp, &envp_buf[0][0], kenvp, MAX_EXEC_ARGS,
                    MAX_EXEC_ARGS * MAX_ARG_LEN, &used);
     if (n < 0) {
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "execve: pid %u \"%s\" envp is unreadable or too long: "
              "%ld", t->pid, kpath, n);
         return n;
@@ -2156,7 +2152,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
         /* exec_load_and_run() logs the stage that failed; this line adds
          * the two things it has no way to know -- who asked, and for
          * what -- so the pair reads as a cause rather than a symptom. */
-        PROC_LOG(KLOG_ERROR,
+        klog(KLOG_ERROR,
              "execve: pid %u \"%s\" failed to load: %ld",
              t->pid, kpath, n);
         if (t->mm == old_mm)

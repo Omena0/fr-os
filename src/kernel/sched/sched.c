@@ -29,13 +29,7 @@
 #include <syscall.h>
 #include <signals.h>
 
-/* klog.h's KLOG_SUBSYSTEM macro collides with its own extern declaration of the
- * same name, so the subsystem tag is passed explicitly. */
-#define SCHED_LOG(level, ...)                                                \
-    do {                                                               \
-        if ((level) >= klog_runtime_level)                         \
-            klog_emit((level), "sched", __VA_ARGS__);          \
-    } while (0)
+KLOG_SUBSYSTEM("sched");
 
 /*
  * Pointers, not the run queues themselves. A struct runqueue is about 1.9 KiB
@@ -1910,7 +1904,7 @@ void sched_init(void)
     syscall_set_kernel_stack((void *)((u64)idle->kernel_stack +
                       TASK_KERNEL_STACK_SIZE));
 
-    SCHED_LOG(KLOG_INFO, "scheduler up on cpu %u, idle task pid 0", cpu);
+    klog(KLOG_INFO, "scheduler up on cpu %u, idle task pid 0", cpu);
 }
 
 __noreturn void sched_start(void)
