@@ -683,13 +683,29 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
          * the children, so this closes the window.
          */
         if (!reaped && !(options & WNOHANG)) {
+            /*
+             * A pending, unblocked signal with an action interrupts the
+             * wait, exactly as it interrupts a nanosleep. Check before and
+             * again after publishing the block so a signal that arrives in
+             * that window cannot be lost: signal_send() wakes a TASK_BLOCKED
+             * task, so if the signal won the race the state below is set and
+             * the pending bit is already visible here, so we never actually
+             * sleep.
+             */
             me->state = TASK_BLOCKED;
             sched_remove(me);
+            if (signal_has_unblocked_action(me)) {
+                me->state = TASK_RUNNING;
+                spinlock_unlock_irqrestore(&task_all_lock, flags);
+                return -EINTR;
+            }
             spinlock_unlock_irqrestore(&task_all_lock, flags);
             klog_emit(KLOG_DEBUG, "process", "wait4: blocking, pid=%li child_pid=%ld",
                       pid, (long)me->pid);
             schedule();
             klog_emit(KLOG_DEBUG, "process", "wait4: unblocked");
+            if (signal_has_unblocked_action(me))
+                return -EINTR;
             continue;
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);

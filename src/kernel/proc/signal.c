@@ -128,8 +128,17 @@ void signal_send(struct task *t, int sig)
     if (!t || !sig_in_range(sig))
         return;
     __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
-    if (signal_has_unblocked_action(t))
-        sched_interrupt_sleep(t);
+    if (signal_has_unblocked_action(t)) {
+        if (t->sleeping) {
+            sched_interrupt_sleep(t);
+        } else if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED) {
+            /* A syscall blocked without a sleep slot (wait4, a tty read)
+             * must be woken so it can check the pending signal and return
+             * EINTR. The task re-checks its own wait condition after a
+             * spurious wake, so waking it here cannot lose an event. */
+            sched_wake(t);
+        }
+    }
 }
 
 void process_deliver_signal(int signo, struct interrupt_frame *frame)

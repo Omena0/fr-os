@@ -414,6 +414,55 @@ static int test_nanosleep_interrupted_by_signal(void) {
     return TEST_PASS;
 }
 
+static int test_wait4_interrupted_by_signal(void) {
+    pid_t sender;
+    pid_t victim;
+    int status = 0;
+    long ret;
+
+    /* The waiter (this process) must be interrupted by SIGUSR1 while blocked
+     * in wait4. A sender child signals us, and a victim child stays alive so
+     * the wait has something real to block on. */
+    TEST_ASSERT_EQ(install_count_handler(SIGUSR1), 0,
+                   "installing a handler should succeed");
+
+    victim = (pid_t)syscall1(SYS_fork, 0);
+    TEST_ASSERT(victim >= 0, "fork should not fail");
+    if (victim == 0) {
+        struct timespec req = { 1, 0 };
+
+        nanosleep(&req, NULL);
+        syscall1(SYS_exit, 42);
+    }
+
+    sender = (pid_t)syscall1(SYS_fork, 0);
+    TEST_ASSERT(sender >= 0, "fork should not fail");
+    if (sender == 0) {
+        struct timespec delay = { 0, 50000000 };
+
+        nanosleep(&delay, NULL);
+        kill(getppid(), SIGUSR1);
+        syscall1(SYS_exit, 0);
+    }
+
+    ret = syscall4(SYS_wait4, -1, (long)&status, 0, 0);
+    TEST_ASSERT_EQ(ret, -EINTR,
+                   "wait4 should return EINTR when woken by a signal");
+    TEST_ASSERT_EQ(sig_hits, 1, "the handler should have run once");
+
+    /* Reap both children. The sender is already a zombie; the victim exits
+     * after its one-second sleep. */
+    TEST_ASSERT_EQ(syscall4(SYS_wait4, -1, (long)&status, 0, 0), sender,
+                   "wait4 should reap the sender next");
+    TEST_ASSERT_EQ(syscall4(SYS_wait4, victim, (long)&status, 0, 0), victim,
+                   "wait4 should reap the victim");
+    TEST_ASSERT(WIFEXITED(status), "the victim should exit normally");
+    TEST_ASSERT_EQ(WEXITSTATUS(status), 42, "the victim should exit 42");
+
+    restore_default(SIGUSR1);
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -507,7 +556,13 @@ static int test_kill_other_process_handler(void) {
         kill(parent, SIGUSR2);
         syscall1(SYS_exit, 0);
     }
-    TEST_ASSERT_EQ(syscall4(SYS_wait4, pid, (long)&wstatus, 0, 0), pid, "wait4 should return the child");
+    /* The child's SIGUSR2 interrupts the blocking wait4 with EINTR (wait4 is
+     * interruptible), so retry until the child is actually reaped. */
+    long wr;
+    do {
+        wr = syscall4(SYS_wait4, pid, (long)&wstatus, 0, 0);
+    } while (wr == -EINTR);
+    TEST_ASSERT_EQ(wr, pid, "wait4 should return the child");
     TEST_ASSERT_EQ(sig_hits, 1, "a signal sent from another process should run the handler once");
     restore_default(SIGUSR2);
     return TEST_PASS;
@@ -826,6 +881,7 @@ struct test_suite test_process_syscalls = {
         { "fork_basic", test_fork_basic, false },
         { "tkill_self_and_errors", test_tkill_self_and_errors, false },
         { "nanosleep_interrupted_by_signal", test_nanosleep_interrupted_by_signal, false },
+        { "wait4_interrupted_by_signal", test_wait4_interrupted_by_signal, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -886,5 +942,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 62,
+    .num_cases = 63,
 };

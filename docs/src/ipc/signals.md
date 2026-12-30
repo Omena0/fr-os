@@ -112,9 +112,10 @@ Not implemented yet, so the sections above are not yet true for these:
   and the old mask. It has no `sigframe.sa`, `siginfo_t`, `ucontext_t` or guard
   word, so `SA_SIGINFO` handlers receive no `siginfo_t`.
 - **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
-  remaining interval, and delivers the handler. Blocking console `read` and
-  `wait4` are not yet woken by signals; those calls still see a signal only
-  after their wait condition completes.
+  remaining interval, and delivers the handler. A blocking `wait4` is now woken
+  by a signal and returns `EINTR` (a caught signal interrupts the wait, as in
+  POSIX without `SA_RESTART`). A blocking console `read` is not yet woken by
+  signals; it still sees a signal only after its wait condition completes.
 - **`sigaltstack`, `SA_ONSTACK`.** Handlers always run on the interrupted stack.
 - **Job control.** Stop and continue are not implemented.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
