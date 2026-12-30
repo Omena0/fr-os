@@ -39,6 +39,11 @@ struct sig_saved {
 };
 #define SIG_FRAME_BYTES 112     /* >= sizeof(struct sig_saved), 16-aligned */
 
+/* SA_SIGINFO stages a struct siginfo_t and an unsigned context below the saved
+ * frame in the same stack region. Both are 16-aligned and fixed-size. */
+#define SIG_INFO_BYTES 32       /* == sizeof(struct siginfo_t), rounded up */
+#define SIG_UC_BYTES   128      /* opaque ucontext placeholder, 16-aligned */
+
 /* The RFLAGS bits a user program may choose: CF PF AF ZF SF TF DF OF. IF is
  * forced on, and IOPL, NT, AC, ID and the rest stay as the kernel set them. */
 #define RFLAGS_USER_MASK 0xDD5ULL
@@ -151,14 +156,17 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
                 struct sig_regs *r)
 {
     struct sig_saved s;
+    struct siginfo_t info;
     u64 handler = ka->sa_handler;
     u64 restorer = ka->sa_restorer;
-    u64 base, top, frame, entry_sp;
+    u64 base, top, frame, entry_sp, info_addr, uc_addr;
     bool on_alt = false;
+    bool with_info = (ka->sa_flags & SA_SIGINFO) != 0;
+    u64 extra = with_info ? (SIG_INFO_BYTES + SIG_UC_BYTES) : 0;
 
     if (!(ka->sa_flags & SA_RESTORER) || restorer == 0)
         sig_terminate(t, SIGSEGV);
-    if (*r->rsp < SIG_RED_ZONE + SIG_FRAME_BYTES + 8)
+    if (*r->rsp < SIG_RED_ZONE + SIG_FRAME_BYTES + 8 + extra)
         sig_terminate(t, SIGSEGV);
 
     /* SA_ONSTACK runs the handler on the task's alternate stack when it is
@@ -172,10 +180,25 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
         on_alt = true;
     }
     top = (base - SIG_RED_ZONE) & ~0xFULL;
-    frame = top - SIG_FRAME_BYTES;
+
+    /* Frame layout, lowest address first: the return address slot the handler
+     * is entered with, the saved context above it, and for SA_SIGINFO the
+     * siginfo_t and ucontext above that. The handler's entry point is the
+     * lowest byte of the block, so nothing the handler pushes can reach the
+     * staged siginfo/ucontext, and - critically - the ucontext region can
+     * never overlap the restorer slot at entry_sp. */
+    if (with_info) {
+        uc_addr = top - SIG_UC_BYTES;
+        info_addr = uc_addr - SIG_INFO_BYTES;
+        frame = info_addr - SIG_FRAME_BYTES;
+    } else {
+        frame = top - SIG_FRAME_BYTES;
+    }
     entry_sp = frame - 8;
     if (on_alt) {
-        if (frame < t->ss_sp || entry_sp < t->ss_sp)
+        u64 bottom = frame;
+
+        if (bottom < t->ss_sp || entry_sp < t->ss_sp)
             sig_terminate(t, SIGSEGV);
         t->ss_flags |= SS_ONSTACK;
     }
@@ -202,6 +225,21 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     if (copy_to_user(entry_sp, &restorer, sizeof(restorer)) < 0)
         sig_terminate(t, SIGSEGV);
 
+    if (with_info) {
+        u8 zero_uc[SIG_UC_BYTES] = { 0 };
+
+        memset(&info, 0, sizeof(info));
+        info.si_signo = sig;
+        info.si_errno = 0;
+        info.si_code = SI_USER;
+        info.si_pid = 0;   /* no per-signal sender data yet: queued signals
+                            * (rt_sigqueueinfo) will carry it */
+        info.si_uid = 0;
+        if (copy_to_user(info_addr, &info, sizeof(info)) < 0 ||
+            copy_to_user(uc_addr, zero_uc, sizeof(zero_uc)) < 0)
+            sig_terminate(t, SIGSEGV);
+    }
+
     t->sig_mask |= ka->sa_mask;
     if (!(ka->sa_flags & SA_NODEFER))
         t->sig_mask |= SIG_BIT(sig);
@@ -213,8 +251,8 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     *r->rsp = entry_sp;
     *r->rip = handler;
     *r->rdi = (u64)sig;
-    *r->rsi = 0;
-    *r->rdx = 0;
+    *r->rsi = with_info ? info_addr : 0;
+    *r->rdx = with_info ? uc_addr : 0;
     *r->rcx = handler;
     *r->rflags &= ~RFLAGS_DF;
 }

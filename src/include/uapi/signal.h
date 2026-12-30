@@ -93,4 +93,22 @@ struct sigaltstack {
 
 typedef struct sigaltstack stack_t;
 
+/* Codes for siginfo_t.si_code. */
+#define SI_USER     0      /* kill(2), raise(2) */
+#define SI_QUEUE    -1     /* rt_sigqueueinfo / sigqueue */
+#define SI_TKILL    -2     /* tkill(2) */
+
+struct siginfo_t {
+    int      si_signo;   /* signal number */
+    int      si_errno;   /* errno value, if any */
+    int      si_code;    /* SI_USER / SI_QUEUE / SI_TKILL, or a fault code */
+    int      si_pid;     /* sending process id */
+    int      si_uid;     /* real uid of the sender */
+    int      si_overrun; /* timer overrun count, unused here */
+    union {
+        void *si_ptr;
+        int   si_int;
+    } si_value;          /* value carried by a queued signal */
+};
+
 #endif /* UAPI_SIGNAL_H */

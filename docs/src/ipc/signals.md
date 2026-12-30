@@ -105,6 +105,11 @@ What exists today, measured against the sections above:
   restorer, which issues `rt_sigreturn`. The handler's signal is blocked during
   the call unless `SA_NODEFER`; `sa_mask` is added to the mask; `SA_RESETHAND`
   restores the default disposition on entry.
+- **SA_SIGINFO.** With `SA_SIGINFO` the handler receives three arguments —
+  the signal number, a pointer to a `siginfo_t` (with `si_signo` and
+  `si_code` filled, `si_code == SI_USER` for `kill`/`raise`), and a pointer to
+  an opaque context. `si_pid`/`si_uid` are left zero until queued signals
+  carry sender data.
 - **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
   remaining interval, and delivers the handler. A blocking `wait4` is woken by a
   signal and returns `EINTR` (a caught signal interrupts the wait, as in POSIX
@@ -119,8 +124,8 @@ What exists today, measured against the sections above:
 Not implemented yet, so the sections above are not yet true for these:
 
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
-  and the old mask. It has no `sigframe.sa`, `siginfo_t`, `ucontext_t` or guard
-  word, so `SA_SIGINFO` handlers receive no `siginfo_t`.
+  and the old mask, plus (for `SA_SIGINFO`) a staged `siginfo_t` and an opaque
+  context. It has no `sigframe.sa`, `ucontext_t` fields or guard word.
 - **Job control.** Stop and continue are not implemented.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
   is a single pending bit, and `siginfo_t.si_value` does not exist.

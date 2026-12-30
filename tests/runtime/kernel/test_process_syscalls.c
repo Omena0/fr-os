@@ -599,6 +599,45 @@ static int test_sigaltstack_runs_on_alt(void)
     return TEST_PASS;
 }
 
+static volatile int info_hits;
+static volatile int info_signo;
+static volatile int info_code;
+
+static void siginfo_handler(int sig, struct siginfo_t *info, void *uctx)
+{
+    (void)sig;
+    (void)uctx;
+    info_signo = info->si_signo;
+    info_code = info->si_code;
+    info_hits++;
+}
+
+static int test_siginfo_handlers(void) {
+    struct sigaction act;
+
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = (sighandler_t)(uintptr_t)(void *)siginfo_handler;
+    act.sa_flags = SA_SIGINFO;
+    sigemptyset(&act.sa_mask);
+    TEST_ASSERT_EQ(sigaction(SIGUSR2, &act, 0), 0,
+                   "installing an SA_SIGINFO handler should succeed");
+
+    info_hits = 0;
+    info_signo = 0;
+    info_code = 0;
+    TEST_ASSERT_EQ(raise(SIGUSR2), 0, "raise should deliver the signal");
+    TEST_ASSERT_EQ(info_hits, 1, "the SA_SIGINFO handler should run once");
+    TEST_ASSERT_EQ(info_signo, SIGUSR2,
+                   "siginfo.si_signo should be the delivered signal");
+    TEST_ASSERT_EQ(info_code, SI_USER,
+                   "siginfo.si_code should report a user-space sender");
+
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = SIG_DFL;
+    TEST_ASSERT_EQ(sigaction(SIGUSR2, &act, 0), 0, "restoring SIGUSR2 should succeed");
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -1020,6 +1059,7 @@ struct test_suite test_process_syscalls = {
         { "wait4_interrupted_by_signal", test_wait4_interrupted_by_signal, false },
         { "blocking_read_interrupted_by_signal", test_blocking_read_interrupted_by_signal, false },
         { "sigaltstack_runs_on_alt", test_sigaltstack_runs_on_alt, false },
+        { "siginfo_handlers", test_siginfo_handlers, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -1080,5 +1120,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 65,
+    .num_cases = 66,
 };
