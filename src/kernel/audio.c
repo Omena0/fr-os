@@ -125,6 +125,14 @@ size_t audio_write(const int8_t *samples, size_t count)
     }
 
     if (!audio_started) {
+        /* Pre-roll before letting the DSP run: start only once the ring holds
+         * two full DMA blocks of real samples (~370 ms at 22 kHz). Starting on
+         * the first short write makes the card race the producer immediately
+         * and the first underrun pads become an audible click. */
+        if (audio_write_pos - audio_dma_pos < 2u * SB16_DMA_BLOCK_SIZE) {
+            irq_restore(flags);
+            return written;
+        }
         if (!sb16_play_start(audio_buf_phys, AUDIO_BUFFER_SIZE, audio_rate)) {
             audio_write_pos -= written;
             irq_restore(flags);

@@ -273,17 +273,31 @@ bool sb16_play_start(phys_addr_t dma_phys, size_t dma_size, uint32_t rate_hz)
     if (rate_hz < 4000u || rate_hz > SB16_MAX_RATE)
         return false;
 
-    /* Time constant: 256 - (1000000 / sample_rate). */
-    time_const = (uint8_t)(256u - (1000000u / rate_hz));
-
     /* Stop any previous transfer before reprogramming the DMA channel. */
     if (!dsp_write(DSP_HALT_DMA8))
         return false;
 
-    /* Set time constant. */
+    /* Set time constant (legacy 8-bit): 256 - (1000000 / sample_rate). */
+    time_const = (uint8_t)(256u - (1000000u / rate_hz));
     if (!dsp_write(DSP_SET_TIME_CONST))
         return false;
     if (!dsp_write(time_const))
+        return false;
+
+    /* Program the exact sample rate. The time constant quantizes: at 22050 Hz
+     * it yields 256 - 45.35 = 210.65, and with integer bytes the nearest
+     * playable value is ~22222 Hz. The wall-clock-driven mixer feeds samples at
+     * exactly output_rate, so a card playing slightly faster systematically
+     * outruns the producer and the ring underrun pads become audible clicks.
+     * DSP command 0x41 (4.x "set output sample rate") removes that mismatch.
+     * The 16-bit value is sent high byte first (matching Linux's sb16 driver
+     * and QEMU's dsp_get_hilo); the explicit rate overrides the time constant
+     * above, which stays for cards that ignore 0x41. */
+    if (!dsp_write(0x41u))
+        return false;
+    if (!dsp_write((uint8_t)((rate_hz >> 8) & 0xFFu)))
+        return false;
+    if (!dsp_write((uint8_t)(rate_hz & 0xFFu)))
         return false;
 
     /* Program DMA channel 1. */

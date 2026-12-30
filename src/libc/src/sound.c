@@ -73,10 +73,20 @@ static uint32_t duration_samples(uint16_t duration_ms)
 
 static int clamp_sample(int sample)
 {
-    if (sample > 120)
-        return 120;
-    if (sample < -120)
-        return -120;
+    /* Soft clip: music (48) + bass (24) + overtone (9) + effect (60) can
+     * stack past the 0..255 range. A hard clamp keeps the top edge flat,
+     * which the 8-bit DAC renders as a buzz on note starts; gentle rounding
+     * keeps the peaks intelligible without the flat-top distortion. */
+    const int limit = 127;
+
+    if (sample > limit) {
+        int over = sample - limit;
+        return limit - (over > 8 ? 8 : over);
+    }
+    if (sample < -limit) {
+        int under = -limit - sample;
+        return -limit + (under > 8 ? 8 : under);
+    }
     return sample;
 }
 
