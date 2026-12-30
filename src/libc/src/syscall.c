@@ -234,6 +234,11 @@ int sys_kill(pid_t pid, int sig)
     return (int)check0(__syscall2(SYS_kill, pid, sig));
 }
 
+int sys_tkill(pid_t tid, int sig)
+{
+    return (int)check0(__syscall2(SYS_tkill, tid, sig));
+}
+
 int sys_rt_sigpending(sigset_t *set)
 {
     return (int)check0(__syscall2(SYS_rt_sigpending, (long)set, sizeof(sigset_t)));

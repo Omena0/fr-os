@@ -336,6 +336,19 @@ static void restore_default(int sig) {
     sigaction(sig, &dfl, 0);
 }
 
+static int test_tkill_self_and_errors(void) {
+    long tid = syscall1(SYS_gettid, 0);
+
+    TEST_ASSERT(tid > 0, "gettid should return a live thread id");
+    TEST_ASSERT_EQ(install_count_handler(SIGUSR1), 0, "installing a handler should succeed");
+    TEST_ASSERT_EQ(tkill((pid_t)tid, SIGUSR1), 0, "tkill should signal the named thread");
+    TEST_ASSERT_EQ(sig_hits, 1, "the self-directed signal should run its handler");
+    TEST_ASSERT_EQ(syscall2(SYS_tkill, 0x7fffffff, 0), -ESRCH, "tkill of a missing tid should return ESRCH");
+    TEST_ASSERT_EQ(syscall2(SYS_tkill, tid, 65), -EINVAL, "tkill should reject an out-of-range signal");
+    restore_default(SIGUSR1);
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -746,6 +759,7 @@ struct test_suite test_process_syscalls = {
     .name = "Process Syscalls",
     .cases = (struct test_case[]) {
         { "fork_basic", test_fork_basic, false },
+        { "tkill_self_and_errors", test_tkill_self_and_errors, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -805,5 +819,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 59,
+    .num_cases = 60,
 };

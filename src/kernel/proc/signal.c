@@ -357,6 +357,28 @@ long sys_kill(s64 pid, s64 sig)
     return matched ? 0 : err;
 }
 
+/* Send a signal to one thread. Signal zero performs the same existence and
+ * permission check as kill(2) without queuing a signal. */
+long sys_tkill(s64 tid, s64 sig)
+{
+    struct task *me = current_task();
+    struct task *target;
+
+    if (!me || tid <= 0 || (u64)tid > 0xffffffffULL)
+        return -ESRCH;
+    if (sig < 0 || sig >= NSIG)
+        return -EINVAL;
+
+    target = task_find_by_tid((u32)tid);
+    if (!target || target->state == TASK_ZOMBIE || target->state == TASK_DEAD)
+        return -ESRCH;
+    if (!sig_may_send(me, target))
+        return -EPERM;
+    if (sig)
+        signal_send(target, (int)sig);
+    return 0;
+}
+
 long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize)
 {
     struct task *t = current_task();

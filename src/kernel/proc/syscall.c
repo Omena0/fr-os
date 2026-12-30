@@ -1734,6 +1734,11 @@ static long sc_kill(struct syscall_regs *r)
     return sys_kill((s64)arg0(r), (s64)arg1(r));
 }
 
+static long sc_tkill(struct syscall_regs *r)
+{
+    return sys_tkill((s64)arg0(r), (s64)arg1(r));
+}
+
 static long sc_rt_sigreturn(struct syscall_regs *r)
 {
     return sys_rt_sigreturn(r);
@@ -1854,6 +1859,7 @@ void syscall_init(void)
     syscall_table[SYS_clone] = sc_clone;
     syscall_table[SYS_thread_create] = sc_thread_create;
     syscall_table[SYS_kill] = sc_kill;
+    syscall_table[SYS_tkill] = sc_tkill;
     syscall_table[SYS_setpgid] = sc_setpgid;
     syscall_table[SYS_setsid] = sc_setsid;
     syscall_table[SYS_getuid] = sc_getuid;

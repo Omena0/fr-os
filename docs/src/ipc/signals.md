@@ -118,4 +118,6 @@ Not implemented yet, so the sections above are not yet true for these:
 - **Job control.** Stop and continue are not implemented.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
   is a single pending bit, and `siginfo_t.si_value` does not exist.
-- **Other sending calls.** `sys_tkill` and `sys_rt_sigqueueinfo` do not exist.
+- **Other sending calls.** `tkill(tid, sig)` targets one live thread, accepts
+  signal zero as an existence and permission check, and applies the same uid
+  permission rule as `kill(2)`. `rt_sigqueueinfo` does not exist.

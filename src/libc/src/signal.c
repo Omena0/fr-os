@@ -10,6 +10,7 @@ extern int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct 
 extern int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset);
 extern int sys_rt_sigpending(sigset_t *set);
 extern int sys_kill(pid_t pid, int sig);
+extern int sys_tkill(pid_t tid, int sig);
 extern void __restore_rt(void);
 extern pid_t getpid(void);
 
@@ -114,6 +115,13 @@ int kill(pid_t pid, int sig)
     if (sig < 0 || sig >= NSIG)
         return sig_bad();
     return sys_kill(pid, sig);
+}
+
+int tkill(pid_t tid, int sig)
+{
+    if (sig < 0 || sig >= NSIG)
+        return sig_bad();
+    return sys_tkill(tid, sig);
 }
 
 int raise(int sig)
