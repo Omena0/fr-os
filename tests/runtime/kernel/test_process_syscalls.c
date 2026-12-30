@@ -349,6 +349,46 @@ static int test_tkill_self_and_errors(void) {
     return TEST_PASS;
 }
 
+static int test_nanosleep_interrupted_by_signal(void) {
+    pid_t pid;
+    int status = 0;
+
+    TEST_ASSERT_EQ(install_count_handler(SIGUSR1), 0,
+                   "installing a handler should succeed");
+    pid = (pid_t)syscall1(SYS_fork, 0);
+    TEST_ASSERT(pid >= 0, "fork should not fail");
+    if (pid == 0) {
+        struct timespec req = { 10, 0 };
+        struct timespec rem = { 0, 0 };
+        int rc = nanosleep(&req, &rem);
+        int why = 0;
+
+        if (rc != -1)
+            why |= 1;
+        if (errno != EINTR)
+            why |= 2;
+        if (sig_hits != 1)
+            why |= 4;
+        if (rem.tv_sec <= 0 && rem.tv_nsec <= 0)
+            why |= 8;
+
+        syscall1(SYS_exit, why);
+    }
+
+    {
+        struct timespec delay = { 0, 100000000 };
+        nanosleep(&delay, NULL);
+    }
+    TEST_ASSERT_EQ(kill(pid, SIGUSR1), 0, "sending SIGUSR1 to the sleeper should succeed");
+    TEST_ASSERT_EQ(syscall4(SYS_wait4, pid, (long)&status, 0, 0), pid,
+                   "wait4 should collect the interrupted sleeper");
+    restore_default(SIGUSR1);
+    TEST_ASSERT(WIFEXITED(status), "the interrupted sleeper should exit normally");
+    TEST_ASSERT_EQ(WEXITSTATUS(status), 0,
+                   "nanosleep should return EINTR, run the handler, and report remaining time");
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -760,6 +800,7 @@ struct test_suite test_process_syscalls = {
     .cases = (struct test_case[]) {
         { "fork_basic", test_fork_basic, false },
         { "tkill_self_and_errors", test_tkill_self_and_errors, false },
+        { "nanosleep_interrupted_by_signal", test_nanosleep_interrupted_by_signal, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -819,5 +860,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 60,
+    .num_cases = 61,
 };

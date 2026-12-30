@@ -400,6 +400,7 @@ struct task {
     /* --- sleeping and waiting --------------------------------------------- */
     struct list_head sleep_node;  /* on a per-CPU sleep list */
     bool sleeping;
+    u32 sleep_cpu;                /* owner of sleep_node while sleeping */
     u64 wake_tick;                /* tick the sleeper becomes runnable */
     struct list_head futex_node;  /* on the global futex wait list */
     struct address_space *futex_mm;

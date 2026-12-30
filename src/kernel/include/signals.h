@@ -20,6 +20,7 @@ long sys_tkill(s64 tid, s64 sig);
 /* Mark a signal pending on a task. Delivery happens on the way back to user
  * mode, never here, so this is safe from interrupt context. */
 void signal_send(struct task *t, int sig);
+bool signal_has_unblocked_action(const struct task *t);
 
 /* Called on the way back to user mode, after the syscall has produced its
  * return value in regs->rax and before the return path reads the registers. */

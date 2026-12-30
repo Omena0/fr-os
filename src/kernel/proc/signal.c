@@ -92,6 +92,31 @@ static int sig_next(const struct task *t)
     return __builtin_ctzll(deliverable) + 1;
 }
 
+bool signal_has_unblocked_action(const struct task *t)
+{
+    u64 pending;
+    u64 deliverable;
+
+    if (!t)
+        return false;
+    pending = __atomic_load_n(&t->sig_pending, __ATOMIC_SEQ_CST);
+    deliverable = pending & (~t->sig_mask | SIG_FAULT_MASK);
+    while (deliverable) {
+        int sig = __builtin_ctzll(deliverable) + 1;
+        u64 bit = SIG_BIT(sig);
+        u64 action = t->sig_actions[sig].sa_handler;
+
+        deliverable &= ~bit;
+        if (action == SIGACT_IGN && !sig_is_fault(sig))
+            continue;
+        if ((action == SIGACT_DFL || action == SIGACT_IGN) &&
+            !sig_is_fault(sig) && sig_default_ignored(sig))
+            continue;
+        return true;
+    }
+    return false;
+}
+
 static __noreturn void sig_terminate(struct task *t, int sig)
 {
     t->term_signal = sig;
@@ -103,6 +128,8 @@ void signal_send(struct task *t, int sig)
     if (!t || !sig_in_range(sig))
         return;
     __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    if (signal_has_unblocked_action(t))
+        sched_interrupt_sleep(t);
 }
 
 void process_deliver_signal(int signo, struct interrupt_frame *frame)

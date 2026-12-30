@@ -453,6 +453,7 @@ static long sc_nanosleep(struct syscall_regs *r)
 {
     struct timespec req;
     u64 ns;
+    u64 start;
 
     if (copy_from_user(&req, arg0(r), sizeof(req)) < 0)
         return -EFAULT;
@@ -460,10 +461,24 @@ static long sc_nanosleep(struct syscall_regs *r)
         return -EINVAL;
 
     ns = (u64)req.tv_sec * 1000000000ULL + (u64)req.tv_nsec;
-    sched_sleep_ns(ns);
+    start = sched_now_ns();
+    if (sched_sleep_interruptible_ns(ns)) {
+        u64 elapsed = sched_now_ns() - start;
+        u64 left = elapsed < ns ? ns - elapsed : 0;
 
-    /* The remaining time is always zero: nothing interrupts a sleep yet,
-     * so reporting a remainder would be a lie. */
+        if (arg1(r)) {
+            struct timespec rem = {
+                .tv_sec = (s64)(left / 1000000000ULL),
+                .tv_nsec = (s64)(left % 1000000000ULL),
+            };
+
+            if (copy_to_user(arg1(r), &rem, sizeof(rem)) < 0)
+                return -EFAULT;
+        }
+        return -EINTR;
+    }
+
+    /* A completed sleep has no remaining interval. */
     if (arg1(r)) {
         struct timespec rem = { 0, 0 };
 

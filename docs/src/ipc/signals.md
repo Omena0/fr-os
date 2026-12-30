@@ -111,9 +111,10 @@ Not implemented yet, so the sections above are not yet true for these:
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
   and the old mask. It has no `sigframe.sa`, `siginfo_t`, `ucontext_t` or guard
   word, so `SA_SIGINFO` handlers receive no `siginfo_t`.
-- **Interruption of blocking calls.** A task asleep in a blocking syscall
-  (`read` on the console, `wait4`, `nanosleep`) is not woken by a signal. It sees
-  the signal when the call returns, not with `EINTR`.
+- **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
+  remaining interval, and delivers the handler. Blocking console `read` and
+  `wait4` are not yet woken by signals; those calls still see a signal only
+  after their wait condition completes.
 - **`sigaltstack`, `SA_ONSTACK`.** Handlers always run on the interrupted stack.
 - **Job control.** Stop and continue are not implemented.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each

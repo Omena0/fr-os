@@ -27,6 +27,7 @@
 #include <sched.h>
 #include <process.h>
 #include <syscall.h>
+#include <signals.h>
 
 /* klog.h's KLOG_SUBSYSTEM macro collides with its own extern declaration of the
  * same name, so the subsystem tag is passed explicitly. */
@@ -809,7 +810,7 @@ static void sched_drain_global(struct runqueue *rq)
 
 /* ---------------------------------------------------------------- waking ---- */
 
-void sched_wake(struct task *t)
+static void sched_wake_task(struct task *t, bool preempt_current)
 {
 	if (!t || t->detached || task_is_idle(t))
 		return;
@@ -854,8 +855,38 @@ if (!t->on_rq) {
 		  t->mlfq_level, (int)preempt);
 	spinlock_unlock_irqrestore(&rq->lock, flags);
 
-	if (preempt)
+	if (preempt && preempt_current)
 		schedule();
+}
+
+void sched_wake(struct task *t)
+{
+    sched_wake_task(t, true);
+}
+
+void sched_interrupt_sleep(struct task *t)
+{
+    u32 cpu;
+    bool woke = false;
+    u64 flags;
+
+    if (!t)
+        return;
+    cpu = t->sleep_cpu;
+    if (cpu >= MAX_CPUS)
+        return;
+
+    flags = spinlock_irqsave(&sleep_lock[cpu]);
+    if (t->sleeping) {
+        list_del(&t->sleep_node);
+        list_init(&t->sleep_node);
+        t->sleeping = false;
+        woke = true;
+    }
+    spinlock_unlock_irqrestore(&sleep_lock[cpu], flags);
+
+    if (woke)
+        sched_wake_task(t, false);
 }
 
 u32 sched_task_cpu(struct task *t)
@@ -1358,7 +1389,7 @@ void sched_tick(void)
 
 /* ------------------------------------------------------------- sleeping ----- */
 
-int sched_sleep_ns(u64 ns)
+static int sched_sleep_ns_common(u64 ns, bool interruptible)
 {
     /*
      * wake_tick is in PIT ticks, and now_ticks() counts at 100 Hz: one tick
@@ -1374,6 +1405,14 @@ int sched_sleep_ns(u64 ns)
     if (!t)
         return 0;
 
+    /* Check while holding the sleep-list lock. A sender that queues a signal
+     * after this check blocks on the same lock and removes the timer after the
+     * task has published its sleeping state. */
+    if (interruptible && signal_has_unblocked_action(t)) {
+        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+        return 1;
+    }
+
     if (ticks == 0)
         ticks = 1;
 
@@ -1384,6 +1423,7 @@ int sched_sleep_ns(u64 ns)
      */
     t->wake_tick = now + ticks;
     t->sleeping = true;
+    t->sleep_cpu = this_cpu_id();
 
     /*
      * Insertion keeps the list sorted by wake_tick so the expiry walk
@@ -1417,7 +1457,17 @@ int sched_sleep_ns(u64 ns)
     spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
 
     schedule();
-    return 0;
+    return interruptible && signal_has_unblocked_action(t) ? 1 : 0;
+}
+
+int sched_sleep_ns(u64 ns)
+{
+    return sched_sleep_ns_common(ns, false);
+}
+
+int sched_sleep_interruptible_ns(u64 ns)
+{
+    return sched_sleep_ns_common(ns, true);
 }
 
 int sched_wait_for(struct task *t, u64 ns)

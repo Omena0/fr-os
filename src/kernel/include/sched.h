@@ -220,10 +220,14 @@ struct sched_deadline_attr {
 int sched_set_policy(struct task *t, u32 policy, u32 rt_priority,
              const struct sched_deadline_attr *dl);
 
-/* Sleep for `ns`, using the scheduler's timer list. Returns early (0) if a
- * signal-equivalent wake happened; there are no signals yet, so it always
- * returns 0 after the full interval. */
+/* Sleep for `ns`, using the scheduler's timer list. */
 int sched_sleep_ns(u64 ns);
+
+/* Sleep for `ns`, returning 1 when an actionable unblocked signal woke it. */
+int sched_sleep_interruptible_ns(u64 ns);
+
+/* Wake a task only when it is on a timed sleep, without preempting the caller. */
+void sched_interrupt_sleep(struct task *t);
 
 /* Block until `t` is woken, sleeping at most `ns` (0 = forever). */
 int sched_wait_for(struct task *t, u64 ns);
