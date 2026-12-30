@@ -140,10 +140,16 @@ static __noreturn void sig_terminate(struct task *t, int sig)
     task_exit_current(0);
 }
 
-void signal_send(struct task *t, int sig)
+void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
 {
     if (!t || !sig_in_range(sig))
         return;
+    /* Record the sender for SA_SIGINFO before anything can clear the pending
+     * bit: delivery reads si_pid/si_uid from these slots. A later send of the
+     * same signal overwrites them, which matches Linux's coalesced-RT model
+     * for non-queued delivery. */
+    __atomic_store_n(&t->sig_sender_pid[sig], sender_pid, __ATOMIC_RELEASE);
+    __atomic_store_n(&t->sig_sender_uid[sig], sender_uid, __ATOMIC_RELEASE);
 
     /* A stopped task cannot run delivery, so signals that must act on it now
      * have to reach it: SIGCONT resumes it (and is then delivered for its
@@ -197,6 +203,15 @@ void signal_send(struct task *t, int sig)
             sched_wake(t);
         }
     }
+}
+
+void signal_send(struct task *t, int sig)
+{
+    struct task *sender = current_task();
+
+    signal_send_from(t, sig,
+                     sender ? (u32)sender->pid : 0,
+                     sender ? (u32)sender->cred.uid : 0);
 }
 
 void process_deliver_signal(int signo, struct interrupt_frame *frame)
@@ -285,9 +300,8 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
         info.si_signo = sig;
         info.si_errno = 0;
         info.si_code = SI_USER;
-        info.si_pid = 0;   /* no per-signal sender data yet: queued signals
-                            * (rt_sigqueueinfo) will carry it */
-        info.si_uid = 0;
+        info.si_pid = (int)t->sig_sender_pid[sig];
+        info.si_uid = (int)t->sig_sender_uid[sig];
         if (copy_to_user(info_addr, &info, sizeof(info)) < 0 ||
             copy_to_user(uc_addr, zero_uc, sizeof(zero_uc)) < 0)
             sig_terminate(t, SIGSEGV);

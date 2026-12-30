@@ -602,6 +602,7 @@ static int test_sigaltstack_runs_on_alt(void)
 static volatile int info_hits;
 static volatile int info_signo;
 static volatile int info_code;
+static volatile int info_pid;
 
 static void siginfo_handler(int sig, struct siginfo_t *info, void *uctx)
 {
@@ -609,6 +610,7 @@ static void siginfo_handler(int sig, struct siginfo_t *info, void *uctx)
     (void)uctx;
     info_signo = info->si_signo;
     info_code = info->si_code;
+    info_pid = info->si_pid;
     info_hits++;
 }
 
@@ -625,12 +627,15 @@ static int test_siginfo_handlers(void) {
     info_hits = 0;
     info_signo = 0;
     info_code = 0;
+    info_pid = 0;
     TEST_ASSERT_EQ(raise(SIGUSR2), 0, "raise should deliver the signal");
     TEST_ASSERT_EQ(info_hits, 1, "the SA_SIGINFO handler should run once");
     TEST_ASSERT_EQ(info_signo, SIGUSR2,
                    "siginfo.si_signo should be the delivered signal");
     TEST_ASSERT_EQ(info_code, SI_USER,
                    "siginfo.si_code should report a user-space sender");
+    TEST_ASSERT_EQ(info_pid, getpid(),
+                   "a raise from ourselves should name our own pid as sender");
 
     memset(&act, 0, sizeof(act));
     act.sa_handler = SIG_DFL;

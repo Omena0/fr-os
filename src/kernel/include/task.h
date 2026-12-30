@@ -395,6 +395,10 @@ struct task {
     struct kernel_sigaction sig_actions[NSIG];
     u64 sig_mask;
     u64 sig_pending;
+    /* Last sender identity per signal, for SA_SIGINFO si_pid/si_uid. Zeroed
+     * by task_alloc and not inherited. Guarded like sig_pending (atomic). */
+    u32 sig_sender_pid[NSIG];
+    u32 sig_sender_uid[NSIG];
     /* Alternate signal stack (sigaltstack). Zeroed by task_alloc: the default
      * is "no alternate stack". SS_ONSTACK in ss_flags records that the task is
      * currently executing a handler on it. */

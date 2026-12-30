@@ -23,6 +23,7 @@ long sys_sigaltstack(const struct sigaltstack *user_ss,
 /* Mark a signal pending on a task. Delivery happens on the way back to user
  * mode, never here, so this is safe from interrupt context. */
 void signal_send(struct task *t, int sig);
+void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid);
 bool signal_has_unblocked_action(const struct task *t);
 
 /* Called on the way back to user mode, after the syscall has produced its
