@@ -1132,6 +1132,52 @@ static int test_openat(void) {
     return TEST_PASS;
 }
 
+/* ===== positional I/O ===== */
+
+static int test_pread_pwrite(void) {
+    const char *payload = "0123456789";
+    char buf[16];
+
+    long fd = syscall3(SYS_open, (long)"/tmp/pos", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/pos should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+
+    /* Write a 10-byte payload, then advance f_pos to the end as a plain write
+     * would. */
+    TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)payload, 10), 10,
+                   "write the full payload");
+    TEST_ASSERT_EQ(syscall3(SYS_lseek, fd, 0, 2), 10,
+                   "seek to the end (SEEK_END)");
+
+    /* pwrite at offset 0 must not touch f_pos. */
+    TEST_ASSERT_EQ(syscall4(SYS_pwrite, fd, (long)"A", 1, 0), 1,
+                   "pwrite at offset 0");
+    syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/tmp/pos", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopen /tmp/pos for read should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+
+    memset(buf, 0, sizeof(buf));
+    /* pread at offset 1...3 reads '1','2' while f_pos stays 0. */
+    TEST_ASSERT_EQ(syscall4(SYS_pread, fd, (long)buf, 2, 1), 2,
+                   "pread 2 bytes at offset 1");
+    TEST_ASSERT_EQ(memcmp(buf, "12", 2), 0, "pread returned bytes 1..2");
+    TEST_ASSERT_EQ(syscall4(SYS_pread, fd, (long)buf, 1, 0), 1,
+                   "pread 1 byte at offset 0");
+    TEST_ASSERT_EQ(buf[0], 'A', "the pwrite-overwritten first byte shows");
+
+    /* A normal read still starts at offset 0 (f_pos was never moved). */
+    memset(buf, 0, sizeof(buf));
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)buf, 1), 1,
+                   "plain read returns the first byte");
+    TEST_ASSERT_EQ(buf[0], 'A', "f_pos is still at 0 after preads");
+    syscall1(SYS_close, fd);
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_file_syscalls = {
@@ -1211,6 +1257,7 @@ struct test_suite test_file_syscalls = {
         { "fchdir", test_fchdir, false },
         { "fstatat", test_fstatat, false },
         { "openat", test_openat, false },
+        { "pread_pwrite", test_pread_pwrite, false },
     },
-    .num_cases = 74,
+    .num_cases = 75,
 };

@@ -791,6 +791,79 @@ static long sc_write(struct syscall_regs *r)
     return file_write(caller(), (int)(s32)arg0(r), arg1(r), (size_t)arg2(r));
 }
 
+/* pread(2)/pwrite(2): I/O at an explicit offset without disturbing the
+ * descriptor's file position. We save f_pos under the same lock as read and
+ * write, do the transfer, and restore it, so a concurrent read/write/lseek
+ * still serialises on pos_lock. */
+static long do_pos_io(struct task *t, struct file *f, u64 buf,
+                      size_t count, u64 offset, bool is_write)
+{
+    u64 saved;
+    long rc;
+
+    spinlock_acquire(&f->pos_lock);
+    saved = f->f_pos;
+    f->f_pos = offset;
+    rc = file_io(t, f, buf, count, is_write);
+    f->f_pos = saved;
+    spinlock_release(&f->pos_lock);
+    return rc;
+}
+
+static long sc_pread(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    u64 buf = arg1(r);
+    size_t count = (size_t)arg2(r);
+    u64 offset = arg3(r);
+    struct file *f;
+    long rc;
+
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    if (offset > (u64)SIZE_MAX / 2 ||
+        !f->ops || !f->ops->read ||
+        (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_WRONLY)
+        rc = -EBADF;
+    else if (count == 0)
+        rc = 0;
+    else if (user_write_range_prepare(t->mm, buf, count) < 0)
+        rc = -EFAULT;
+    else
+        rc = do_pos_io(t, f, buf, count, offset, false);
+    file_put(f);
+    return rc;
+}
+
+static long sc_pwrite(struct syscall_regs *r)
+{
+    struct task *t = caller();
+    int fd = (int)(s32)arg0(r);
+    u64 buf = arg1(r);
+    size_t count = (size_t)arg2(r);
+    u64 offset = arg3(r);
+    struct file *f;
+    long rc;
+
+    f = fd_get(t, fd);
+    if (!f)
+        return -EBADF;
+    if (offset > (u64)SIZE_MAX / 2 ||
+        !f->ops || !f->ops->write ||
+        (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
+        rc = -EBADF;
+    else if (count == 0)
+        rc = 0;
+    else if (!user_range_ok(t->mm, buf, count))
+        rc = -EFAULT;
+    else
+        rc = do_pos_io(t, f, buf, count, offset, true);
+    file_put(f);
+    return rc;
+}
+
 static long sc_lseek(struct syscall_regs *r)
 {
     struct file *f = fd_get(caller(), (int)(s32)arg0(r));
@@ -3048,6 +3121,8 @@ void syscall_init(void)
     syscall_table[SYS_close] = sc_close;
     syscall_table[SYS_read] = sc_read;
     syscall_table[SYS_write] = sc_write;
+    syscall_table[SYS_pread] = sc_pread;
+    syscall_table[SYS_pwrite] = sc_pwrite;
     syscall_table[SYS_lseek] = sc_lseek;
     syscall_table[SYS_fstat] = sc_fstat;
     syscall_table[SYS_stat] = sc_stat;

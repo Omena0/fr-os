@@ -40,6 +40,8 @@ typedef uint32_t gid_t;
 /* Internal syscall wrappers (from syscall.c) */
 extern int sys_write(int fd, const void *buf, size_t count);
 extern int sys_read(int fd, void *buf, size_t count);
+extern int sys_pread(int fd, void *buf, size_t count, long offset);
+extern int sys_pwrite(int fd, const void *buf, size_t count, long offset);
 extern int sys_close(int fd);
 extern int sys_open(const char *path, int flags, mode_t mode);
 extern int sys_openat(int dirfd, const char *path, int flags, mode_t mode);
@@ -105,6 +107,16 @@ int write(int fd, const void *buf, size_t count)
 int read(int fd, void *buf, size_t count)
 {
     return sys_read(fd, buf, count);
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+{
+    return (ssize_t)sys_pread(fd, buf, count, (long)offset);
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+{
+    return (ssize_t)sys_pwrite(fd, buf, count, (long)offset);
 }
 
 int close(int fd)

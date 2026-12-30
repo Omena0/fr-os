@@ -29,6 +29,8 @@ extern "C" {
 
 extern int    write(int fd, const void *buf, size_t count);
 extern int    read(int fd, void *buf, size_t count);
+extern ssize_t pread(int fd, void *buf, size_t count, off_t offset);
+extern ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset);
 extern int    close(int fd);
 extern int    open(const char *pathname, int flags, ...);
 extern int    openat(int dirfd, const char *pathname, int flags, ...);

@@ -54,6 +54,18 @@ int sys_write(int fd, const void *buf, size_t count)
     return (int)check0(__syscall3(SYS_write, fd, (long)buf, (long)count));
 }
 
+int sys_pread(int fd, void *buf, size_t count, long offset)
+{
+    return (int)check0(__syscall4(SYS_pread, fd, (long)buf, (long)count,
+                                  offset));
+}
+
+int sys_pwrite(int fd, const void *buf, size_t count, long offset)
+{
+    return (int)check0(__syscall4(SYS_pwrite, fd, (long)buf, (long)count,
+                                  offset));
+}
+
 int sys_read(int fd, void *buf, size_t count)
 {
     return (int)check0(__syscall3(SYS_read, fd, (long)buf, (long)count));
