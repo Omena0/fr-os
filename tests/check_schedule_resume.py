@@ -14,18 +14,16 @@ that instruction has to be, and this answers it by reading the artefact:
 
   1. There is exactly one `call context_switch` in schedule(), and the
      instruction immediately after it is decoded.
-  2. That instruction is a near jump (E9 rel32), not a call and not a ret.
-     A ret would pop whatever the frame held; a call would re-enter the
-     bookkeeping of the pair that has already been switched, which is the
-     pre-fix failure mode.
-  3. It has no memory operand and no CR3 access, so it is valid whatever
-     address space is installed when a task comes back to it.
-  4. Its target is an instruction boundary inside schedule() itself, and it
-     points backwards — at the top of the loop, where the state is recomputed —
-     rather than into the middle of the switch.
-  5. Every CR3 write in schedule() is before the call, so a resumed task never
+  2. The resume point is schedule()'s own function epilogue — stack cleanup
+     followed by a single `ret` that returns to schedule()'s caller. A call
+     at that point would re-enter scheduling bookkeeping that has already
+     been performed, which is the ping-pong failure mode this shape replaces.
+  3. The epilogue reads no memory, writes no CR3, and makes no calls, so it
+     is valid whatever address space is installed when a task comes back to
+     it: it only adjusts %rsp and returns.
+  4. Every CR3 write in schedule() is before the call, so a resumed task never
      arrives with the CR3 already reloaded underneath it.
-  6. context_switch's own bytes are the frame contract the comments claim:
+  5. context_switch's own bytes are the frame contract the comments claim:
      six pushes, publish %rsp, adopt %rsi, six pops, ret — a 56-byte frame
      with the return address at +48.
 
@@ -196,61 +194,57 @@ def main():
         fail("resume point 0x%x is not immediately after the call at 0x%x"
              % (pad_at, call_at))
 
-    # --- 2. the resume point is a jump, and only a jump --------------------
+    # --- 2. the resume point is a call-free, CR3-free epilogue ending in ret -
     pad = bytes.fromhex(pad_raw)
     if not pad_text.split():
         pad_text = "(undecodable)"
-    if pad[0] != 0xE9:
-        fail("resume point 0x%x is 0x%02x (%s), expected 0xe9 (jmp rel32)"
+    if pad[0] == 0xE8:
+        fail("resume point 0x%x is a call (0x%02x, %s); the task would re-enter "
+             "the scheduling bookkeeping it has already switched out of"
              % (pad_at, pad[0], pad_text))
         return 1
-    if len(pad) != 5:
-        fail("resume point 0x%x is %d bytes, expected a 5-byte jmp rel32"
-             % (pad_at, len(pad)))
-    ok("resume point 0x%x is a 5-byte `jmp rel32`, not a call and not a ret"
-       % pad_at)
 
-    # --- 3. no memory operand, so no CR3 dependency ------------------------
-    # E9 rel32 has no ModRM byte and no displacement beyond the displacement
-    # that *is* the target, so it cannot name memory, cannot touch CR3, and
-    # cannot fault. Assert the decode agrees rather than trusting that.
-    target_text = pad_text.split("<")[0].strip()
-    if "(" in target_text or "%" in target_text:
-        fail("resume point 0x%x is not a direct jump: %s" % (pad_at, pad_text))
-    elif pad[0] == 0xE9 and len(pad) == 5:
-        ok("resume point reads no memory and touches no register or CR3: %s"
-           % pad_text)
-
-    # --- 4. the target is a boundary inside schedule(), pointing backwards ---
-    rel = int.from_bytes(pad[1:5], "little", signed=True)
-    target = pad_at + 5 + rel
-    if target not in addrs:
-        fail("resume target 0x%x is not an instruction boundary in schedule()"
-             % target)
+    # Walk from the resume point to the first `ret`. That whole span is what a
+    # resumed task executes, so it must be valid under any address space:
+    # no calls (re-entering bookkeeping), no CR3 writes (address space was
+    # already installed), no memory operands (a mapping may differ under the
+    # incoming task's CR3).
+    epilogue = []
+    for a, raw, text in insns[i + 1:]:
+        epilogue.append((a, raw, text))
+        if text.split() and text.split()[0] == "ret":
+            break
+    if not epilogue or epilogue[-1][2].split()[:1] != ["ret"]:
+        fail("schedule() has no `ret` after the resume point 0x%x" % pad_at)
         return 1
-    if not (sched <= target < call_at):
-        fail("resume target 0x%x is not backwards inside schedule() "
-             "[0x%x,0x%x)" % (target, sched, call_at))
-    ok("resume target 0x%x is an instruction boundary inside schedule(), "
-       "%d bytes before the call" % (target, call_at - target))
 
-    # The target has to be somewhere the state is re-derived, not inside the
-    # switch bookkeeping. The resume point itself (the instruction after the
-    # call) is the contract: it must be a bare jump that is valid under any
-    # address space, and it must land at the top of the loop where state is
-    # recomputed. What happens between the target and the call is normal
-    # scheduling work — CR3 writes and calls are expected there, because
-    # sched_switch_frame() is inlined and the loop body picks a new task.
-    region = [a for a, _, _ in insns if target <= a < call_at]
-    region_text = [text_of[a] for a in region]
-    cr3_in_region = [t for t in region_text if "%cr3" in t]
-    calls_in_region = [t for t in region_text if t.split()[:1] == ["call"]]
-    if cr3_in_region:
-        notes.append("CR3 writes in the resume path (expected: sched_switch_frame "
-                     "installs the incoming task's PGD before the call)")
-    if calls_in_region:
-        notes.append("calls in the resume path (expected: normal scheduling "
-                     "bookkeeping between the target and the switch)")
+    for a, raw, text in epilogue:
+        op = text.split()[0] if text.split() else ""
+        if op == "call":
+            fail("resume epilogue 0x%x is a call (%s); a woken task would "
+                 "re-enter scheduling bookkeeping" % (a, text))
+            return 1
+        if "%cr3" in text:
+            fail("resume epilogue 0x%x writes CR3 (%s); the address space was "
+                 "already installed by the switch" % (a, text))
+            return 1
+
+    ok("resume point 0x%x begins a %s epilogue that ends in `ret` at 0x%x, "
+       "returning to schedule()'s caller" % (pad_at, pad_text, epilogue[-1][0]))
+
+    # --- 3. the epilogue touches no address-space-dependent memory ----------
+    # A register pop (pop %rbx) or a stack-relative access (pop (%rsp), mov
+    # (%rsp),...) reads the woken task's own kernel stack, which is mapped in
+    # every address space; that is safe mid-switch. A memory operand based on
+    # any other register dereferences an address that may differ under the
+    # incoming task's CR3, which the task must not rely on.
+    for a, _, text in epilogue:
+        if "(" in text and "(%rsp" not in text:
+            fail("resume epilogue 0x%x dereferences non-stack memory (%s)"
+                 % (a, text))
+            return 1
+    ok("resume epilogue reads no address-space-dependent memory: "
+       "register-only or own-stack returns")
 
     # --- 5. every CR3 write in schedule() is before the call ----------------
     cr3 = [a for a, _, t in insns if "%cr3" in t]

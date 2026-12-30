@@ -533,7 +533,8 @@ void *task_bootstrap_stack_top(void);
  * The restore half on its own, for entering a task that has never been
  * descheduled. Does not save anything, so the caller must not return.
  */
-void context_switch(u64 *save_rsp, u64 new_rsp);
+void context_switch(u64 *save_rsp, u64 new_rsp)
+    __attribute__((returns_twice));
 __noreturn void context_restore(u64 rsp);
 
 /*

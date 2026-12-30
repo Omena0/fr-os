@@ -1256,6 +1256,11 @@ static u64 sched_switch_frame(struct task *prev, struct task *next)
     prev->in_syscall_frame = syscall_ret_to_user_get() != 0;
     syscall_ret_to_user_set(next->in_syscall_frame ? 1 : 0);
 
+    /* FS_BASE belongs to the task. A switch in the middle of a syscall can
+     * otherwise leave the incoming task using the outgoing task's TLS. */
+    task_save_fs_base(prev);
+    task_load_fs_base(next);
+
     /*
      * The same value goes into the TSS RSP0, which is where an interrupt
      * arriving on this CPU lands. Without this, two tasks preempted at
@@ -1302,23 +1307,10 @@ __noreturn void sched_switch_to_new(struct task *t)
     context_restore(t->context_rsp);
 }
 
-/*
- * Pick something to run, and switch to it. Returns when the calling task is
- * scheduled again — which, because the switch suspends it inside this loop,
- * means it returns by resuming here rather than by returning to its caller.
- *
- * The resume point is the jump back to `reschedule:` at the top of the loop.
- * That satisfies two structural requirements:
- *
- *   1. It must not depend on CR3, because the resumed task runs with the
- *      address space the switch installed for it.
- *   2. It must be idempotent — re-entering the loop must not replay the
- *      switch bookkeeping.
- *
- * The pre-fix bug: __builtin_unreachable() after the call let GCC sink
- * vmm_switch_to_kernel_pgd() past the hand-off, so the resume path jumped
- * into the middle of the FPU sequence and two tasks ping-ponged forever.
- */
+/* Pick the next runnable task and hand the CPU to it. A suspended task resumes
+ * at its context_switch() call and returns to the syscall or interrupt path
+ * that asked to schedule. Picking again on that resume would switch away
+ * before the task could finish its wake/block path. */
 void schedule(void)
 {
     struct runqueue *rq;
@@ -1329,17 +1321,8 @@ void schedule(void)
     if (__atomic_load_n(&this_cpu()->preempt_count, __ATOMIC_ACQUIRE) != 0)
         return;
 
-reschedule:
-	/*
-	 * Recomputed on every pass, including the pass taken on resumption:
-	 * the only input that is still authoritative at this point is the
-	 * per-CPU state, because the caller-saved half of this frame belongs to
-	 * whichever task happened to run last.
-	 */
-	klog_emit(KLOG_DEBUG, "sched", "schedule: reschedule, current pid=%u", current_task() ? current_task()->pid : 0);
 	rq = sched_runqueues[this_cpu_id()];
 	prev = current_task();
-
     if (!rq || !prev)
         panic("schedule() before the scheduler was initialised");
 
@@ -1355,19 +1338,8 @@ reschedule:
     /* Anything the migration list is holding is ours to adopt. */
     sched_drain_global(rq);
 
-    /*
-     * Pick first, requeue the outgoing task second.
-     *
-     * A running task is off the queue, so it can never be the one picked:
-     * the only way it comes back onto a queue is here, and the only way it
-     * stays off is if nothing else is runnable and it simply keeps running.
-     *
-     * On the resumption pass it is *not* off — the task was requeued on its
-     * way out and that is the state it was suspended in — so it is taken
-     * back off here, before the pick. Skipping this would leave the resumed
-     * task both running and queued, and the pick below could hand it back to
-     * itself.
-     */
+    /* A running task is off the queue, so it cannot be selected as its own
+     * successor. */
     flags = spinlock_irqsave(&rq->lock);
     if (prev->on_rq && !prev->in_global && prev->rq_cpu == this_cpu_id())
         rq_dequeue_locked(rq, prev);
@@ -1377,7 +1349,6 @@ reschedule:
         prev->state = TASK_RUNNING;
     next = rq_pick_locked(rq);
     spinlock_unlock_irqrestore(&rq->lock, flags);
-
     /* `next` cannot be `prev`: `prev` is off the queue by now, and
      * rq_pick_locked() only ever returns linked tasks. */
     BUG_ON(next == prev);
@@ -1386,7 +1357,6 @@ reschedule:
         /* The running task stays off-queue when there is no competitor. */
 		klog_emit(KLOG_DEBUG, "sched", "schedule: no next, prev pid=%u state=%d on_rq=%d det=%d",
 			  prev->pid, (int)prev->state, (int)prev->on_rq, (int)prev->detached);
-        /* A resumed task is normalized to TASK_RUNNING above. */
 		if (prev->state == TASK_RUNNING && !prev->detached &&
             !task_is_idle(prev))
 			return;
@@ -1403,9 +1373,8 @@ reschedule:
 		 * happens to fire. Hand it the CPU to the idle task instead;
 		 * the wakeup that unblocks this task is what switches back.
 		 *
-		 * A task that just resumed here as `next` is TASK_RUNNING and
-		 * already took the requeue-and-return above, so it never
-		 * reaches this test.
+		 * A resumed task returns from context_switch() below; it does not
+		 * come through this no-next path.
 		 */
 		if (prev->state != TASK_BLOCKED)
 			return;
@@ -1439,19 +1408,11 @@ reschedule:
         spinlock_unlock_irqrestore(&rq->lock, flags);
     }
 
-    /*
-     * The switch. This is the last instruction of the loop body other than
-     * the jump below, and the frame published by context_switch() has that
-     * jump's address as its return address — which is the entire resume
-     * contract.
-     *
-     * `sched_switch_frame()` is an argument, so all of the bookkeeping runs
-     * before the call. Nothing else may be placed after the call: the
-     * `goto` has no operands and no memory traffic, so it is valid whatever
-     * CR3 is, and the loop above it recomputes everything it needs.
-     */
+    /* Publish all switch state before handing off. `context_switch()` is
+     * returns_twice: when this task is selected again, it returns here on
+     * this task's saved stack, then returns to the original caller. */
     context_switch(&prev->context_rsp, sched_switch_frame(prev, next));
-    goto reschedule;
+    return;
 }
 
 __noreturn void sched_stop_current(void)

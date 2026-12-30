@@ -924,6 +924,8 @@ long sys_fork(const struct fork_regs *fr)
     child_mm->end_code = parent_mm->end_code;
     child_mm->start_data = parent_mm->start_data;
     child_mm->end_data = parent_mm->end_data;
+    child_mm->tls_ptr = parent_mm->tls_ptr;
+    child_mm->tls_size = parent_mm->tls_size;
 
     child = task_alloc(me->comm, child_mm);
     if (!child) {
@@ -1043,6 +1045,8 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
         new_mm->end_code = me->mm->end_code;
         new_mm->start_data = me->mm->start_data;
         new_mm->end_data = me->mm->end_data;
+        new_mm->tls_ptr = me->mm->tls_ptr;
+        new_mm->tls_size = me->mm->tls_size;
     } else {
         new_mm = me->mm;
     }
