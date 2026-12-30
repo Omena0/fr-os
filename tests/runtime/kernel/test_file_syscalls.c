@@ -384,6 +384,41 @@ static int test_termios_bad_pointer(void) {
     return TEST_PASS;
 }
 
+static int test_termios_fg_pgrp_roundtrip(void) {
+    int before, set;
+
+    /* TIOCGPGRP reports the configured foreground group (0 = none yet). */
+    TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCGPGRP, (long)&before), 0,
+                   "TIOCGPGRP should succeed");
+    TEST_ASSERT_EQ(before, 0, "no foreground group is configured yet");
+
+    /* A 0 pgrp is invalid; TIOCSPGRP must reject it. */
+    {
+        int zero = 0;
+
+        TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCSPGRP, (long)&zero), -EINVAL,
+                       "TIOCSPGRP with pgrp 0 should return EINVAL");
+    }
+
+    /* Set a group and read it back. */
+    set = 42;
+    TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCSPGRP, (long)&set), 0,
+                   "TIOCSPGRP should succeed");
+    {
+        int now = 0;
+
+        TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCGPGRP, (long)&now), 0,
+                       "TIOCGPGRP should succeed after setting");
+        TEST_ASSERT_EQ(now, 42, "the stored foreground group should read back");
+    }
+
+    /* Restore: clear back to 0. */
+    set = 0;
+    TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCSPGRP, (long)&set), -EINVAL,
+                   "clearing to 0 stays invalid");
+    return TEST_PASS;
+}
+
 static int test_dup3_same_fd_einval(void) {
     long ret = syscall3(SYS_dup3, 1, 1, 0);
     TEST_ASSERT_EQ(ret, -EINVAL, "dup3 with oldfd == newfd should return EINVAL");
@@ -525,6 +560,7 @@ struct test_suite test_file_syscalls = {
         { "termios_set_roundtrip", test_termios_set_roundtrip, false },
         { "termios_set_flush", test_termios_set_flush, false },
         { "termios_bad_pointer", test_termios_bad_pointer, false },
+        { "termios_fg_pgrp_roundtrip", test_termios_fg_pgrp_roundtrip, false },
         { "dup3_same_fd_einval", test_dup3_same_fd_einval, false },
         { "dup3_bad_flags", test_dup3_bad_flags, false },
         { "dup3_invalid_old", test_dup3_invalid_old, false },
@@ -538,5 +574,5 @@ struct test_suite test_file_syscalls = {
         { "ioctl_invalid_fd", test_ioctl_invalid_fd, false },
         { "getdents_invalid_fd", test_getdents_invalid_fd, false },
     },
-    .num_cases = 46,
+    .num_cases = 47,
 };

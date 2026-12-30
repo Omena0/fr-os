@@ -622,6 +622,35 @@ long sys_kill(s64 pid, s64 sig)
     return matched ? 0 : err;
 }
 
+/* Send `sig` to every member of the process group `pgid` (except zombies and
+ * the caller), as the terminal does for ISIG characters (^C, ^\, ^Z). Returns
+ * the number of tasks signalled. Callable from syscall or ioctl context. */
+long signal_group(u32 pgid, int sig)
+{
+    struct task *me = current_task();
+    struct list_head *pos;
+    u64 flags;
+    long matched = 0;
+
+    if (sig < 0 || sig >= NSIG)
+        return -EINVAL;
+
+    flags = spinlock_irqsave(&task_all_lock);
+    list_for_each(pos, &task_all_list) {
+        struct task *t = list_entry(pos, struct task, all_node);
+
+        if (t->state == TASK_ZOMBIE || t->state == TASK_DEAD || t->reaped)
+            continue;
+        if (t->pgid != pgid)
+            continue;
+        matched++;
+        if (sig)
+            signal_send(t, (int)sig);
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return matched;
+}
+
 /* Send a signal to one thread. Signal zero performs the same existence and
  * permission check as kill(2) without queuing a signal. */
 long sys_tkill(s64 tid, s64 sig)

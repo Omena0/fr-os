@@ -66,6 +66,11 @@ static u8 in_storage[TTY_RING_CAP];
 /* The console termios. Guarded by in_lock. */
 static struct termios tty_term;
 
+/* The foreground process group of the controlling terminal (job control).
+ * 0 means none configured; ISIG characters then signal only the reading
+ * task. Guarded by in_lock. */
+static int tty_fg_pgrp_id;
+
 /*
  * Zero-initialised is a valid lock state ({0, 0} is SPINLOCK_INIT), so the rings
  * are usable before tty_init() runs. That matters: a process can be entered
@@ -498,6 +503,10 @@ static void com1_irq(struct interrupt_frame *frame)
 }
 
 /* Raw reads echo what they return when ECHO is set. Called without in_lock. */
+static int tty_isig_signal(u8 c, const struct termios *t);
+static void tty_raise_signal(int sig);
+static void tty_termios_get_locked(struct termios *t);
+
 static size_t tty_raw_echo(const char *buf, size_t n)
 {
     u64 flags = spinlock_irqsave(&in_lock);
@@ -507,6 +516,34 @@ static size_t tty_raw_echo(const char *buf, size_t n)
     if (echo_on && n)
         tty_write(buf, n);
     return n;
+}
+
+/* Drop ISIG signal characters from a raw read, compacting `buf` in place and
+ * raising the (last) signal on the way out. Called without in_lock. */
+size_t tty_raw_filter_async(char *buf, size_t n)
+{
+    struct termios t;
+    u64 flags = spinlock_irqsave(&in_lock);
+
+    tty_termios_get_locked(&t);
+    spinlock_unlock_irqrestore(&in_lock, flags);
+    if (!(t.c_lflag & ISIG))
+        return n;
+
+    int pending = 0;
+    size_t out = 0;
+
+    for (size_t i = 0; i < n; i++) {
+        int isig = tty_isig_signal((u8)buf[i], &t);
+
+        if (isig)
+            pending = isig;
+        else
+            buf[out++] = buf[i];
+    }
+    if (pending)
+        tty_raise_signal(pending);
+    return out;
 }
 
 /*
@@ -624,6 +661,40 @@ static size_t tty_read_interrupted(struct task *me)
 }
 
 /*
+ * When ISIG is set, a byte equal to the interrupt/quit/suspend control
+ * character raises a signal to the foreground process group instead of being
+ * read as data. Returns the signal to raise, or 0 if `c` is ordinary input.
+ */
+static int tty_isig_signal(u8 c, const struct termios *t)
+{
+    if (!(t->c_lflag & ISIG))
+        return 0;
+    if (c == t->c_cc[VINTR])
+        return SIGINT;
+    if (c == t->c_cc[VQUIT])
+        return SIGQUIT;
+    if (c == t->c_cc[VSUSP])
+        return SIGTSTP;
+    return 0;
+}
+
+/*
+ * Raise `sig` for the terminal's foreground process group (or the reading
+ * task's own group when none has been configured). Called from process-ish
+ * context (a read syscall), never from an interrupt.
+ */
+static void tty_raise_signal(int sig)
+{
+    struct task *me = current_task();
+    int pg = tty_fg_pgrp();
+
+    if (pg == 0 && me)
+        pg = (int)me->pgid;
+    if (pg > 0 && sig)
+        signal_group((u32)pg, sig);
+}
+
+/*
  * The canonical read. Returns at most one buffered line's worth of bytes, a
  * partial line if count is smaller, or 0 at end of file. A reader that asks to
  * block sleeps until a line is complete; without block it returns 0 at once.
@@ -645,9 +716,22 @@ static size_t tty_read_canon(char *buf, size_t count, bool block)
         tty_termios_get_locked(&t);
         for (size_t i = 0; i < TTY_CANON_BATCH; i++) {
             u8 c;
+            int isig;
 
             if (ring_pop(&in_ring, &c, 1) == 0)
                 break;
+            isig = tty_isig_signal(c, &t);
+            if (isig) {
+                /* A signal character is consumed by the tty; it raises the
+                 * signal and is not read as data. Deliver after the lock so
+                 * signal_send() may wake a blocked reader without re-entering
+                 * in_lock. */
+                spinlock_unlock_irqrestore(&in_lock, flags);
+                tty_raise_signal(isig);
+                flags = spinlock_irqsave(&in_lock);
+                tty_termios_get_locked(&t);
+                continue;
+            }
             canon_feed(c, &t, echo, &elen);
         }
 
@@ -765,7 +849,10 @@ size_t tty_read(char *buf, size_t count, bool block)
             if (n != 0) {
                 tty_waiter = NULL;
                 spinlock_unlock_irqrestore(&in_lock, flags);
-                return tty_raw_echo(buf, n);
+                n = tty_raw_filter_async(buf, n);
+                if (n != 0)
+                    return tty_raw_echo(buf, n);
+                continue;
             }
             /*
              * Still empty. Keep tty_waiter set across the unlock and
@@ -787,8 +874,13 @@ size_t tty_read(char *buf, size_t count, bool block)
         }
         spinlock_unlock_irqrestore(&in_lock, flags);
 
-        if (n != 0)
-            return tty_raw_echo(buf, n);
+        if (n != 0) {
+            n = tty_raw_filter_async(buf, n);
+            if (n != 0)
+                return tty_raw_echo(buf, n);
+            if (me)
+                continue;
+        }
 
         /* Nothing buffered and no wait requested. Reporting 0 is how a
          * caller tells an idle terminal from a closed one, and it is what
@@ -905,6 +997,7 @@ static void tty_termios_defaults(struct termios *t)
     t->c_cc[VERASE] = 0x7f;
     t->c_cc[VKILL] = 0x15;
     t->c_cc[VEOF] = 0x04;
+    t->c_cc[VSUSP] = 0x1a;
     t->c_cc[VMIN] = 1;
     t->c_cc[VTIME] = 0;
 }
@@ -916,6 +1009,27 @@ void tty_termios_get(struct termios *t)
 
     *t = tty_term;
     spinlock_unlock_irqrestore(&in_lock, flags);
+}
+
+int tty_fg_pgrp(void)
+{
+    u64 flags = spinlock_irqsave(&in_lock);
+    int pgrp = tty_fg_pgrp_id;
+
+    spinlock_unlock_irqrestore(&in_lock, flags);
+    return pgrp;
+}
+
+int tty_set_fg_pgrp(int pgrp)
+{
+    u64 flags;
+
+    if (pgrp <= 0)
+        return -EINVAL;
+    flags = spinlock_irqsave(&in_lock);
+    tty_fg_pgrp_id = pgrp;
+    spinlock_unlock_irqrestore(&in_lock, flags);
+    return 0;
 }
 
 void tty_termios_set(const struct termios *t, bool flush_input)

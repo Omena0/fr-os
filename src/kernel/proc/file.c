@@ -442,6 +442,19 @@ static long cons_file_ioctl(struct file *f, unsigned long request, void *arg)
         tty_termios_set(&t, request == TCSETSF);
         return 0;
     }
+    case TIOCGPGRP: {
+        int pgrp = tty_fg_pgrp();
+        long rc = copy_to_user((u64)arg, &pgrp, sizeof(pgrp));
+
+        return rc < 0 ? rc : 0;
+    }
+    case TIOCSPGRP: {
+        int pgrp;
+
+        if (copy_from_user(&pgrp, (u64)arg, sizeof(pgrp)) < 0)
+            return -EFAULT;
+        return tty_set_fg_pgrp(pgrp);
+    }
     default:
         break;
     }

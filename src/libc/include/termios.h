@@ -20,6 +20,8 @@ extern "C" {
 
 int tcgetattr(int fd, struct termios *t);
 int tcsetattr(int fd, int optional_actions, const struct termios *t);
+int tcgetpgrp(int fd);
+int tcsetpgrp(int fd, int pgrp);
 
 #ifdef __cplusplus
 }

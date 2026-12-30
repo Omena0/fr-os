@@ -353,6 +353,8 @@ struct kdirent {
 #define TCSETS       _IOW('t', 17, struct termios)
 #define TCSETSW      _IOW('t', 18, struct termios)
 #define TCSETSF      _IOW('t', 19, struct termios)
+#define TIOCGPGRP    _IOR('t', 54, int)
+#define TIOCSPGRP    _IOW('t', 55, int)
 
 /* c_cc indices, Linux numbering. */
 #define VINTR   0
@@ -362,6 +364,7 @@ struct kdirent {
 #define VEOF    4
 #define VTIME   5
 #define VMIN    6
+#define VSUSP   10
 #define NCCS    32
 
 /* c_iflag. */

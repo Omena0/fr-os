@@ -70,6 +70,11 @@ size_t tty_read(char *buf, size_t count, bool block);
 void tty_termios_get(struct termios *t);
 void tty_termios_set(const struct termios *t, bool flush_input);
 
+/* The foreground process group of the controlling terminal. 0 when no job
+ * control has been configured (TIOCSPGRP). Guarded by in_lock. */
+int  tty_fg_pgrp(void);
+int  tty_set_fg_pgrp(int pgrp);
+
 /* Never blocks. Returns via tty_write_dropped() how much did not fit. */
 void tty_write(const char *buf, size_t count);
 

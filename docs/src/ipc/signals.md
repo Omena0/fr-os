@@ -132,10 +132,12 @@ Not implemented yet, so the sections above are not yet true for these:
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
   and the old mask, plus (for `SA_SIGINFO`) a staged `siginfo_t` and an opaque
   context. It has no `sigframe.sa`, `ucontext_t` fields or guard word.
-- **TTY job control.** Stop/continue signals work, and `wait4` reports them, but
-  the terminal does not yet deliver stop signals (`ISIG` on ^Z/^C), and there is
-  no foreground-process-group tracking (`tcsetpgrp`/`TIOCSPGRP`), so the tty
-  never sends SIGTTIN/SIGTTOU/SIGTSTP on its own.
+- **TTY job control.** The terminal's `ISIG` mode raises `SIGINT`, `SIGQUIT`
+  and `SIGTSTP` for the ^C/^\/^Z characters, and `TIOCGPGRP`/`TIOCSPGRP`
+  (`tcgetpgrp`/`tcsetpgrp`) report and set the foreground process group. There
+  is no session/controlling-terminal ownership model yet, so the tty does not
+  enforce `SIGTTIN`/`SIGTTOU` on background access and `TIOCSPGRP` accepts any
+  positive pgrp id.
 - **Real-time signals.** Signals 32–64 are accepted, but they are not queued: each
   is a single pending bit, and `siginfo_t.si_value` does not exist.
 - **Other sending calls.** `tkill(tid, sig)` targets one live thread, accepts

@@ -16,6 +16,7 @@ long sys_rt_sigpending(u64 set, u64 sigsetsize);
 long sys_rt_sigreturn(struct syscall_regs *regs);
 long sys_kill(s64 pid, s64 sig);
 long sys_tkill(s64 tid, s64 sig);
+long signal_group(u32 pgid, int sig);
 long sys_sigaltstack(const struct sigaltstack *user_ss,
                      const struct sigaltstack *user_oss);
 

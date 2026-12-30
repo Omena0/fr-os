@@ -31,3 +31,16 @@ int tcsetattr(int fd, int optional_actions, const struct termios *t)
     }
     return sys_ioctl(fd, request, (struct termios *)t);
 }
+
+int tcgetpgrp(int fd)
+{
+    int pgrp;
+    int rc = sys_ioctl(fd, TIOCGPGRP, &pgrp);
+
+    return rc < 0 ? rc : pgrp;
+}
+
+int tcsetpgrp(int fd, int pgrp)
+{
+    return sys_ioctl(fd, TIOCSPGRP, &pgrp);
+}
