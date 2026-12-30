@@ -397,6 +397,10 @@ boot-smoke: $(DISK)
 	 fi; \
 	 exit $$rc
 
+.PHONY: gfx-sound-smoke
+gfx-sound-smoke: $(DISK) $(FS_BIN)
+	@python3 tests/gfx_sound_smoke.py $(DISK) $(FS_DIR)
+
 .PHONY: test-harnesses
 test-harnesses: $(INIT_ELF) $(HELLO_ELF)
 	@echo "== TLS harness =="
@@ -595,6 +599,7 @@ help:
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"
 	@echo "make frscript-smoke           build frscript's fr-os hello and boot it (needs FRSCRIPT_DIR)"
+	@echo "make gfx-sound-smoke          verify graphics movement in QEMU screenshots"
 	@echo "python3 tests/boot_smoke.py --self-test   test the boot-log classifier"
 	@echo ""
 	@echo "boot smoke test environment:"
