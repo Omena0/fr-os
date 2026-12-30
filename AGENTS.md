@@ -170,6 +170,17 @@ you claim a kernel change works, run it and read the output.
 - Say what you verified and what you did not. "Built" and "booted" and "tested"
   are three different claims.
 
+## Rules from user
+
+List of rules explicitly specified by the user:
+
+- Do NOT procrastinate by writing half-assed implementations. Writing the full thing now,
+  it will be much easier than migrating a bad implementation for a good one later.
+- Always consider expandability and maintainability. The full feature scope of the docs
+  will be implemented at some point. It will be A LOT easier to create new systems if all
+  the existing systems are ready for it.
+- Don't be lazy in general. This is a big project, I know. It won't finish itself.
+
 ## Kernel conventions
 
 **Syscall ABI** (`src/include/uapi/syscall.h`). Numbers are grouped by domain and
