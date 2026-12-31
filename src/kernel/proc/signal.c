@@ -112,6 +112,7 @@ int signal_alloc(struct task *t)
     refcount_set(&t->process->refs, 1);
     t->process->live = 1;
     sigqueue_init(&t->process->queue);
+    process_timers_init(&t->process->timers);
     sigqueue_init(&t->sig_queue);
     return 0;
 }
@@ -221,8 +222,33 @@ static int sig_next(const struct task *t)
 /* False if another thread of the process was faster. */
 static bool sig_take(struct task *t, int sig, struct siginfo_t *info)
 {
-    return sigqueue_take(&t->sig_queue, sig, info) ||
-           sigqueue_take(&t->process->queue, sig, info);
+    if (!sigqueue_take(&t->sig_queue, sig, info) &&
+        !sigqueue_take(&t->process->queue, sig, info))
+        return false;
+    if (info->si_code == SI_TIMER)
+        process_timers_delivered(&t->process->timers, info);
+    return true;
+}
+
+struct wait_queue signal_arrivals = WAIT_QUEUE_INIT(signal_arrivals);
+
+u64 signal_pending(void)
+{
+    const struct task *t = current_task();
+
+    return sigqueue_pending(&t->sig_queue) |
+           sigqueue_pending(&t->process->queue);
+}
+
+int signal_take(u64 mask, struct siginfo_t *info)
+{
+    for (u64 left = signal_pending() & mask; left; left &= left - 1) {
+        int sig = __builtin_ctzll(left) + 1;
+
+        if (sig_take(current_task(), sig, info))
+            return sig;
+    }
+    return 0;
 }
 
 /* Whether another thread has ended the process, or replaced its program. */
@@ -401,6 +427,7 @@ static int send_locked(struct task *t, bool to_process,
     rc = sigqueue_add(to_process ? &p->queue : &t->sig_queue, info);
     if (rc < 0)
         return rc;
+    wait_queue_wake(&signal_arrivals);
     if (to_process)
         t = pick_thread_locked(p, sig);
     if (!t)
@@ -432,6 +459,16 @@ void signal_send(struct task *t, int sig)
         return;
     flags = spinlock_irqsave(&task_all_lock);
     send_locked(t, false, &info);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+}
+
+void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    struct task *leader = leader_locked(p);
+
+    if (leader && p->live)
+        send_locked(leader, true, info);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 

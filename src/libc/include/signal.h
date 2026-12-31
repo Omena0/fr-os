@@ -9,6 +9,7 @@
 #define SIGNAL_H
 
 #include <uapi/signal.h>
+#include <uapi/syscall.h>
 #include <sys/types.h>
 
 #ifdef __cplusplus
@@ -39,6 +40,13 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *oact);
 int sigprocmask(int how, const sigset_t *set, sigset_t *oset);
 int sigpending(sigset_t *set);
 int sigsuspend(const sigset_t *mask);
+
+/* Take a signal of `set` that is pending, or wait for one. The program blocks them
+ * first. sigwait() returns an error number, the others -1 and errno. */
+int sigwait(const sigset_t *set, int *sig);
+int sigwaitinfo(const sigset_t *set, siginfo_t *info);
+int sigtimedwait(const sigset_t *set, siginfo_t *info,
+                 const struct timespec *timeout);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);
@@ -49,12 +57,6 @@ int kill(pid_t pid, int sig);
 int tkill(pid_t tid, int sig);
 int raise(int sig);
 int sigaltstack(const stack_t *ss, stack_t *oss);
-
-/* The value a queued real-time signal carries; delivered via si_value. */
-union sigval {
-    int     sival_int;
-    void   *sival_ptr;
-};
 
 /* Send a queued real-time signal carrying a value (sigqueue(2)). */
 int sigqueue(pid_t pid, int sig, const union sigval value);

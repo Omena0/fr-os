@@ -12,6 +12,8 @@ extern int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct 
 extern int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset);
 extern int sys_rt_sigpending(sigset_t *set);
 extern int sys_rt_sigsuspend(const sigset_t *mask);
+extern int sys_rt_sigtimedwait(const sigset_t *set, siginfo_t *info,
+                               const struct timespec *timeout);
 extern int sys_kill(pid_t pid, int sig);
 extern int sys_tkill(pid_t tid, int sig);
 extern int sys_sigaltstack(const stack_t *ss, stack_t *oss);
@@ -69,6 +71,32 @@ int sigpending(sigset_t *set)
 int sigsuspend(const sigset_t *mask)
 {
     return sys_rt_sigsuspend(mask);
+}
+
+int sigtimedwait(const sigset_t *set, siginfo_t *info,
+                 const struct timespec *timeout)
+{
+    return sys_rt_sigtimedwait(set, info, timeout);
+}
+
+int sigwaitinfo(const sigset_t *set, siginfo_t *info)
+{
+    int sig;
+
+    do
+        sig = sigtimedwait(set, info, NULL);
+    while (sig < 0 && errno == EINTR);
+    return sig;
+}
+
+int sigwait(const sigset_t *set, int *sig)
+{
+    int got = sigwaitinfo(set, NULL);
+
+    if (got < 0)
+        return errno;
+    *sig = got;
+    return 0;
 }
 
 int sigemptyset(sigset_t *set)
@@ -151,6 +179,6 @@ int sigqueue(pid_t pid, int sig, const union sigval value)
     memset(&info, 0, sizeof(info));
     info.si_signo = sig;
     info.si_code = SI_QUEUE;
-    info.si_value.si_int = value.sival_int;
+    info.si_value = value;
     return sys_rt_sigqueueinfo(pid, sig, &info);
 }

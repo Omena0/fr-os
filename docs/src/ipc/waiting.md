@@ -14,6 +14,14 @@ How a program waits for descriptors, and how the kernel wakes it.
 
 A time limit is rounded up to the timer tick of 10 ms. A call never returns before its time is up.
 
+## Timers and Signals as Events
+
+- `timerfd_create` gives a descriptor that is readable once its timer has expired. A read returns how often it did.
+- `signalfd` gives a descriptor that is readable while one of its signals is pending. A read takes the signals. Block them first with `sigprocmask`, or they are delivered the usual way. A descriptor that is shared with a child shows each process its own signals.
+- `sigwait`, `sigwaitinfo` and `sigtimedwait` take a pending signal without a descriptor.
+
+Timers (`src/kernel/include/timer.h`) are looked at on the 10 ms tick. A shorter interval is allowed: the timer counts how often it should have expired.
+
 ## Wait Queues
 
 An object that can be waited for has a `struct wait_queue` (`src/kernel/include/waitqueue.h`), and calls `wait_queue_wake()` whenever its state may have changed. An entry on the queue has a function that says what to do then:

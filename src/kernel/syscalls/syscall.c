@@ -50,7 +50,7 @@
 #include <version.h>
 #include <drivers/ps2mouse.h>
 #include <drivers/ps2kbd.h>
-#include "../ipc/ipc.h"
+#include "syscalls.h"
 
 KLOG_SUBSYSTEM("syscall");
 
@@ -455,71 +455,6 @@ static long sc_gfx_present(struct syscall_regs *r)
             return -EIO;
         off += n;
     }
-    return 0;
-}
-
-static long sc_nanosleep(struct syscall_regs *r)
-{
-    struct timespec req;
-    u64 ns;
-    u64 start;
-
-    if (copy_from_user(&req, arg0(r), sizeof(req)) < 0)
-        return -EFAULT;
-    if (req.tv_sec < 0 || req.tv_nsec < 0 || req.tv_nsec >= 1000000000LL)
-        return -EINVAL;
-
-    ns = (u64)req.tv_sec * 1000000000ULL + (u64)req.tv_nsec;
-    start = sched_now_ns();
-    if (sched_sleep_interruptible_ns(ns)) {
-        u64 elapsed = sched_now_ns() - start;
-        u64 left = elapsed < ns ? ns - elapsed : 0;
-
-        if (arg1(r)) {
-            struct timespec rem = {
-                .tv_sec = (s64)(left / 1000000000ULL),
-                .tv_nsec = (s64)(left % 1000000000ULL),
-            };
-
-            if (copy_to_user(arg1(r), &rem, sizeof(rem)) < 0)
-                return -EFAULT;
-        }
-        return -EINTR;
-    }
-
-    /* A completed sleep has no remaining interval. */
-    if (arg1(r)) {
-        struct timespec rem = { 0, 0 };
-
-        if (copy_to_user(arg1(r), &rem, sizeof(rem)) < 0)
-            return -EFAULT;
-    }
-    return 0;
-}
-
-static long sc_clock_gettime(struct syscall_regs *r)
-{
-    struct timespec ts;
-    int clock = (int)(s32)arg0(r);
-
-    /* Only CLOCK_REALTIME (0) and CLOCK_MONOTONIC (1) are valid. */
-    if (clock != 0 && clock != 1)
-        return -EINVAL;
-
-    /*
-     * CLOCK_REALTIME is the RTC-derived Unix clock; CLOCK_MONOTONIC is the
-     * TSC-based counter since ktime_init(). Both are read once so the pair
-     * cannot straddle an update and step backwards.
-     */
-    {
-        uint64_t now = (clock == 0) ? ktime_realtime_ns() : ktime_mono_ns();
-
-        ts.tv_sec = (s64)(now / 1000000000ULL);
-        ts.tv_nsec = (s64)(now % 1000000000ULL);
-    }
-    long rc = copy_to_user(arg1(r), &ts, sizeof(ts));
-    if (rc < 0)
-        return -EFAULT;
     return 0;
 }
 
@@ -2386,6 +2321,15 @@ void syscall_init(void)
     syscall_table[SYS_wait4] = sc_wait4;
     syscall_table[SYS_waitid] = sc_waitid;
     syscall_table[SYS_rt_sigsuspend] = sc_rt_sigsuspend;
+    syscall_table[SYS_rt_sigtimedwait] = sc_rt_sigtimedwait;
+    syscall_table[SYS_setitimer] = sc_setitimer;
+    syscall_table[SYS_getitimer] = sc_getitimer;
+    syscall_table[SYS_clock_nanosleep] = sc_clock_nanosleep;
+    syscall_table[SYS_timer_create] = sc_timer_create;
+    syscall_table[SYS_timer_settime] = sc_timer_settime;
+    syscall_table[SYS_timer_gettime] = sc_timer_gettime;
+    syscall_table[SYS_timer_getoverrun] = sc_timer_getoverrun;
+    syscall_table[SYS_timer_delete] = sc_timer_delete;
     syscall_table[SYS_getpid] = sc_getpid;
     syscall_table[SYS_getppid] = sc_getppid;
     syscall_table[SYS_gettid] = sc_gettid;
@@ -2467,6 +2411,10 @@ void syscall_init(void)
     syscall_table[SYS_pipe] = sc_pipe;
     syscall_table[SYS_pipe2] = sc_pipe2;
     syscall_table[SYS_eventfd2] = sc_eventfd2;
+    syscall_table[SYS_timerfd_create] = sc_timerfd_create;
+    syscall_table[SYS_timerfd_settime] = sc_timerfd_settime;
+    syscall_table[SYS_timerfd_gettime] = sc_timerfd_gettime;
+    syscall_table[SYS_signalfd4] = sc_signalfd4;
     syscall_table[SYS_futex] = sc_futex;
     syscall_table[SYS_audio_write] = sc_audio_write;
     syscall_table[SYS_audio_stop] = sc_audio_stop;

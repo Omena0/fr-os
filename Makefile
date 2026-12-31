@@ -383,7 +383,7 @@ KERNEL_VERSION_DEFS := -DKERNEL_VERSION=\"$(KERNEL_VERSION)\" \
 # What reports the revision is rebuilt when HEAD moves, and nothing else is.
 # A new kernel source that uses KERNEL_GIT_REV or KERNEL_BUILD_STAMP belongs in
 # KERNEL_VERSION_OBJ; without the flags it gets the fallbacks in version.h.
-KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/proc/syscall.c.o
+KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/syscalls/syscall.c.o
 GIT_REV_STAMP := $(BUILD)/.git-rev.stamp
 
 $(KERNEL_VERSION_OBJ): KERNEL_CFLAGS += $(KERNEL_VERSION_DEFS)
@@ -451,6 +451,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_frfs.c \
 		 tests/runtime/kernel/test_tty.c \
 		 tests/runtime/kernel/test_signals.c \
+		 tests/runtime/kernel/test_timers.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
 		 tests/runtime/kernel/test_ipc_syscalls.c \
 		 tests/runtime/kernel/test_scheduling_syscalls.c \

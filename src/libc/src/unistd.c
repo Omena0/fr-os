@@ -402,13 +402,6 @@ int usleep(useconds_t usec)
     return nanosleep(&req, NULL);
 }
 
-unsigned int alarm(unsigned int seconds)
-{
-    (void)seconds;
-    __errno = ENOSYS;
-    return 0;
-}
-
 int pause(void)
 {
     sigset_t mask;

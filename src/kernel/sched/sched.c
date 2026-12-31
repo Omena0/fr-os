@@ -25,6 +25,7 @@
 #include <pmm.h>
 #include <task.h>
 #include <sched.h>
+#include <timer.h>
 #include <process.h>
 #include <syscall.h>
 #include <signals.h>
@@ -1625,6 +1626,7 @@ void sched_tick(void)
     if (!t) {
         /* No current task: the CPU is between init and sched_start(). */
         sched_wake_sleepers(rq, now);
+        timer_tick();
         return;
     }
 
@@ -1684,6 +1686,7 @@ void sched_tick(void)
     }
 
     sched_wake_sleepers(rq, now);
+    timer_tick();
 
     if ((now % SCHED_AGING_INTERVAL) == 0)
         sched_aging_pass(rq, now);

@@ -2173,6 +2173,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     signal_end_other_threads(t);
     fd_close_on_exec(t);
     signal_exec_reset(t);
+    process_timers_exec(&t->process->timers);
     exec_enter_image(t, old_mm);
 }
 

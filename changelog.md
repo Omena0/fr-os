@@ -48,6 +48,13 @@
 - `pread` and `pwrite` on a pipe or the terminal fail with `ESPIPE`.
 - `sleep` and `usleep` return early when a signal arrives, and `sleep` returns the time that was left.
 
+### Timers
+
+- Added `timerfd_create`, `timerfd_settime` and `timerfd_gettime`, `setitimer` and `getitimer` for `ITIMER_REAL`, `timer_create` and its companions, and `clock_nanosleep`. `alarm` works.
+- Added `signalfd`, `sigwait`, `sigwaitinfo` and `sigtimedwait`.
+- `clock_gettime` serves `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC_RAW`.
+- `union sigval` is the type of `si_value`, and `SI_TKILL` has the same value as on Linux.
+
 ### Processes
 
 - A process ends with its last thread, not with its main one, and `execve` ends the other threads.

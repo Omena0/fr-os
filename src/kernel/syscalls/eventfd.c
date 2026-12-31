@@ -12,7 +12,7 @@
 #include <syscall.h>
 #include <waitqueue.h>
 #include <uapi/errno.h>
-#include "ipc.h"
+#include "syscalls.h"
 
 #define EVENTFD_MAX 0xFFFFFFFFFFFFFFFEULL
 

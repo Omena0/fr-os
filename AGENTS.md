@@ -40,9 +40,9 @@ The project has six named parts; the names are macros in `src/include/version.h`
 
 - `src/include/uapi/` - the userspace ABI, shared by kernel and libc:
   `syscall.h` (numbers and structs), `signal.h`, `sysinfo.h`, `errno.h`, ...
-- `src/kernel/` - `arch/` (asm entry, IDT, GDT), `proc/` (syscalls, process,
-  fd, signals), `ipc/` (pipes, poll, epoll, event descriptors), `sched/`
-  (scheduler, tasks, wait queues, time), `mm/` (pmm, vmm, kmalloc),
+- `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
+  and the handlers, one file for each subject), `proc/` (process, fd, signals),
+  `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc),
   `console/` (tty, console, framebuffer), `fs/` (FrFS), `drivers/` (including
   `ata.c`), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
@@ -237,8 +237,8 @@ To add a syscall:
 
 1. Add the number to `uapi/syscall.h`, and any structs or flags to a uapi header.
 2. Write the kernel implementation (in `src/kernel/proc/` or a subsystem file).
-3. Add an `sc_*` wrapper in `src/kernel/proc/syscall.c` and register it in
-   `syscall_init`.
+3. Add an `sc_*` wrapper in the file in
+   `src/kernel/syscalls/` that fits, and register it in `syscall_init`.
 4. Add the libc `sys_*` stub in `src/libc/src/syscall.c` (it uses `__syscallN`
    and `check0`), then the public API in a libc source and its header.
 5. Add cases to a suite in `tests/runtime/kernel/`. **Update that suite's

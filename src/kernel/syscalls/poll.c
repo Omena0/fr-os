@@ -15,7 +15,7 @@
 #include <syscall.h>
 #include <task.h>
 #include <uapi/errno.h>
-#include "ipc.h"
+#include "syscalls.h"
 
 #define POLL_MAX_FDS 1024
 

@@ -31,7 +31,10 @@ extern "C" {
 #define TIME_UTC 0
 
 typedef long time_t;
-typedef uint32_t clockid_t;
+typedef int clockid_t;
+typedef int timer_t;
+
+struct sigevent;
 
 /* Broken-down UTC calendar time. */
 struct tm {
@@ -46,30 +49,27 @@ struct tm {
     int tm_isdst;   /* always 0: no local time zone */
 };
 
-/*
- * Clock ids. The values are the kernel's, not glibc's: they are part of the
- * syscall ABI, and using glibc's numbering would silently select the wrong
- * clock rather than fail.
- *
- * Only the first three are served. The kernel runs one counter and ignores the
- * clock id, so CLOCK_THREAD_CPUTIME_ID (no per-thread accounting),
- * CLOCK_MONOTONIC_RAW (no separate raw counter) and CLOCK_BOOTTIME (which would
- * have to exclude suspend time, and there is no suspend) have no honest answer
- * here: clock_gettime rejects them with EINVAL rather than returning the
- * monotonic clock under a name that promises something else.
- */
-#define CLOCK_REALTIME        0
-#define CLOCK_MONOTONIC        1
-#define CLOCK_PROCESS_CPUTIME_ID    2
-#define CLOCK_THREAD_CPUTIME_ID    3
-#define CLOCK_MONOTONIC_RAW    4
-#define CLOCK_BOOTTIME        7
+/* The CLOCK_* ids and struct itimerspec come from <uapi/syscall.h>. CLOCK_BOOTTIME and
+ * CLOCK_MONOTONIC_RAW are the monotonic clock: the system is never suspended, and
+ * nothing adjusts the clock. CLOCK_PROCESS_CPUTIME_ID still answers with the monotonic
+ * clock, and CLOCK_THREAD_CPUTIME_ID fails with EINVAL. */
 
 extern int  clock_gettime(clockid_t clk_id, struct timespec *tp);
 extern int  clock_getres(clockid_t clk_id, struct timespec *res);
 extern time_t time(time_t *t);
 extern int  nanosleep(const struct timespec *req, struct timespec *rem);
+/* Returns an error number, and does not set errno. */
+extern int  clock_nanosleep(clockid_t clk_id, int flags,
+                            const struct timespec *req, struct timespec *rem);
 extern int  gettimeofday(struct timeval *tv, void *tz);
+
+/* Timers that send a signal. `event` may be NULL, which means SIGALRM. */
+extern int timer_create(clockid_t clock, struct sigevent *event, timer_t *timer);
+extern int timer_settime(timer_t timer, int flags,
+                         const struct itimerspec *value, struct itimerspec *old);
+extern int timer_gettime(timer_t timer, struct itimerspec *value);
+extern int timer_getoverrun(timer_t timer);
+extern int timer_delete(timer_t timer);
 
 /* UTC calendar conversion. There is no timezone database, so localtime() is
  * gmtime() and tm_isdst is always 0. */

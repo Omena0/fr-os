@@ -1,22 +1,8 @@
 /*
- * time.c — time functions using the kernel's clock_gettime syscall.
+ * time.c - reading the clocks and sleeping by them.
  *
- * clock_gettime dispatches on clock id: 0 = REALTIME, 1 = MONOTONIC,
- * 2 = PROCESS_CPUTIME_ID (mapped to monotonic, documented as approximate),
- * anything else -> EINVAL.
- *
- * The clock ids are NOT redefined here. time.h already gives them the kernel's
- * values, and a second set of #defines that agree today is two places for one
- * number to live. The other three ids time.h names -- CLOCK_THREAD_CPUTIME_ID,
- * CLOCK_MONOTONIC_RAW and CLOCK_BOOTTIME -- cannot be answered: the kernel has
- * a single counter and ignores the clock id entirely, so returning something
- * for them would mean handing back a number that is not the clock that was
- * asked for. They fail with EINVAL, and time.h says so where a caller sees it.
- *
- * clock_getres returns the resolution (1ns for all clocks here).
- * time() returns the realtime seconds.
- * nanosleep() wraps the syscall with EINTR retry.
- * gettimeofday() converts from timespec to timeval.
+ * CLOCK_PROCESS_CPUTIME_ID answers with the monotonic clock, because the kernel does
+ * not account CPU time by process yet.
  */
 #include <time.h>
 #include <errno.h>
@@ -25,12 +11,17 @@
 
 extern int sys_clock_gettime(clockid_t clk_id, struct timespec *tp);
 extern int sys_nanosleep(const struct timespec *req, struct timespec *rem);
+extern int sys_clock_nanosleep(clockid_t clk_id, int flags,
+                               const struct timespec *req,
+                               struct timespec *rem);
 
 int clock_gettime(clockid_t clk_id, struct timespec *tp)
 {
     switch (clk_id) {
     case CLOCK_REALTIME:
     case CLOCK_MONOTONIC:
+    case CLOCK_MONOTONIC_RAW:
+    case CLOCK_BOOTTIME:
         return sys_clock_gettime(clk_id, tp);
     case CLOCK_PROCESS_CPUTIME_ID:
         /* Approximate: map to monotonic since we don't track per-process CPU time */
@@ -46,6 +37,8 @@ int clock_getres(clockid_t clk_id, struct timespec *res)
     switch (clk_id) {
     case CLOCK_REALTIME:
     case CLOCK_MONOTONIC:
+    case CLOCK_MONOTONIC_RAW:
+    case CLOCK_BOOTTIME:
     case CLOCK_PROCESS_CPUTIME_ID:
         if (res) {
             res->tv_sec = 0;
@@ -81,6 +74,12 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
     if (rem)
         *rem = rem_val;
     return 0;
+}
+
+int clock_nanosleep(clockid_t clk_id, int flags, const struct timespec *req,
+                    struct timespec *rem)
+{
+    return -sys_clock_nanosleep(clk_id, flags, req, rem);
 }
 
 int gettimeofday(struct timeval *tv, void *tz)

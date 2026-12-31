@@ -13,7 +13,7 @@
 #include <vmm.h>
 #include <waitqueue.h>
 #include <uapi/errno.h>
-#include "ipc.h"
+#include "syscalls.h"
 
 #define PIPE_CAPACITY 65536
 

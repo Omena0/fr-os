@@ -5,8 +5,10 @@
 #define SIGNALS_H
 
 #include <types.h>
+#include <process_timers.h>
 #include <sigqueue.h>
 #include <task.h>
+#include <waitqueue.h>
 
 #define SIG_UNBLOCKABLE (SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP))
 
@@ -22,10 +24,11 @@ struct sighand {
 };
 
 /* What the threads of a process share about its signals and its end. Everything
- * but the queue is guarded by task_all_lock. */
+ * but the queue and the timers is guarded by task_all_lock. */
 struct sig_process {
     refcount_t refs;            /* one for each struct task */
     struct sig_queue queue;     /* sent to the process, for any thread */
+    struct process_timers timers;   /* has its own locks */
     u32 live;                   /* threads that have not exited */
 
     int stop_signal;            /* what stops the process, or 0 */
@@ -93,6 +96,19 @@ long sys_sigaltstack(const struct sigaltstack *user_ss,
  * way back to user mode, never here, so this is safe from interrupt context.
  * Takes task_all_lock. */
 void signal_send(struct task *t, int sig);
+
+/* Send a signal to a process, with what is known about it. Also for interrupt
+ * context. */
+void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info);
+
+/* What is pending for the current task, blocked or not, and taking the first of `mask`
+ * without delivering it. Returns the signal, or 0 if there is none. */
+u64 signal_pending(void);
+int signal_take(u64 mask, struct siginfo_t *info);
+
+/* Woken for every signal that is sent to anyone. One queue for all, because a
+ * descriptor of signalfd(2) can outlive the process that opened it. */
+extern struct wait_queue signal_arrivals;
 
 /* Whether `t` has a signal to act on. Usable under any lock, but it counts a
  * signal that only stops the task: use it to decide not to block, and then

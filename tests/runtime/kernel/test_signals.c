@@ -218,7 +218,7 @@ static int realtime_queue(void)
     CHECK(3, kill(getpid(), SIGRTMIN + 1) == 0);
     block(SIG_UNBLOCK, SIGRTMIN + 1);
     CHECK(4, hits == sent);
-    CHECK(5, last.si_value.si_int == 0 || last.si_value.si_int == sent - 1);
+    CHECK(5, last.si_value.sival_int == 0 || last.si_value.sival_int == sent - 1);
 
     /* A standard signal carries a value as well, but only the first one. */
     handle(SIGUSR1, 0);
@@ -228,7 +228,7 @@ static int realtime_queue(void)
     value.sival_int = 8;
     sigqueue(getpid(), SIGUSR1, value);
     block(SIG_UNBLOCK, SIGUSR1);
-    CHECK(6, hits == sent + 1 && last.si_value.si_int == 7);
+    CHECK(6, hits == sent + 1 && last.si_value.sival_int == 7);
     return 0;
 }
 

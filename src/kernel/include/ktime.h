@@ -1,7 +1,7 @@
 /*
  * ktime.h — kernel timekeeping.
  *
- * Two clocks, one stops watch:
+ * Two clocks:
  *   ktime_mono_ns()      monotonic since ktime_init(), TSC-backed when the
  *                        CPU frequency was measured, PIT ticks otherwise.
  *   ktime_realtime_ns()  Unix time: the CMOS RTC read once at init plus the
@@ -29,6 +29,12 @@ u64 ktime_mono_ns(void);
 /* Seconds since the Unix epoch, with nanosecond resolution. Falls back to
  * uptime if the RTC could not be read. */
 u64 ktime_realtime_ns(void);
+
+/* The clocks of clock_gettime(2), by their CLOCK_* number. clock_to_mono() converts a
+ * time of one to ktime_mono_ns(), and a time before that started to 0. */
+bool clock_is_valid(int clock);
+u64 clock_now(int clock);
+u64 clock_to_mono(int clock, u64 ns);
 
 /* ktime_mono_ns() plus `ns`, or the highest value if that is too far off. */
 u64 ktime_deadline(u64 ns);

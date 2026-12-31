@@ -28,7 +28,7 @@
 #include <task.h>
 #include <waitqueue.h>
 #include <uapi/errno.h>
-#include "ipc.h"
+#include "syscalls.h"
 
 /* The most events one epoll_wait(2) returns. It may ask for more. */
 #define EPOLL_BATCH 256

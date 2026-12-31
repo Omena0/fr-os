@@ -259,6 +259,10 @@ struct iovec {
 #define TFD_CLOEXEC       O_CLOEXEC
 #define TFD_NONBLOCK      O_NONBLOCK
 
+/* signalfd(2). */
+#define SFD_CLOEXEC       O_CLOEXEC
+#define SFD_NONBLOCK      O_NONBLOCK
+
 /* IPC. */
 #define SYS_pipe        128u
 #define SYS_pipe2       129u
@@ -278,6 +282,15 @@ struct iovec {
 /* Process calls; their own range (0-31) is full. */
 #define SYS_waitid        140u
 #define SYS_rt_sigsuspend 141u
+#define SYS_rt_sigtimedwait 142u
+#define SYS_setitimer     143u
+#define SYS_getitimer     144u
+#define SYS_clock_nanosleep 145u
+#define SYS_timer_create  146u
+#define SYS_timer_settime 147u
+#define SYS_timer_gettime 148u
+#define SYS_timer_getoverrun 149u
+#define SYS_timer_delete  150u
 
 /* Sockets. */
 #define SYS_socket      160u
@@ -366,6 +379,28 @@ struct timespec {
 struct timeval {
     int64_t tv_sec;
     int64_t tv_usec;
+};
+
+/* Clocks. The numbers are the ones of Linux. Only the two CPU-time clocks are not
+ * served by the kernel. */
+#define CLOCK_REALTIME           0
+#define CLOCK_MONOTONIC          1
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID  3
+#define CLOCK_MONOTONIC_RAW      4
+#define CLOCK_BOOTTIME           7
+
+/* For clock_nanosleep and timer_settime: the time is one of the clock, not from now. */
+#define TIMER_ABSTIME 1
+
+/* setitimer(2). ITIMER_VIRTUAL and ITIMER_PROF count CPU time and are not supported. */
+#define ITIMER_REAL    0
+#define ITIMER_VIRTUAL 1
+#define ITIMER_PROF    2
+
+struct itimerval {
+    struct timeval it_interval;
+    struct timeval it_value;
 };
 
 struct itimerspec {

@@ -100,7 +100,9 @@ typedef struct sigaltstack stack_t;
 /* Codes for siginfo_t.si_code. */
 #define SI_USER     0      /* kill(2), raise(2) */
 #define SI_QUEUE    -1     /* rt_sigqueueinfo / sigqueue */
-#define SI_TKILL    -2     /* tkill(2) */
+#define SI_TIMER    -2     /* a timer of timer_create(2) */
+#define SI_TKILL    -6     /* tkill(2) */
+#define SI_KERNEL   0x80   /* the kernel, for example alarm(2) */
 
 /* si_code for SIGCHLD information, as waitid(2) returns it. */
 #define CLD_EXITED    1    /* si_status is the exit code */
@@ -110,20 +112,60 @@ typedef struct sigaltstack stack_t;
 #define CLD_STOPPED   5
 #define CLD_CONTINUED 6
 
+union sigval {
+    int   sival_int;
+    void *sival_ptr;
+};
+
 struct siginfo_t {
     int      si_signo;   /* signal number */
     int      si_errno;   /* errno value, if any */
-    int      si_code;    /* SI_USER / SI_QUEUE / SI_TKILL, or a fault code */
-    int      si_pid;     /* sending process id, or the child's */
-    int      si_uid;     /* real uid of the sender */
-    int      si_overrun; /* timer overrun count, unused here */
+    int      si_code;    /* SI_*, or CLD_* for SIGCHLD */
     union {
-        union {
-            void *si_ptr;
-            int   si_int;
-        } si_value;      /* value carried by a queued signal */
+        int  si_pid;     /* sending process id, or the child's */
+        int  si_timerid; /* SI_TIMER */
+    };
+    int      si_uid;     /* real uid of the sender */
+    int      si_overrun; /* SI_TIMER: see timer_getoverrun() */
+    union {
+        union sigval si_value;  /* sigqueue, or set for the timer */
         int si_status;   /* SIGCHLD: exit code or signal, by si_code */
     };
 };
+
+/* How timer_create(2) reports an expiry. SIGEV_THREAD is not supported. */
+#define SIGEV_SIGNAL 0
+#define SIGEV_NONE   1
+#define SIGEV_THREAD 2
+
+struct sigevent {
+    union sigval sigev_value;
+    int          sigev_signo;
+    int          sigev_notify;
+};
+
+/* signalfd(2). A read returns one of these for every signal it takes. The layout is
+ * the one of Linux. */
+struct signalfd_siginfo {
+    uint32_t ssi_signo;
+    int32_t  ssi_errno;
+    int32_t  ssi_code;
+    uint32_t ssi_pid;
+    uint32_t ssi_uid;
+    int32_t  ssi_fd;
+    uint32_t ssi_tid;       /* the timer, for SI_TIMER */
+    uint32_t ssi_band;
+    uint32_t ssi_overrun;
+    uint32_t ssi_trapno;
+    int32_t  ssi_status;
+    int32_t  ssi_int;
+    uint64_t ssi_ptr;
+    uint64_t ssi_utime;
+    uint64_t ssi_stime;
+    uint64_t ssi_addr;
+    uint8_t  pad[48];
+};
+
+_Static_assert(sizeof(struct signalfd_siginfo) == 128, "part of the ABI");
 
 #endif /* UAPI_SIGNAL_H */

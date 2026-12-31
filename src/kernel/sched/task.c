@@ -562,6 +562,8 @@ __noreturn void task_exit_current(int code)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     while (n > 0)
         task_put(unwanted[--n]);
+    if (t->process->live == 0)
+        process_timers_exit(&t->process->timers);
 
     /*
      * Release the address space and descriptors now rather than at reap

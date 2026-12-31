@@ -11,8 +11,21 @@ The range also holds audio calls and a few process calls that no longer fit in 0
 | 130 | `sys_futex` | `int sys_futex(uint32_t *uaddr, int op, uint32_t val, const struct timespec *timeout, uint32_t *uaddr2, uint32_t val3)` | Fast userspace mutex primitive. |
 | 134 | `sys_rt_sigqueueinfo` | `int sys_rt_sigqueueinfo(pid_t pid, int sig, const siginfo_t *info)` | Send a signal with a value. |
 | 135 | `sys_eventfd2` | `int sys_eventfd2(unsigned int initval, int flags)` | A counter behind a descriptor. |
+| 136 | `sys_timerfd_create` | `int sys_timerfd_create(clockid_t clock, int flags)` | A timer behind a descriptor. |
+| 137 | `sys_timerfd_settime` | `int sys_timerfd_settime(int fd, int flags, const struct itimerspec *value, struct itimerspec *old)` | Start or stop it. |
+| 138 | `sys_timerfd_gettime` | `int sys_timerfd_gettime(int fd, struct itimerspec *value)` | The time that is left. |
+| 139 | `sys_signalfd4` | `int sys_signalfd4(int fd, const sigset_t *mask, size_t sigsetsize, int flags)` | Pending signals behind a descriptor. |
 | 140 | `sys_waitid` | `int sys_waitid(idtype_t type, id_t id, siginfo_t *info, int options)` | Wait for a child. |
 | 141 | `sys_rt_sigsuspend` | `int sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)` | Replace the signal mask and wait for a signal. |
+| 142 | `sys_rt_sigtimedwait` | `int sys_rt_sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *timeout, size_t sigsetsize)` | Take a pending signal, or wait for one. |
+| 143 | `sys_setitimer` | `int sys_setitimer(int which, const struct itimerval *value, struct itimerval *old)` | Send `SIGALRM` later. Only `ITIMER_REAL`. |
+| 144 | `sys_getitimer` | `int sys_getitimer(int which, struct itimerval *value)` | The time that is left. |
+| 145 | `sys_clock_nanosleep` | `int sys_clock_nanosleep(clockid_t clock, int flags, const struct timespec *req, struct timespec *rem)` | Sleep for a time, or until one. |
+| 146 | `sys_timer_create` | `int sys_timer_create(clockid_t clock, struct sigevent *event, int *id)` | Create a timer that sends a signal. `SIGEV_THREAD` is not supported. |
+| 147 | `sys_timer_settime` | `int sys_timer_settime(int id, int flags, const struct itimerspec *value, struct itimerspec *old)` | Start or stop it. |
+| 148 | `sys_timer_gettime` | `int sys_timer_gettime(int id, struct itimerspec *value)` | The time that is left. |
+| 149 | `sys_timer_getoverrun` | `int sys_timer_getoverrun(int id)` | Expiries that were missed before the last signal was taken. |
+| 150 | `sys_timer_delete` | `int sys_timer_delete(int id)` | Delete it. |
 
 POSIX shared memory, semaphores and message queues are not implemented.
 

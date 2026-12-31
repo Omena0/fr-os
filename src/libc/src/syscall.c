@@ -386,6 +386,83 @@ int sys_rt_sigsuspend(const sigset_t *mask)
                                   sizeof(*mask)));
 }
 
+int sys_rt_sigtimedwait(const sigset_t *set, struct siginfo_t *info,
+                        const struct timespec *timeout)
+{
+    return (int)check0(__syscall4(SYS_rt_sigtimedwait, (long)set, (long)info,
+                                  (long)timeout, sizeof(*set)));
+}
+
+int sys_timerfd_create(clockid_t clock, int flags)
+{
+    return (int)check0(__syscall2(SYS_timerfd_create, clock, flags));
+}
+
+int sys_timerfd_settime(int fd, int flags, const struct itimerspec *value,
+                        struct itimerspec *old)
+{
+    return (int)check0(__syscall4(SYS_timerfd_settime, fd, flags, (long)value,
+                                  (long)old));
+}
+
+int sys_timerfd_gettime(int fd, struct itimerspec *value)
+{
+    return (int)check0(__syscall2(SYS_timerfd_gettime, fd, (long)value));
+}
+
+int sys_signalfd4(int fd, const sigset_t *mask, int flags)
+{
+    return (int)check0(__syscall4(SYS_signalfd4, fd, (long)mask, sizeof(*mask),
+                                  flags));
+}
+
+int sys_setitimer(int which, const struct itimerval *value,
+                  struct itimerval *old)
+{
+    return (int)check0(__syscall3(SYS_setitimer, which, (long)value, (long)old));
+}
+
+int sys_getitimer(int which, struct itimerval *value)
+{
+    return (int)check0(__syscall2(SYS_getitimer, which, (long)value));
+}
+
+/* Returns 0 or a negative error number: clock_nanosleep() does not use errno. */
+int sys_clock_nanosleep(clockid_t clock, int flags, const struct timespec *req,
+                        struct timespec *rem)
+{
+    return (int)__syscall4(SYS_clock_nanosleep, clock, flags, (long)req,
+                           (long)rem);
+}
+
+int sys_timer_create(clockid_t clock, struct sigevent *event, int *id)
+{
+    return (int)check0(__syscall3(SYS_timer_create, clock, (long)event,
+                                  (long)id));
+}
+
+int sys_timer_settime(int id, int flags, const struct itimerspec *value,
+                      struct itimerspec *old)
+{
+    return (int)check0(__syscall4(SYS_timer_settime, id, flags, (long)value,
+                                  (long)old));
+}
+
+int sys_timer_gettime(int id, struct itimerspec *value)
+{
+    return (int)check0(__syscall2(SYS_timer_gettime, id, (long)value));
+}
+
+int sys_timer_getoverrun(int id)
+{
+    return (int)check0(__syscall1(SYS_timer_getoverrun, id));
+}
+
+int sys_timer_delete(int id)
+{
+    return (int)check0(__syscall1(SYS_timer_delete, id));
+}
+
 int sys_kill(pid_t pid, int sig)
 {
     return (int)check0(__syscall2(SYS_kill, pid, sig));

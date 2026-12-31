@@ -1,5 +1,5 @@
 /*
- * time.c — monotonic and wall-clock time.
+ * clock.c — monotonic and wall-clock time.
  *
  * Wall clock: the MC146818-compatible CMOS RTC. It is the only time-of-day
  * source on a PC, and QEMU programs it from the host clock at machine reset
@@ -194,6 +194,31 @@ u64 ktime_realtime_ns(void)
     u64 mono = ktime_mono_ns();
 
     return rtc_valid ? realtime_base_ns + mono : mono;
+}
+
+bool clock_is_valid(int clock)
+{
+    switch (clock) {
+    case CLOCK_REALTIME:
+    case CLOCK_MONOTONIC:
+    case CLOCK_MONOTONIC_RAW:   /* nothing adjusts the clock */
+    case CLOCK_BOOTTIME:        /* nothing suspends the system */
+        return true;
+    default:
+        return false;
+    }
+}
+
+u64 clock_now(int clock)
+{
+    return clock == CLOCK_REALTIME ? ktime_realtime_ns() : ktime_mono_ns();
+}
+
+u64 clock_to_mono(int clock, u64 ns)
+{
+    u64 base = clock == CLOCK_REALTIME && rtc_valid ? realtime_base_ns : 0;
+
+    return ns > base ? ns - base : 0;
 }
 
 #define NSEC_PER_SEC 1000000000ull
