@@ -13,6 +13,10 @@
 - `^C` that was typed before a read started interrupts it at once.
 - Added the `TIOCSTI` ioctl, which types a byte into the terminal.
 
+### Kernel Fixes
+
+- The bootloader read the wrong sectors when the kernel file was larger than 472 KiB, and the system reset during boot.
+
 ## 0A
 
 First alpha version: a 64-bit kernel that boots under QEMU, runs programs from a writable disk, and has a shell, a set of command-line tools and a few games.

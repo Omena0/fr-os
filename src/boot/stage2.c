@@ -526,6 +526,9 @@ static void seg16(uint32_t addr, uint16_t *seg, uint16_t *off)
 
 /* ------------------------------------------------------------ geometry ------ */
 
+/* INT 13h/AH=02h has ten bits for the cylinder. */
+#define CHS_MAX_CYLINDER 1023u
+
 static uint32_t geom_spt;
 static uint32_t geom_heads;
 
@@ -612,15 +615,13 @@ static bool bios_read_bounce(uint64_t lba, uint32_t count)
     uint16_t boff, bseg;
 
     /*
-     * The CHS arithmetic below is 32-bit, and a 64-bit divide would pull
-     * __udivmoddi4 into a freestanding image that has no runtime library.
-     *
-     * Nothing near the disk is 2^32 sectors, so the check is not about
-     * capacity: it is the statement that the conversion is being asked about
-     * an LBA it can actually represent. A boot device bigger than 2 TiB would
-     * fail here, which is a far better failure than a truncated division.
+     * The CHS arithmetic below is 32-bit, because a 64-bit divide would pull
+     * __udivmoddi4 into a freestanding image that has no runtime library, and
+     * a cylinder number has ten bits. An address outside either limit would be
+     * truncated to a valid one and read the wrong sector without an error.
      */
-    if (last > 0xFFFFFFFFull)
+    if (last > 0xFFFFFFFFull ||
+        (uint32_t)last / geom_spt / geom_heads > CHS_MAX_CYLINDER)
         fail("disk read beyond the range CHS can address");
 
     cur_lba = (uint32_t)lba;
@@ -661,10 +662,9 @@ static bool bios_read_bounce(uint64_t lba, uint32_t count)
             batch = BOUNCE_BYTES / 512u;
 
         /*
-         * CL carries the sector in bits 5-0 and the top two bits of the
-         * cylinder in bits 7-6, so the two fields have to be assembled into
-         * one byte rather than assigned. CH is the low byte of the cylinder,
-         * DH the head, DL the drive. AL is the sector count.
+         * CH carries the low byte of the cylinder. CL carries its top two
+         * bits in bits 7-6 and the sector in bits 5-0. DH is the head, DL the
+         * drive, AL the sector count.
          *
          * The return value is AH. The carry the firmware sets on failure does
          * not survive the trip: the flags the handler `iret`s back with are
@@ -673,7 +673,8 @@ static bool bios_read_bounce(uint64_t lba, uint32_t count)
          */
         uint32_t status = (uint32_t)bios_call(BIOS_INT_DISK,
                               (0x02u << 8) | batch, boff,
-                              ((cylinder >> 2) << 6) | sector,
+                              ((cylinder & 0xFFu) << 8) |
+                              ((cylinder >> 2) & 0xC0u) | sector,
                               (head << 8) | boot_drive,
                               0, 0, bseg);
 
