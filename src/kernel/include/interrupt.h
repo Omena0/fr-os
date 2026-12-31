@@ -324,6 +324,9 @@ void idt_request_reschedule(void);
 void pic_remap(void);
 void pic_eoi(uint8_t vector);
 
+/* Let one interrupt line through. Install its handler first. */
+void pic_unmask(uint8_t irq);
+
 /*
  * The two 8259 mask registers as one value: master in the low byte, slave in
  * the high. Bit n of the combined value is line n's mask, so bit 0 clear means

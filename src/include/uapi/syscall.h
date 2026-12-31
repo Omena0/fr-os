@@ -426,6 +426,7 @@ struct kstat {
     uint64_t mtime_nsec;
     int64_t  ctime_sec;
     uint64_t ctime_nsec;
+    uint64_t rdev;        /* device number (uapi/device.h) of a device */
 };
 
 /* Directory entry returned by SYS_getdents. `d_off` is the cookie to pass back
@@ -476,6 +477,7 @@ struct kdirent {
 #define O_ACCMODE   0x3
 #define O_CREAT     0x40
 #define O_EXCL      0x80
+#define O_NOCTTY    0x100
 #define O_TRUNC     0x200
 #define O_APPEND    0x400
 #define O_NONBLOCK  0x800
@@ -524,33 +526,106 @@ struct kdirent {
 #define TIOCGPGRP    _IOR('t', 54, int)
 #define TIOCSPGRP    _IOW('t', 55, int)
 #define TIOCSTI      _IOW('t', 114, char)     /* type one byte into the terminal */
+#define TCFLSH       _IOW('t', 20, int)       /* discard a queue; TCIFLUSH, ... */
+#define TCXONC       _IOW('t', 21, int)       /* stop and start output; TCOOFF, ... */
+#define FIONREAD     _IOR('t', 27, int)       /* bytes that a read would return */
+#define TIOCINQ      FIONREAD
+#define TIOCSCTTY    _IOW('t', 56, int)       /* make it the controlling terminal */
+#define TIOCNOTTY    _IOC(IOC_NONE, 't', 57, 0) /* give the controlling terminal up */
+#define TIOCGSID     _IOR('t', 58, int)       /* the session it controls */
 
-/* c_cc indices, Linux numbering. */
-#define VINTR   0
-#define VQUIT   1
-#define VERASE  2
-#define VKILL   3
-#define VEOF    4
-#define VTIME   5
-#define VMIN    6
-#define VSUSP   10
-#define NCCS    32
+/* What TCFLSH and tcflush() discard. */
+#define TCIFLUSH  0
+#define TCOFLUSH  1
+#define TCIOFLUSH 2
 
-/* c_iflag. */
+/* What TCXONC and tcflow() do. */
+#define TCOOFF 0    /* stop output */
+#define TCOON  1    /* start it again */
+#define TCIOFF 2    /* type VSTOP at the other end */
+#define TCION  3    /* type VSTART there */
+
+/* c_cc indices, Linux numbering. A character of 0 is switched off. */
+#define VINTR    0
+#define VQUIT    1
+#define VERASE   2
+#define VKILL    3
+#define VEOF     4
+#define VTIME    5
+#define VMIN     6
+#define VSTART   8
+#define VSTOP    9
+#define VSUSP    10
+#define VEOL     11
+#define VREPRINT 12
+#define VWERASE  14
+#define VLNEXT   15
+#define VEOL2    16
+#define NCCS     32
+
+#define _POSIX_VDISABLE 0
+
+/* c_iflag. The first group is about errors on a serial line, which no terminal
+ * here reports. */
+#define IGNBRK  0x0001u
+#define BRKINT  0x0002u
+#define IGNPAR  0x0004u
+#define PARMRK  0x0008u
+#define INPCK   0x0010u
+#define ISTRIP  0x0020u
+#define INLCR   0x0040u
+#define IGNCR   0x0080u
 #define ICRNL   0x0100u
+#define IXON    0x0400u
+#define IXANY   0x0800u
+#define IXOFF   0x1000u
+#define IMAXBEL 0x2000u
+#define IUTF8   0x4000u
 /* c_oflag. */
 #define OPOST   0x0001u
 #define ONLCR   0x0004u
+#define OCRNL   0x0008u
+#define ONOCR   0x0010u
+#define ONLRET  0x0020u
+#define TABDLY  0x1800u
+#define TAB0    0x0000u
+#define TAB3    0x1800u     /* print tabs as spaces */
+#define XTABS   TAB3
 /* c_cflag. */
+#define CSIZE   0x0030u
+#define CS5     0x0000u
+#define CS6     0x0010u
+#define CS7     0x0020u
 #define CS8     0x0030u
+#define CSTOPB  0x0040u
 #define CREAD   0x0080u
+#define PARENB  0x0100u
+#define PARODD  0x0200u
+#define HUPCL   0x0400u
 #define CLOCAL  0x0800u
+/* The speed is part of c_cflag. It is stored, and means nothing to the terminals
+ * here. */
+#define CBAUD   0x100fu
+#define B0      0x0000u
+#define B1200   0x0009u
+#define B2400   0x000bu
+#define B4800   0x000cu
+#define B9600   0x000du
+#define B19200  0x000eu
+#define B38400  0x000fu
+#define B57600  0x1001u
+#define B115200 0x1002u
 /* c_lflag. */
 #define ISIG    0x0001u
 #define ICANON  0x0002u
 #define ECHO    0x0008u
 #define ECHOE   0x0010u
 #define ECHOK   0x0020u
+#define ECHONL  0x0040u
+#define NOFLSH  0x0080u
+#define TOSTOP  0x0100u
+#define ECHOCTL 0x0200u
+#define ECHOKE  0x0800u
 #define IEXTEN  0x8000u
 
 struct winsize {

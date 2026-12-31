@@ -37,6 +37,7 @@ int kbd_poll_mode(struct termios *saved)
         return -1;
     t = *saved;
     cfmakeraw(&t);
+    t.c_oflag = saved->c_oflag;
     t.c_cc[VMIN] = 0;
     return tcsetattr(0, TCSANOW, &t);
 }

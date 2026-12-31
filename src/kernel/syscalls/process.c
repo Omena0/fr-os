@@ -146,74 +146,95 @@ long sc_thread_create(struct syscall_regs *r)
 
 long sc_getpgid(struct syscall_regs *r)
 {
-    struct task *t = caller();
-    s64 pid = (s64)arg0(r);
+    struct task *me = caller();
+    u32 pid = (u32)arg0(r);
+    struct task *t;
+    long pgid;
 
-    UNUSED(r);
     if (pid == 0)
-        return t ? (long)t->pgid : 0;
-    struct task *o = task_find_by_pid((u32)pid);
-
-    if (!o)
+        return (long)me->pgid;
+    t = task_find_by_pid(pid);
+    if (!t)
         return -ESRCH;
-
-    u64 flags = spinlock_irqsave(&task_all_lock);
-    long pgid = (long)o->pgid;
-    spinlock_unlock_irqrestore(&task_all_lock, flags);
-    task_put(o);
+    pgid = (long)__atomic_load_n(&t->pgid, __ATOMIC_RELAXED);
+    task_put(t);
     return pgid;
 }
 
+/* Every thread has a copy of the process's group and session. */
+static void set_ids_locked(const struct sig_process *p, u32 pgid, u32 sid)
+{
+    struct task *t;
+
+    list_for_each_entry(t, &task_all_list, all_node) {
+        if (t->process == p) {
+            t->pgid = pgid;
+            t->sid = sid;
+        }
+    }
+}
+
+/* Whether the group has a member in the session. */
+static bool group_in_session_locked(u32 pgid, u32 sid)
+{
+    struct task *t;
+
+    list_for_each_entry(t, &task_all_list, all_node)
+        if (t->pgid == pgid && t->sid == sid && !t->reaped)
+            return true;
+    return false;
+}
+
+/* A process may move itself and its children, to a new group or to one that is
+ * already in its session. */
 long sc_setpgid(struct syscall_regs *r)
 {
-    struct task *t = caller();
-    s64 pid = (s64)arg0(r);
-    s64 pgid = (s64)arg1(r);
-    struct task *target;
+    struct task *me = caller();
+    s32 pid = (s32)arg0(r);
+    s32 pgid = (s32)arg1(r);
+    struct task *t;
+    long rc = 0;
+    u64 flags;
 
-    UNUSED(r);
-    if (!t)
-        return -ESRCH;
+    if (pid < 0 || pgid < 0)
+        return -EINVAL;
     if (pid == 0)
-        pid = (s64)t->pid;
-    target = task_find_by_pid((u32)pid);
-    if (!target)
-        return -ESRCH;
+        pid = (s32)me->tgid;
     if (pgid == 0)
         pgid = pid;
+    t = task_find_by_pid((u32)pid);
+    if (!t)
+        return -ESRCH;
 
-    /*
-     * The lookup reference keeps the object alive; the list lock also
-     * serializes parent/session checks and the group-id update with exit and
-     * reaping.
-     */
-    u64 flags = spinlock_irqsave(&task_all_lock);
-    long rc = 0;
-    if (target->reaped) {
+    flags = spinlock_irqsave(&task_all_lock);
+    if (t->pid != t->tgid || t->reaped ||
+        (t->process != me->process &&
+         (!t->parent || t->parent->process != me->process)))
         rc = -ESRCH;
-    } else if (target != t && target->parent != t && target->sid != t->sid) {
+    else if (t->sid != me->sid || t->sid == t->pid ||
+             (pgid != pid && !group_in_session_locked((u32)pgid, me->sid)))
         rc = -EPERM;
-    } else {
-        target->pgid = (u32)pgid;
-    }
+    else
+        set_ids_locked(t->process, (u32)pgid, t->sid);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
-    task_put(target);
+    task_put(t);
     return rc;
 }
 
 long sc_setsid(struct syscall_regs *r)
 {
-    struct task *t = caller();
+    struct task *me = caller();
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    long rc = -EPERM;
 
     UNUSED(r);
-    if (!t)
-        return -EPERM;
-    /* A process group leader (pgid == pid) may not start a new session. */
-    if (t->pgid == t->pid)
-        return -EPERM;
-    t->pgid = t->pid;
-    t->sid = t->pid;
-    return (long)t->sid;
+    /* Not while a group has the id that the new one would get. */
+    if (!group_in_session_locked(me->tgid, me->sid)) {
+        set_ids_locked(me->process, me->tgid, me->tgid);
+        rc = (long)me->sid;
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return rc;
 }
 
 long sc_getuid(struct syscall_regs *r)

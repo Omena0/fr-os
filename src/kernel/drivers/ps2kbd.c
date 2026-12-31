@@ -244,7 +244,7 @@ static const u16 scancode_altgr[0x60] = { 0 };
 #define SC_RSHIFT 0x36
 #define SC_LCTRL  0x1D
 
-/* Modifier state, shared with tty.c for Ctrl+A-Z handling. */
+/* Modifier state, for Ctrl+A-Z handling. */
 bool shift_held;
 bool ctrl_held;
 bool altgr_held;

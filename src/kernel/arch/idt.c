@@ -625,11 +625,8 @@ _Static_assert(PIC2_VECTOR_BASE == PIC1_VECTOR_BASE + 8,
 /*
  * One remap per boot, enforced here rather than at the call sites.
  *
- * tty.c keeps its own `pic_remapped` bool with a comment saying the guard has
- * to be somewhere, and it is right that it is needed — but a guard in each
- * caller cannot see the other callers, and this is now one of several: the
- * timer below remaps because it needs the vector offset, the keyboard remaps
- * because it needs a vector in range. A second ICW1 sequence is not harmless:
+ * There are several callers: the timer below needs the vector offset, and the
+ * console needs its vectors in range. A second ICW1 sequence is not harmless:
  * it re-enters initialisation on a controller that is already in 8086 mode
  * with a cascade wired, and it finishes by masking every line again, which
  * silently disarms the timer that the first caller had just unmasked. Two
@@ -685,7 +682,7 @@ void pic_remap(void)
  * other driver had already enabled. That is not hypothetical here — the timer
  * and the keyboard both live on the master.
  */
-static void pic_unmask(uint8_t irq)
+void pic_unmask(uint8_t irq)
 {
     uint16_t port = (irq < 8) ? PIC1_DATA : PIC2_DATA;
 

@@ -147,13 +147,25 @@ What exists today, measured against the sections above:
   and `SIGTSTP` for the ^C/^\/^Z characters, in the foreground process group that
   `tcsetpgrp` sets. The group must have a member (`ESRCH`). A program outside that
   group gets `SIGTTIN` when it reads the terminal, and `SIGTTOU` when it changes the
-  settings or the foreground group. If it blocks or ignores the signal, the read
-  fails with `EIO` and the change is allowed. Background output is not restricted.
+  settings or the foreground group, or writes while `TOSTOP` is set. If it blocks or
+  ignores the signal, the read fails with `EIO` and anything else is allowed.
+- **Controlling terminals.** A terminal knows the one session that it controls, and
+  a process finds its terminal through its session id. The console belongs to the
+  first session. A session leader without a terminal gets one with `TIOCSCTTY`, or by
+  opening one without `O_NOCTTY`. When the leader ends, or gives the terminal up with
+  `TIOCNOTTY`, the foreground group gets `SIGHUP` and `SIGCONT` and the terminal is
+  free again. Unlike on Linux, `TIOCNOTTY` fails for other processes: they leave
+  with `setsid`.
+- **Orphaned process groups.** A group is orphaned when no member has a parent in
+  another group of the same session, so that no shell could continue it. `SIGTSTP`,
+  `SIGTTIN` and `SIGTTOU` do not stop its processes, and background access to the
+  terminal fails with `EIO`. A stopped group that becomes orphaned gets `SIGHUP` and
+  `SIGCONT`.
+- **The first process.** Only a fault ends it. Any other signal has an effect only if
+  it has a handler, and that includes `SIGKILL` and `SIGSTOP`.
 
 Not implemented yet, so the sections above are not yet true for these:
 
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
   and the old mask, plus (for `SA_SIGINFO`) a staged `siginfo_t` and an opaque
   context. It has no `sigframe.sa`, `ucontext_t` fields or guard word.
-- **Controlling terminals.** Every session uses the one console. No session owns
-  it, and nothing is sent when a session leader exits.

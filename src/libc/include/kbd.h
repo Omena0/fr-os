@@ -50,8 +50,8 @@ int kbd_state(uint64_t *mask);
 /*
  * Switch the terminal to key polling: read(0, ...) returns the keys that were
  * pressed since the last call, or 0 at once if there were none. Nothing is
- * echoed, and ^C is the byte 0x03. The previous mode goes to `saved`; put it
- * back with tcsetattr(0, TCSANOW, &saved). Returns 0, or -1 with errno.
+ * echoed, and ^C is the byte 0x03. Output is not changed. The previous mode goes
+ * to `saved`; put it back with tcsetattr(0, TCSANOW, &saved). Returns 0, or -1 with errno.
  */
 int kbd_poll_mode(struct termios *saved);
 

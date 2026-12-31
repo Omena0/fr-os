@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc),
-  `console/` (tty, console, framebuffer), `fs/` (FrFS), `drivers/` (including
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (FrFS), `drivers/` (including
   `ata.c`), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed by `tools/mkfs.py`

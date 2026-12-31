@@ -55,7 +55,8 @@ void console_init(struct bootinfo *bi);
 /* Write a string. Escapes are interpreted. */
 void console_write(const char *s);
 
-/* Write a string without escape interpretation, for dumping raw bytes. */
+/* Write what a terminal sends to its screen. Unlike in console_write(), a newline
+ * only moves down: the terminal has already added the carriage return. */
 void console_write_raw(const char *s, size_t n);
 
 void console_putc(char c);

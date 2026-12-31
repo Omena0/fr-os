@@ -446,32 +446,273 @@ static int test_nonblocking(void)
     return TEST_PASS;
 }
 
+static int test_input_mapping(void)
+{
+    set_mode(INLCR, 0, 1, 0, TCSAFLUSH);
+    type("a\n");
+    rd(8);
+    TEST_ASSERT_STR_EQ(buf, "a\r", "INLCR");
+    set_mode(IGNCR | ICRNL, 0, 1, 0, TCSAFLUSH);
+    type("a\rb");
+    rd(8);
+    TEST_ASSERT_STR_EQ(buf, "ab", "IGNCR goes before ICRNL");
+    set_mode(ISTRIP, 0, 1, 0, TCSAFLUSH);
+    type("\xe1");
+    rd(8);
+    TEST_ASSERT_STR_EQ(buf, "a", "ISTRIP");
+    return TEST_PASS;
+}
+
+static int test_line_editing(void)
+{
+    struct termios t;
+
+    set_mode(IUTF8, ICANON | IEXTEN, 1, 0, TCSAFLUSH);
+    type("one two  \x17" "2\n");
+    rd(sizeof(buf));
+    TEST_ASSERT_STR_EQ(buf, "one 2\n", "VWERASE takes a word and what follows it");
+    type("a\x16\x7f" "b\x16\n\n");
+    rd(sizeof(buf));
+    TEST_ASSERT_STR_EQ(buf, "a\x7f" "b\n\n", "VLNEXT makes the next character data");
+    type("a\xc3\xa4\x7f" "b\n");
+    rd(sizeof(buf));
+    TEST_ASSERT_STR_EQ(buf, "ab\n", "VERASE takes a whole UTF-8 character");
+    TEST_ASSERT(!ready(), "and nothing is left over");
+
+    tcgetattr(TTY, &t);
+    t.c_cc[VEOL] = ';';
+    tcsetattr(TTY, TCSANOW, &t);
+    type("x;y\n");
+    TEST_ASSERT_EQ(rd(8), 2, "VEOL ends a line");
+    TEST_ASSERT_STR_EQ(buf, "x;", "and is part of it");
+    TEST_ASSERT_EQ(rd(8), 2, "the rest is another one");
+
+    t.c_cc[VEOL] = _POSIX_VDISABLE;
+    t.c_cc[VERASE] = _POSIX_VDISABLE;
+    tcsetattr(TTY, TCSANOW, &t);
+    ioctl(TTY, TIOCSTI, "a");
+    ioctl(TTY, TIOCSTI, "");
+    type("\n");
+    TEST_ASSERT_EQ(rd(8), 3, "a character that is switched off matches nothing");
+    type("ab\x04");
+    TEST_ASSERT_EQ(rd(2), 2, "a read of exactly what VEOF ended");
+    TEST_ASSERT(!ready(), "is not followed by an end of file");
+    return TEST_PASS;
+}
+
+static int test_long_line(void)
+{
+    static char line[5000];
+    ssize_t n;
+
+    set_mode(0, ICANON, 1, 0, TCSAFLUSH);
+    for (int i = 0; i < 4200; i++)
+        ioctl(TTY, TIOCSTI, "z");
+    TEST_ASSERT(!ready(), "the line has no end yet");
+    type("\n");
+    n = read(TTY, line, sizeof(line));
+    TEST_ASSERT_EQ(n, 4096, "a line that is too long is cut off");
+    TEST_ASSERT_EQ(line[n - 1], '\n', "and can still be ended");
+    return TEST_PASS;
+}
+
+static int test_typed_ahead(void)
+{
+    raw_mode(1, 0);
+    type("frr\x7f os\rnext");
+    set_mode(ICRNL, ICANON, 1, 0, TCSANOW);
+    TEST_ASSERT_EQ(rd(32), 6, "canonical mode edits what was typed before it");
+    TEST_ASSERT_STR_EQ(buf, "fr os\n", "and maps it");
+    type("\n");
+    rd(32);
+    TEST_ASSERT_STR_EQ(buf, "next\n", "the line that was not finished goes on");
+    return TEST_PASS;
+}
+
+static int test_noflsh(void)
+{
+    set_mode(0, ISIG | ICANON | NOFLSH, 1, 0, TCSAFLUSH);
+    interrupts = 0;
+    type("ab\x03" "c\n");
+    TEST_ASSERT_EQ(interrupts, 1, "the signal is sent");
+    TEST_ASSERT_EQ(rd(8), 4, "and the line is kept");
+    return TEST_PASS;
+}
+
+static int test_queue_ioctls(void)
+{
+    int waiting = -1;
+
+    raw_mode(1, 0);
+    type("abc");
+    TEST_ASSERT_EQ(ioctl(TTY, FIONREAD, &waiting), 0, "FIONREAD");
+    TEST_ASSERT_EQ(waiting, 3, "counts what can be read");
+    TEST_ASSERT_EQ(tcflush(TTY, TCIFLUSH), 0, "tcflush");
+    TEST_ASSERT(!ready(), "discards it");
+    TEST_ASSERT_EQ(tcflush(TTY, 7), -1, "there is no such queue");
+    TEST_ASSERT_EQ(tcdrain(TTY), 0, "tcdrain");
+    return TEST_PASS;
+}
+
+/* ^S holds output back, and ^Q lets it go on. */
+static int test_flow_control(void)
+{
+    struct pollfd p = { .fd = TTY, .events = POLLOUT };
+    int status;
+    int pid;
+
+    set_mode(IXON, 0, 1, 0, TCSAFLUSH);
+    type("\x13");
+    TEST_ASSERT_EQ(poll(&p, 1, 0), 0, "^S: the terminal takes no output");
+    pid = fork();
+    if (pid == 0)
+        _exit(write(TTY, " ", 1) == 1 ? 0 : 1);
+    pause_ms(50);
+    TEST_ASSERT_EQ(waitpid(pid, &status, WNOHANG), 0, "a writer waits");
+    type("\x11");
+    TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "until ^Q");
+    TEST_ASSERT_EQ(status, 0, "and its write succeeds");
+    TEST_ASSERT(!ready(), "neither character is input");
+
+    TEST_ASSERT_EQ(tcflow(TTY, TCOOFF), 0, "tcflow does the same");
+    TEST_ASSERT_EQ(poll(&p, 1, 0), 0, "stopped");
+    raw_mode(1, 0);
+    TEST_ASSERT_EQ(poll(&p, 1, 0), 1, "output never stays stopped without IXON");
+    return TEST_PASS;
+}
+
+static volatile int resized;
+
+static void on_resize(int sig)
+{
+    (void)sig;
+    resized++;
+}
+
+static int test_window_size(void)
+{
+    struct winsize before, ws;
+
+    signal(SIGWINCH, on_resize);
+    resized = 0;
+    TEST_ASSERT_EQ(ioctl(TTY, TIOCGWINSZ, &before), 0, "read the size");
+    TEST_ASSERT(before.ws_row && before.ws_col, "the console has one");
+    ws = before;
+    ioctl(TTY, TIOCSWINSZ, &ws);
+    TEST_ASSERT_EQ(resized, 0, "the same size is no change");
+    ws.ws_row++;
+    ioctl(TTY, TIOCSWINSZ, &ws);
+    TEST_ASSERT_EQ(resized, 1, "a new one sends SIGWINCH");
+    ioctl(TTY, TIOCGWINSZ, &ws);
+    TEST_ASSERT_EQ(ws.ws_row, before.ws_row + 1, "and is kept");
+    ioctl(TTY, TIOCSWINSZ, &before);
+    signal(SIGWINCH, SIG_DFL);
+    return TEST_PASS;
+}
+
+static int test_tostop(void)
+{
+    int status;
+    int pid;
+
+    set_mode(0, TOSTOP, 1, 0, TCSAFLUSH);
+    pid = fork();
+    if (pid == 0) {
+        signal(SIGTTOU, SIG_DFL);
+        setpgid(0, 0);
+        _exit(write(TTY, " ", 1) == 1 ? 0 : 1);
+    }
+    waitpid(pid, &status, WUNTRACED);
+    TEST_ASSERT(WIFSTOPPED(status) && WSTOPSIG(status) == SIGTTOU,
+                "background output stops the program");
+    raw_mode(1, 0);
+    kill(pid, SIGCONT);
+    waitpid(pid, &status, 0);
+    TEST_ASSERT_EQ(status, 0, "without TOSTOP the write goes on");
+    return TEST_PASS;
+}
+
+static int test_session(void)
+{
+    int status;
+    int pid;
+
+    TEST_ASSERT_EQ(tcgetsid(TTY), 1, "the console belongs to the first session");
+    pid = fork();
+    if (pid == 0) {
+        int pgrp;
+
+        if (setsid() != getpid() || getpgrp() != getpid())
+            _exit(1);
+        if (setsid() != -1)
+            _exit(2);
+        /* Not its terminal any more: no job control, and no way to take it. */
+        pgrp = getpid();
+        if (ioctl(TTY, TIOCSPGRP, &pgrp) != -1 || ioctl(TTY, TIOCSCTTY, 0) != -1)
+            _exit(3);
+        if (setpgid(0, 0) != -1)
+            _exit(4);
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    TEST_ASSERT_EQ(status, 0, "a new session has no terminal");
+    TEST_ASSERT_EQ(tcgetsid(TTY), 1, "and its end changes nothing");
+    TEST_ASSERT_EQ(setpgid(getpid(), 0x7ffffff), -1, "there is no such group");
+    return TEST_PASS;
+}
+
+static int test_isatty(void)
+{
+    int pair[2];
+
+    TEST_ASSERT(isatty(TTY), "the console is a terminal");
+    TEST_ASSERT_EQ(pipe(pair), 0, "pipe");
+    TEST_ASSERT(!isatty(pair[0]), "a pipe is not");
+    close(pair[0]);
+    close(pair[1]);
+    TEST_ASSERT(!isatty(99), "nor is a closed descriptor");
+    return TEST_PASS;
+}
+
 static int test_sti_bad_pointer(void)
 {
     TEST_ASSERT_EQ(ioctl(TTY, TIOCSTI, NULL), -1, "TIOCSTI needs a byte");
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "tty_vmin0_vtime0", test_vmin0_vtime0, false },
+    { "tty_vtime_only", test_vtime_only, false },
+    { "tty_vmin", test_vmin, false },
+    { "tty_vmin_and_vtime", test_vmin_and_vtime, false },
+    { "tty_icrnl", test_icrnl, false },
+    { "tty_input_mapping", test_input_mapping, false },
+    { "tty_canonical_lines", test_canonical_lines, false },
+    { "tty_canonical_burst", test_canonical_burst, false },
+    { "tty_line_editing", test_line_editing, false },
+    { "tty_long_line", test_long_line, false },
+    { "tty_mode_switch", test_mode_switch, false },
+    { "tty_typed_ahead", test_typed_ahead, false },
+    { "tty_poll", test_poll, false },
+    { "tty_signal_characters", test_signal_characters, false },
+    { "tty_noflsh", test_noflsh, false },
+    { "tty_queue_ioctls", test_queue_ioctls, false },
+    { "tty_flow_control", test_flow_control, false },
+    { "tty_window_size", test_window_size, false },
+    { "tty_interrupt_busy_program", test_interrupt_busy_program, false },
+    { "tty_background_access", test_background_access, false },
+    { "tty_tostop", test_tostop, false },
+    { "tty_session", test_session, false },
+    { "tty_signal_during_vtime", test_signal_during_vtime, false },
+    { "tty_nonblocking", test_nonblocking, false },
+    { "tty_isatty", test_isatty, false },
+    { "tty_sti_bad_pointer", test_sti_bad_pointer, false },
+};
+
 struct test_suite test_tty = {
     .name = "Terminal Input",
-    .cases = (struct test_case[]) {
-        { "tty_vmin0_vtime0", test_vmin0_vtime0, false },
-        { "tty_vtime_only", test_vtime_only, false },
-        { "tty_vmin", test_vmin, false },
-        { "tty_vmin_and_vtime", test_vmin_and_vtime, false },
-        { "tty_icrnl", test_icrnl, false },
-        { "tty_canonical_lines", test_canonical_lines, false },
-        { "tty_canonical_burst", test_canonical_burst, false },
-        { "tty_mode_switch", test_mode_switch, false },
-        { "tty_poll", test_poll, false },
-        { "tty_signal_characters", test_signal_characters, false },
-        { "tty_interrupt_busy_program", test_interrupt_busy_program, false },
-        { "tty_background_access", test_background_access, false },
-        { "tty_signal_during_vtime", test_signal_during_vtime, false },
-        { "tty_nonblocking", test_nonblocking, false },
-        { "tty_sti_bad_pointer", test_sti_bad_pointer, false },
-    },
-    .num_cases = 15,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
     .setup = setup,
     .teardown = teardown,
 };

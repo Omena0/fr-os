@@ -558,12 +558,17 @@ __noreturn void task_exit_current(int code)
     /* Wake a thread that joins this one, then report the end of the process. */
     if (t->parent && t->parent != t)
         signal_wake_waiters_locked(t->parent);
+    if (!heir)
+        signal_orphaned_groups_locked(t);
     n = signal_exit_locked(t, unwanted);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     while (n > 0)
         task_put(unwanted[--n]);
-    if (t->process->live == 0)
+    if (t->process->live == 0) {
         process_timers_exit(&t->process->timers);
+        if (t->tgid == t->sid)
+            tty_end_session(t->sid);
+    }
 
     /*
      * Release the address space and descriptors now rather than at reap

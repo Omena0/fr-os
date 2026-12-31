@@ -700,13 +700,12 @@ static void console_fb_putc(char c, uint8_t attr)
 
 /* ------------------------------------------------------------- cursor ------ */
 
-static void console_newline(void)
+/* Move down one row, scrolling at the bottom, and stay in the same column. */
+static void console_line_feed(void)
 {
-    cursor_x = 0;
-    cursor_y++;
-
     uint32_t rows = FB_TEXT_ROWS();
 
+    cursor_y++;
     if (cursor_y >= rows) {
         cursor_y = rows - 1;
         if (!tty_screen_owned()) {
@@ -716,6 +715,12 @@ static void console_newline(void)
                 console_fb_scroll();
         }
     }
+}
+
+static void console_newline(void)
+{
+    cursor_x = 0;
+    console_line_feed();
 }
 
 /* ------------------------------------------------------------- escapes ----- */
@@ -1020,18 +1025,14 @@ static bool handle_escape(char c)
 
 /*
  * Toggle the blink phase from the timer tick and repaint only the cells that
- * asked for it. Called in interrupt context, so it takes the console lock
- * with trylock: if the interrupted code is mid-write the phase change is
- * simply deferred to the next tick rather than deadlocking against a lock
- * this CPU already holds.
+ * asked for it. If another CPU is writing to the console the change waits for
+ * the next tick, because an interrupt handler must not spin on a long write.
  */
 void console_blink_tick(u64 now_ns)
 {
     bool on = ((now_ns / 500000000ull) & 1ull) == 0;
 
-    if (on == blink_on)
-        return;
-    if (tty_screen_owned())
+    if (on == blink_on || tty_screen_owned() || !spinlock_trylock(&console_lock))
         return;
 
     blink_on = on;
@@ -1049,6 +1050,7 @@ void console_blink_tick(u64 now_ns)
             }
         }
     }
+    spinlock_release(&console_lock);
 }
 
 static void console_render_cp(u32 cp, uint8_t attr)
@@ -1109,22 +1111,16 @@ void console_putc_attr(char c, uint8_t attr)
         return;
     }
     if (c == '\b') {
-        if (cursor_x > 0) {
+        if (cursor_x > 0)
             cursor_x--;
-            /* Clear the cell we just backed over so the glyph disappears,
-             * not just the cursor. Each column holds exactly one code point,
-             * so this correctly removes a whole multi-byte UTF-8 character. */
-            if (!tty_screen_owned()) {
-                if (vga_enabled)
-                    vga_putc_at(cursor_x, cursor_y, ' ', current_attr);
-                if (console_fb_active()) {
-                    console_fb_move(cursor_x, cursor_y);
-                    console_fb_putc(' ', current_attr);
-                }
-            }
-        }
         if (serial_enabled)
             serial_putc_blocking('\b');
+        return;
+    }
+
+    if (c == '\a') {             /* the serial terminal rings, the screen cannot */
+        if (serial_enabled)
+            serial_putc_blocking('\a');
         return;
     }
 
@@ -1209,71 +1205,12 @@ void console_write_raw(const char *s, size_t n)
         char c = s[i];
 
         if (c == '\n') {
-            if (serial_enabled) {
-                serial_putc_blocking('\r');
+            console_line_feed();
+            if (serial_enabled)
                 serial_putc_blocking('\n');
-            }
-            console_newline();
-            continue;
+        } else if (!handle_escape(c)) {
+            console_putc_attr(c, current_attr);
         }
-        if (c == '\r') {
-            cursor_x = 0;
-            if (!tty_screen_owned() && console_fb_active())
-                console_fb_move(0, cursor_y);
-            if (serial_enabled)
-                serial_putc_blocking('\r');
-            continue;
-        }
-        if (c == '\t') {
-            /* Tab stops every 8 columns. Fill each column with a space so
-             * the cursor lands on the next stop; wrap to the next line when
-             * we run out of columns. */
-            do {
-                if (!tty_screen_owned()) {
-                    if (vga_enabled)
-                        vga_putc_at(cursor_x, cursor_y, ' ', current_attr);
-                    if (console_fb_active())
-                        console_fb_putc(' ', current_attr);
-                }
-                cursor_x++;
-                if (cursor_x % 8 == 0)
-                    break;
-                if (vga_enabled && cursor_x >= VGA_COLS)
-                    console_newline();
-                else if (console_fb_active() && cursor_x >= fb.cols)
-                    console_newline();
-            } while (1);
-            if (serial_enabled)
-                serial_putc_blocking('\t');
-            continue;
-        }
-        if (c == '\b') {
-            if (cursor_x > 0)
-                cursor_x--;
-            if (!tty_screen_owned()) {
-                if (vga_enabled)
-                    vga_putc_at(cursor_x, cursor_y, ' ', current_attr);
-                if (console_fb_active()) {
-                    console_fb_move(cursor_x, cursor_y);
-                    console_fb_putc(' ', current_attr);
-                }
-            }
-            if (serial_enabled)
-                serial_putc_blocking('\b');
-            continue;
-        }
-
-        /*
-         * A process's bytes are still sent to the serial port verbatim (the
-         * escape parser mirrors what it consumes), but the screen has to
-         * interpret them: drawing ESC[38;2;...m literally is what made the
-         * ANSI test fill the framebuffer with the sequence text instead of
-         * colours. Only the screen is affected; the parser never routes user
-         * bytes through kprintf. */
-        if (handle_escape(c))
-            continue;
-
-        console_putc_attr(c, current_attr);
     }
 
     console_release(flags);

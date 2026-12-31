@@ -89,6 +89,22 @@ long sys_rt_sigqueueinfo(s64 pid, s64 sig, const struct siginfo_t *uinfo);
 /* Send `sig` to a process group from the kernel, or only count its members if
  * `sig` is 0. Returns how many there are. Callable from interrupt context. */
 long signal_group(u32 pgid, int sig);
+
+/* The session of a process group, or 0 if the group has no members. */
+u32 signal_group_session(u32 pgid);
+
+/*
+ * A process group is orphaned when no member has a parent in another group of the
+ * same session. Such a parent is a shell, which could continue a stopped group.
+ * The terminal's stop signals have no effect on an orphaned group.
+ */
+bool signal_group_is_orphaned(u32 pgid);
+
+/* The process of `t` is ending. Send SIGHUP and SIGCONT to the stopped groups that
+ * lose their last such parent with it. Called with task_all_lock held, when the
+ * children still belong to `t`. */
+void signal_orphaned_groups_locked(struct task *t);
+
 long sys_sigaltstack(const struct sigaltstack *user_ss,
                      const struct sigaltstack *user_oss);
 

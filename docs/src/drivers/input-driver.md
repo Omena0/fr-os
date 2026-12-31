@@ -54,14 +54,30 @@ struct input_event {
 
 ## Terminal Input Modes
 
-Status: implemented in `src/kernel/console/tty.c` for the console. Keyboard and COM1 bytes go into one input ring, and `read(2)` on the terminal processes them as its termios say (`TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF`). Unlisted flags are stored and reported, but have no effect.
+Status: implemented in `src/kernel/tty/`. A `struct tty` is one terminal, and its driver is what is at the other end: `console_tty.c` for the console. `ldisc.c` is the line discipline. It processes input when it arrives and not when it is read, so echo, line editing and signal characters also work while a program is busy.
 
 | Flag | Effect |
 |---|---|
-| `ICANON` | A read returns one line. `VERASE` and `VKILL` edit it, `VEOF` ends it, and on an empty line `VEOF` is end of file |
-| `ICRNL` | Carriage return becomes newline, in both modes |
-| `ISIG` | `VINTR`, `VQUIT` and `VSUSP` signal the foreground process group as soon as they are typed. They are not data, and they discard unread input |
-| `ECHO`, `ECHOE`, `ECHOK` | Input is echoed when it is read, not when it is typed |
+| `ISTRIP` | Input is cut to 7 bits |
+| `INLCR`, `IGNCR`, `ICRNL` | Newline becomes carriage return, carriage return is dropped, carriage return becomes newline |
+| `IXON`, `IXANY` | `VSTOP` (`^S`) holds output back and `VSTART` (`^Q`) lets it go on; with `IXANY` any character does |
+| `IMAXBEL` | A character that does not fit on the line rings the bell |
+| `IUTF8` | `VERASE` erases a whole UTF-8 character |
+| `OPOST` | Without it, output is not changed and the other output flags have no effect |
+| `ONLCR`, `OCRNL`, `ONOCR`, `ONLRET` | Mapping of newlines and carriage returns in output |
+| `TAB3` | Tabs are printed as spaces |
+| `ICANON` | A read returns one line. `VEOF` ends a line without a newline, and on an empty line it is end of file. `VEOL` and `VEOL2` end a line as well |
+| `IEXTEN` | `VWERASE` (`^W`), `VREPRINT` (`^R`), `VLNEXT` (`^V`) and `VEOL2` work |
+| `ISIG` | `VINTR`, `VQUIT` and `VSUSP` signal the foreground process group. They are not data, and they discard unread input |
+| `NOFLSH` | They do not discard it |
+| `ECHO`, `ECHONL` | Input is echoed; a newline is echoed also without `ECHO` |
+| `ECHOE`, `ECHOK`, `ECHOKE` | `VERASE` and `VKILL` remove the characters from the screen |
+| `ECHOCTL` | Control characters are echoed as `^X` |
+| `TOSTOP` | Output from the background stops the program with `SIGTTOU` |
+
+The other flags are stored and reported. The ones about breaks, parity and speed describe a serial line, which no terminal here has. A control character of `_POSIX_VDISABLE` (0) is switched off.
+
+A terminal starts with the settings that programs expect: canonical mode, echo, signal characters, and newline mapping both ways. A line is at most 4096 bytes. When the mode changes, unread input stays: bytes that were typed ahead in raw mode are edited and mapped when canonical mode starts.
 
 Without `ICANON`, `c_cc[VMIN]` and `c_cc[VTIME]` (in tenths of a second) decide when a read returns:
 
@@ -74,11 +90,20 @@ Without `ICANON`, `c_cc[VMIN]` and `c_cc[VTIME]` (in tenths of a second) decide 
 
 With `O_NONBLOCK`, a read that would wait returns `EAGAIN`. `poll(2)` reports the terminal as readable when a read would return without waiting.
 
-`TIOCSTI` puts one byte into the input ring, as if it had been typed. The runtime tests use it as their keyboard.
+| `ioctl` | libc | Effect |
+|---|---|---|
+| `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` | `tcgetattr`, `tcsetattr` | Read and change the settings |
+| `TIOCGWINSZ`, `TIOCSWINSZ` | | The size in characters. A change sends `SIGWINCH` to the foreground group |
+| `TCFLSH` | `tcflush` | Discard unread input |
+| `TCXONC` | `tcflow` | Stop and start output |
+| `FIONREAD` | | How much can be read |
+| `TIOCGPGRP`, `TIOCSPGRP` | `tcgetpgrp`, `tcsetpgrp` | The foreground process group |
+| `TIOCGSID`, `TIOCSCTTY`, `TIOCNOTTY` | `tcgetsid` | The session; see [signals.md](../ipc/signals.md) |
+| `TIOCSTI` | | Type one byte. The runtime tests use it as their keyboard. Only for the terminal's own session, and for root |
 
 A program outside the foreground process group is stopped when it reads the terminal or changes its settings. See [ipc/signals.md](../ipc/signals.md), "TTY job control".
 
-There is one set of attributes for the whole console, and the kernel does not restore them when a program exits. The shell does, after every program.
+The settings belong to the terminal, and the kernel does not restore them when a program exits. The shell does, after every program.
 
 ## Userspace Input Driver
 

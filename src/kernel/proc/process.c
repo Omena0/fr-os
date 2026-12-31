@@ -34,11 +34,12 @@
 #include <process.h>
 #include <futex.h>
 #include <signals.h>
+#include <tty.h>
 #include <vfs.h>
 #include <uapi/syscall.h>
 #include <uapi/errno.h>
 #include <uapi/wait.h>
-#include "console.h"
+#include <console.h>
 
 KLOG_SUBSYSTEM("process");
 
@@ -95,12 +96,12 @@ STATIC_ASSERT(USER_DEFAULT_RFLAGS == ((1ULL << 1) | (1ULL << 9)),
 /* File objects, the console file and the descriptor table now live in
  * proc/file.c; this file owns process lifecycle and address-space work. */
 
-/* Give a task the console on 0/1/2. Every process starts with one, and a
- * forked task shares its parent's by reference. */
+/* Give the first process the console on 0/1/2. Every other one gets its
+ * descriptors from its parent. */
 static int setup_console_fds(struct task *t)
 {
     for (int i = 0; i < 3; i++) {
-        struct file *f = console_file_create();
+        struct file *f = tty_open_file(&console_tty, O_RDWR);
 
         if (!f)
             return -ENOMEM;
@@ -1934,6 +1935,9 @@ struct task *process_create_init(void)
     t->tgid = 1;
     t->pgid = 1;
     t->sid = 1;
+    /* It leads a session, and the console is its controlling terminal. */
+    console_tty.session = t->sid;
+    console_tty.foreground = t->pgid;
     t->ppid = 0;
     t->parent = t;  /* init is its own parent */
     t->state = TASK_NEW;

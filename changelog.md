@@ -3,6 +3,24 @@
 
 ## Unreleased
 
+### Terminal
+
+- Input is echoed and edited while it is typed, also when no program reads it.
+- `^S` stops output and `^Q` starts it again. `^W` erases a word, `^V` takes the next key literally, and control characters are shown as `^C`.
+- `INLCR`, `IGNCR`, `ISTRIP`, `IXON`, `IXANY`, `OCRNL`, `ONOCR`, `ONLRET`, `TAB3`, `VEOL`, `VEOL2`, `NOFLSH`, `ECHONL` and `TOSTOP` work, and so does output without `OPOST`.
+- `cfmakeraw` also turns off output processing. `kbd_poll_mode` leaves it on.
+- Lines can be 4096 bytes long. The limit was 255.
+- Added `TIOCSWINSZ`, which sends `SIGWINCH`, and `FIONREAD`, `TIOCSCTTY`, `TIOCNOTTY`, `tcflush`, `tcflow`, `tcdrain`, `tcgetsid`, `cfsetospeed` and its companions.
+- `isatty` looks at the descriptor. It used to say yes to 0, 1 and 2 only, whatever they were.
+- A backspace moves the cursor and no longer erases the character on the screen.
+
+### Processes
+
+- The console belongs to one session. When the leader of a session ends, the foreground programs get `SIGHUP`.
+- Stopped programs get `SIGHUP` and `SIGCONT` when their shell ends, and `^Z` no longer stops a program that nobody could continue.
+- `setpgid` and `setsid` apply to every thread, and refuse groups of another session.
+- Signals that would end or stop the first process have no effect, `SIGKILL` included.
+
 ## 0B
 
 Job control in the shell, signals that belong to processes, and calls that wake up when something happens instead of checking again every few milliseconds.

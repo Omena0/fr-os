@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <errno.h>
+#include <termios.h>
 #include <time.h>
 #include <sys/types.h>
 #include <sys/mman.h>
@@ -57,7 +58,6 @@ extern int sys_nanosleep(const struct timespec *req, struct timespec *rem);
 extern int sys_pipe(int pipefd[2]);
 extern int sys_pipe2(int pipefd[2], int flags);
 extern void sys_exit_group(int status);
-extern int sys_fstat(int fd, void *st);  /* for isatty */
 extern int sys_ftruncate(int fd, long length);
 extern int sys_fsync(int fd);
 extern int sys_fdatasync(int fd);
@@ -200,8 +200,9 @@ int ftruncate(int fd, off_t length)
 
 int isatty(int fd)
 {
-    /* Only fd 0,1,2 are valid and they're ttys */
-    return (fd >= 0 && fd <= 2) ? 1 : 0;
+    struct termios t;
+
+    return tcgetattr(fd, &t) == 0;
 }
 
 int dup(int oldfd)

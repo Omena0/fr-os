@@ -19,6 +19,9 @@
 void serial_init(void);
 void serial_puts(const char *s);
 
+/* Interrupt on IRQ4 whenever there is input. Install the handler first. */
+void serial_enable_receive_irq(void);
+
 /* Non-blocking: returns true if a byte was consumed. */
 bool serial_getc(char *out);
 

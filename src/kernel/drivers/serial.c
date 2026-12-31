@@ -1,10 +1,9 @@
 /*
  * serial.c — 16550-compatible UART on COM1.
  *
- * 8N1 at 115200 baud, interrupts disabled. Transmission is polled so the
- * console works with interrupts off (early boot, panic) and from interrupt
- * handlers. Receive is polled from the input path because keyboard-style input
- * needs to be delivered to whichever thread is blocked in read().
+ * 8N1 at 115200 baud. Transmission is polled so the console works with interrupts
+ * off (early boot, panic) and from interrupt handlers. Received bytes raise IRQ4
+ * once the console has asked for that.
  */
 
 #include <io.h>
@@ -13,12 +12,6 @@
 
 /* Interrupt enable register bits. */
 #define UART_IER_RX_AVAILABLE 0x01
-#define UART_IER_TX_EMPTY    0x02
-
-/* Interrupt identification bits (highest priority first). */
-#define UART_IIR_NO_INT      0x01
-#define UART_IIR_RX_AVAILABLE 0x04
-#define UART_IIR_TX_EMPTY    0x02
 
 /*
  * Bounded spin for the transmit-holding-register-empty bit. 2^20 spins is
@@ -39,6 +32,11 @@ void serial_init(void)
     outb(COM1 + 4, 0x03);      /* DTR | RTS: receiver and transmitter enabled */
 }
 
+void serial_enable_receive_irq(void)
+{
+    outb(COM1 + 1, UART_IER_RX_AVAILABLE);
+}
+
 void serial_putc_blocking(char c)
 {
     unsigned int spin = TX_SPIN_LIMIT;
@@ -48,7 +46,7 @@ void serial_putc_blocking(char c)
      * NUL/control bytes into captured logs; keep common editing and terminal
      * controls that an interactive user may intentionally send. */
     if ((byte < 0x20 && byte != '\r' && byte != '\n' && byte != '\t' &&
-         byte != '\b' && byte != 0x1B) || byte == 0x7F)
+         byte != '\b' && byte != '\a' && byte != 0x1B) || byte == 0x7F)
         return;
 
     while ((inb(COM1 + 5) & UART_LSR_TX_EMPTY) == 0) {

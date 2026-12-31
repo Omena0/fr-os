@@ -53,13 +53,12 @@ void jobs_init(void)
     shell_pgrp = getpgrp();
     tcsetpgrp(0, shell_pgrp);
 
-    tcgetattr(0, &shell_term);
+    /* The terminal starts with the settings that programs expect. */
+    tcgetattr(0, &program_term);
+    shell_term = program_term;
     cfmakeraw(&shell_term);
+    shell_term.c_oflag = program_term.c_oflag;
     tcsetattr(0, TCSANOW, &shell_term);
-
-    program_term = shell_term;
-    program_term.c_iflag |= ICRNL;
-    program_term.c_lflag |= ICANON | ISIG | IEXTEN | ECHO | ECHOE | ECHOK;
 }
 
 static struct job *job_add(pid_t pid, char **argv, bool background)

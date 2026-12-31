@@ -196,7 +196,8 @@ static enum sig_effect sig_effect(const struct task *t, int sig)
     /* The instruction would only fault again, so this cannot be ignored. */
     if (sig_is_fault(sig))
         return SIG_KILLS;
-    if (handler == SIGACT_IGN || sig_default_ignored(sig))
+    /* Nothing works without the first process, so only a fault ends it. */
+    if (handler == SIGACT_IGN || sig_default_ignored(sig) || t->tgid == 1)
         return SIG_NOTHING;
     return (SIG_BIT(sig) & SIG_STOP_MASK) ? SIG_STOPS : SIG_KILLS;
 }
@@ -354,6 +355,33 @@ static struct task *leader_locked(const struct sig_process *p)
         if (t->process == p && t->pid == t->tgid)
             return t;
     return NULL;
+}
+
+/* The main thread stands for its process, and only a process with a running thread
+ * counts. */
+static bool is_group_member(const struct task *t, u32 pgid)
+{
+    return t->pgid == pgid && t->pid == t->tgid && !t->reaped &&
+           t->process->live;
+}
+
+/* `ending` is a process that is about to be gone, or NULL. */
+static bool group_is_orphaned_locked(u32 pgid, const struct task *ending)
+{
+    struct task *t;
+
+    list_for_each_entry(t, &task_all_list, all_node) {
+        const struct task *parent = t->parent;
+
+        if (!is_group_member(t, pgid) || !parent)
+            continue;
+        if (ending && (t->process == ending->process ||
+                       parent->process == ending->process))
+            continue;
+        if (parent->sid == t->sid && parent->pgid != pgid)
+            return false;
+    }
+    return true;
 }
 
 static int send_locked(struct task *t, bool to_process,
@@ -527,6 +555,10 @@ static void stop_process(struct task *t, int sig)
     struct sig_process *p = t->process;
     u64 flags = spinlock_irqsave(&task_all_lock);
 
+    if (sig != SIGSTOP && group_is_orphaned_locked(t->pgid, NULL)) {
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        return;
+    }
     if (!p->stop_signal) {
         p->stop_complete = false;
         __atomic_store_n(&p->stop_signal, sig, __ATOMIC_RELEASE);
@@ -534,6 +566,37 @@ static void stop_process(struct task *t, int sig)
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     stop_current(t);
+}
+
+/* A stopped group that nobody can continue any more is told to end. */
+static void end_stopped_group_locked(u32 pgid, const struct task *ending)
+{
+    struct siginfo_t hup = info_from(NULL, SIGHUP, SI_USER);
+    struct siginfo_t cont = info_from(NULL, SIGCONT, SI_USER);
+    bool stopped = false;
+    struct task *t;
+
+    list_for_each_entry(t, &task_all_list, all_node)
+        if (is_group_member(t, pgid) && t->process->stop_signal)
+            stopped = true;
+    if (!stopped || !group_is_orphaned_locked(pgid, ending))
+        return;
+    list_for_each_entry(t, &task_all_list, all_node) {
+        if (!is_group_member(t, pgid) || t->process == ending->process)
+            continue;
+        send_locked(t, true, &hup);
+        send_locked(t, true, &cont);
+    }
+}
+
+void signal_orphaned_groups_locked(struct task *t)
+{
+    struct task *child;
+
+    end_stopped_group_locked(t->pgid, t);
+    list_for_each_entry(child, &t->children, sibling)
+        if (child->sid == t->sid && child->pgid != t->pgid)
+            end_stopped_group_locked(child->pgid, t);
 }
 
 /* Nobody will wait for `t`: take it off its parent's list. */
@@ -1081,8 +1144,7 @@ long signal_group(u32 pgid, int sig)
 
     flags = spinlock_irqsave(&task_all_lock);
     list_for_each_entry(t, &task_all_list, all_node) {
-        if (t->reaped || t->pid != t->tgid || !t->process->live ||
-            t->pgid != pgid)
+        if (!is_group_member(t, pgid))
             continue;
         matched++;
         if (sig)
@@ -1090,6 +1152,31 @@ long signal_group(u32 pgid, int sig)
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     return matched;
+}
+
+u32 signal_group_session(u32 pgid)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    struct task *t;
+    u32 sid = 0;
+
+    list_for_each_entry(t, &task_all_list, all_node) {
+        if (is_group_member(t, pgid)) {
+            sid = t->sid;
+            break;
+        }
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return sid;
+}
+
+bool signal_group_is_orphaned(u32 pgid)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    bool orphaned = group_is_orphaned_locked(pgid, NULL);
+
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return orphaned;
 }
 
 /* Find the thread `tid` and send it, or its process, a signal. info->si_signo 0

@@ -60,9 +60,6 @@ struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags);
 void file_get(struct file *f);
 void file_put(struct file *f);
 
-/* The console-backed file, used for fds 0/1/2 of every process. */
-struct file *console_file_create(void);
-
 /* Descriptor table. fd_install() consumes the caller's file reference on
  * success; fd_get() returns a new reference that must be released with
  * file_put(). CLONE_FILES shares the table object, not just its file entries. */
