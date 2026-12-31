@@ -696,6 +696,10 @@ static long sc_close(struct syscall_regs *r)
  * direction; the per-op validation (mode bits, f_ops presence) is
  * the caller's responsibility.
  *
+ * A read from anything but a regular file ends after one chunk. Asking such a
+ * file again could block, or fail and lose the bytes it already gave. A write
+ * that fails part of the way reports what it wrote.
+ *
  * Returns the number of bytes transferred, or a negative errno.
  */
 static long file_io(struct task *t, struct file *f, u64 buf,
@@ -716,7 +720,7 @@ static long file_io(struct task *t, struct file *f, u64 buf,
                 return rc;
             n = f->ops->write(f, bounce, chunk);
             if (n < 0)
-                return (long)n;
+                return total ? total : (long)n;
         } else {
             n = f->ops->read(f, bounce, chunk);
             if (n < 0)
@@ -735,7 +739,7 @@ static long file_io(struct task *t, struct file *f, u64 buf,
             break;
         total += n;
         count -= (size_t)n;
-        if ((size_t)n < chunk)
+        if ((size_t)n < chunk || (!is_write && !vfs_file_is_fs(f)))
             break;
     }
     return total;
@@ -1688,6 +1692,9 @@ static long sc_dup(struct syscall_regs *r)
 
 #define PIPE_CAPACITY 65536
 
+/* A write of up to this many bytes is not mixed with another writer's. */
+#define PIPE_BUF 4096
+
 /*
  * An anonymous pipe. One ring buffer, one lock, and at most one waiter per
  * direction.
@@ -1747,43 +1754,44 @@ static void pipe_put(struct pipe *p)
 }
 
 /*
- * Register a blocked task after rechecking the condition under pipe->lock.
- * Lock order is task->pipe_wait_lock -> pipe->lock. This closes the window
- * between noticing an empty/full pipe and actually joining its wait queue.
+ * Sleep until the pipe can be read, or has room for `need` bytes, or the other
+ * end closes, or a signal arrives. Returns early for any wakeup: the caller
+ * checks for signals and looks at the pipe again.
+ *
+ * The condition is rechecked under pipe->lock, which closes the window between
+ * noticing an empty or full pipe and joining its wait queue. Lock order is
+ * task->pipe_wait_lock -> pipe->lock.
  */
-static bool pipe_wait_current(struct pipe *p, struct task *task, bool reader)
+static void pipe_wait_current(struct pipe *p, struct task *task, bool reader,
+                              size_t need)
 {
-    struct list_head *head = reader ? &p->read_waiters : &p->write_waiters;
-    u8 kind = reader ? PIPE_WAIT_READ : PIPE_WAIT_WRITE;
-    bool queued = false;
+    bool blocked;
 
     spinlock_acquire(&task->pipe_wait_lock);
-    if (task->pipe_wait_pipe) {
-        spinlock_release(&task->pipe_wait_lock);
-        return false;
-    }
-
     spinlock_acquire(&p->lock);
-    bool still_blocked = reader
-        ? (p->count == 0 && !p->write_closed)
-        : (p->count == PIPE_CAPACITY && !p->read_closed);
+    blocked = reader ? (p->count == 0 && !p->write_closed)
+                     : (PIPE_CAPACITY - p->count < need && !p->read_closed);
 
-    if (still_blocked) {
+    if (blocked && !signal_has_unblocked_action(task)) {
         pipe_get(p);
         task_get(task);
         task->pipe_wait_pipe = p;
-        task->pipe_wait_kind = kind;
-        list_add_tail(&task->pipe_wait_node, head);
+        task->pipe_wait_kind = reader ? PIPE_WAIT_READ : PIPE_WAIT_WRITE;
+        list_add_tail(&task->pipe_wait_node,
+                      reader ? &p->read_waiters : &p->write_waiters);
         sched_prepare_block_current();
-        queued = true;
+    } else {
+        blocked = false;
     }
 
     spinlock_release(&p->lock);
     spinlock_release(&task->pipe_wait_lock);
 
-    if (queued)
+    if (blocked) {
         schedule();
-    return queued;
+        /* Something other than the pipe may have woken the task. */
+        pipe_cancel_task(task);
+    }
 }
 
 /*
@@ -1894,9 +1902,15 @@ static ssize_t pipe_read_op(struct file *f, void *buf, size_t count)
             return -EAGAIN;
         }
         spinlock_release(&p->lock);
-        (void)pipe_wait_current(p, self, true);
+        if (signal_interrupted())
+            return -ERESTARTSYS;
+        pipe_wait_current(p, self, true, 0);
     }
 }
+
+/* file_io() passes at most PIPE_BUF bytes at a time, and each such piece is
+ * written whole or not at all. */
+_Static_assert(IO_CHUNK <= PIPE_BUF, "a write chunk must fit in PIPE_BUF");
 
 static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
 {
@@ -1908,32 +1922,28 @@ static ssize_t pipe_write_op(struct file *f, const void *buf, size_t count)
         return 0;
 
     for (;;) {
-        size_t space;
-
         spinlock_acquire(&p->lock);
-        space = PIPE_CAPACITY - p->count;
-        if (space) {
-            if (space > count)
-                space = count;
-            for (size_t i = 0; i < space; i++) {
+        if (p->read_closed) {
+            spinlock_release(&p->lock);
+            signal_send(self, SIGPIPE);
+            return -EPIPE;
+        }
+        if (PIPE_CAPACITY - p->count >= count) {
+            for (size_t i = 0; i < count; i++) {
                 p->buf[p->tail] = ((const u8 *)buf)[i];
                 p->tail = (p->tail + 1) % PIPE_CAPACITY;
             }
-            p->count += (u32)space;
+            p->count += (u32)count;
             spinlock_release(&p->lock);
             pipe_wake_waiters(p, true);
-            return (ssize_t)space;
-        }
-        if (p->read_closed) {
-            spinlock_release(&p->lock);
-            return -EPIPE;
-        }
-        if (nonblock) {
-            spinlock_release(&p->lock);
-            return -EAGAIN;
+            return (ssize_t)count;
         }
         spinlock_release(&p->lock);
-        (void)pipe_wait_current(p, self, false);
+        if (nonblock)
+            return -EAGAIN;
+        if (signal_interrupted())
+            return -ERESTARTSYS;
+        pipe_wait_current(p, self, false, count);
     }
 }
 
@@ -1944,7 +1954,7 @@ static u16 pipe_poll_op(struct file *f, u16 events)
 
     spinlock_acquire(&p->lock);
     if (f->f_flags & O_WRONLY) {
-        if ((events & POLLOUT) && p->count < PIPE_CAPACITY)
+        if ((events & POLLOUT) && PIPE_CAPACITY - p->count >= PIPE_BUF)
             revents |= POLLOUT;
         if (p->read_closed)
             revents |= POLLERR | POLLHUP;
@@ -2016,7 +2026,6 @@ static struct eventfd *eventfd_alloc(bool semaphore)
 static ssize_t eventfd_read_op(struct file *f, void *buf, size_t count)
 {
     struct eventfd *ef = f->private;
-    struct task *self = caller();
     bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
     u64 out;
 
@@ -2042,8 +2051,8 @@ static ssize_t eventfd_read_op(struct file *f, void *buf, size_t count)
         spinlock_release(&ef->lock);
         if (nonblock)
             return -EAGAIN;
-        if (signal_has_unblocked_action(self))
-            return -EINTR;
+        if (signal_interrupted())
+            return -ERESTARTSYS;
         sched_sleep_ns(5000000ULL);
     }
 }
@@ -2051,7 +2060,6 @@ static ssize_t eventfd_read_op(struct file *f, void *buf, size_t count)
 static ssize_t eventfd_write_op(struct file *f, const void *buf, size_t count)
 {
     struct eventfd *ef = f->private;
-    struct task *self = caller();
     bool nonblock = (f->f_flags & O_NONBLOCK) != 0;
     u64 in;
 
@@ -2071,8 +2079,8 @@ static ssize_t eventfd_write_op(struct file *f, const void *buf, size_t count)
         spinlock_release(&ef->lock);
         if (nonblock)
             return -EAGAIN;
-        if (signal_has_unblocked_action(self))
-            return -EINTR;
+        if (signal_interrupted())
+            return -ERESTARTSYS;
         sched_sleep_ns(5000000ULL);
     }
 }
@@ -2167,11 +2175,10 @@ static u16 poll_fd_revents(struct task *t, int fd, u16 events)
  * the caller re-checks readiness. */
 static int poll_maybe_sleep(u64 deadline, u64 *now_out)
 {
-    struct task *t = current_task();
     u64 now = ktime_mono_ns();
     u64 slice = 5000000ULL;                 /* 5 ms */
 
-    if (signal_has_unblocked_action(t))
+    if (signal_interrupted())
         return -EINTR;
     if (deadline && now >= deadline)
         return 1;
@@ -3473,11 +3480,11 @@ long syscall_dispatch(struct syscall_regs *regs)
      * returns the rax the interrupted code had, and that is what gets stored.
      */
     {
-        long ret = fn(regs);
+        u64 number = regs->rax;
 
-        regs->rax = (u64)ret;
-        signal_deliver_syscall(regs);
-        return ret;
+        regs->rax = (u64)fn(regs);
+        signal_deliver_syscall(regs, number);
+        return (long)regs->rax;
     }
 }
 

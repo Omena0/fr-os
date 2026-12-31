@@ -36,11 +36,13 @@ struct pipe {
 `write(write_fd, buf, len)`:
 
 1. Acquire pipe lock.
-2. Available space = `PIPE_BUFFER_SIZE - count`.
-3. If space available: copy `min(len, space)` bytes from `buf` into the ring buffer at `head`. Advance `head`. Increment `count`. Release lock.
-4. If pipe is full: release lock. Block on `writer_wait` until space becomes available.
+2. If there is no reader: fail with `EPIPE` and raise `SIGPIPE`, even when there is space.
+3. Take the data in pieces of at most `PIPE_BUF` bytes. If the next piece fits: copy it whole into the ring buffer at `head`. Advance `head`. Increment `count`. Release lock.
+4. If it does not fit: release lock. Block on `writer_wait` until there is space for all of it. With `O_NONBLOCK`, return `EAGAIN`, or the bytes written so far.
 5. Wake any sleeping readers (`reader_wait`).
 6. Return bytes written.
+
+`poll` reports `POLLOUT` when `PIPE_BUF` bytes fit.
 
 **Atomicity guarantee**: A write of ≤ `PIPE_BUF` (4096 bytes, POSIX minimum) is atomic — it either fully succeeds or blocks until it can complete without interleaving with other writers.
 

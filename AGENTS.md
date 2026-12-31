@@ -260,7 +260,10 @@ large static per-CPU arrays. A 1.27 MiB magazine array was once the cause.
 
 **Sleeping and waking.** Any task may be woken for a reason it did not wait for, for
 example by a child that exits. A blocking call has to check its own condition
-again after it wakes. `task_all_lock` is not recursive: while you hold it, do not
+again after it wakes, and `signal_interrupted()` without holding a lock: that
+handles a stop on the spot, and is true when a signal has to end the call. Then
+return `-ERESTARTSYS`, which becomes a restart or `EINTR`, or `-EINTR` if the call
+must not be restarted. `task_all_lock` is not recursive: while you hold it, do not
 call anything that looks a task up (`task_find_by_pid`) or sends a signal with
 `signal_send`.
 

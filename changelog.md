@@ -5,6 +5,8 @@
 
 ### Terminal
 
+- A program in the background is stopped when it reads the terminal or changes its settings.
+- `tcsetpgrp` rejects a process group that has no members.
 - Reads outside canonical mode follow `VMIN` and `VTIME`, so programs can wait for a number of bytes or give up after a time.
 - `ICRNL` also works outside canonical mode.
 - A canonical read returns one line at a time, also when several are waiting.
@@ -12,6 +14,15 @@
 - A read with `O_NONBLOCK` and no input fails with `EAGAIN`. It used to return 0, which means end of file.
 - `^C`, `^\` and `^Z` act when they are typed, so they also reach a program that never reads the terminal.
 - Added the `TIOCSTI` ioctl, which types a byte into the terminal.
+
+### Signals and Pipes
+
+- `SA_RESTART` works: `wait4`, `waitid`, and reads and writes of the terminal, pipes and eventfds go on after the handler. `signal()` sets it.
+- Stopping and continuing a program no longer makes the call it was waiting in fail with `EINTR`.
+- Writing to a pipe without a reader raises `SIGPIPE` and fails with `EPIPE`, also when the pipe has room.
+- Writes to a pipe of up to 4096 bytes are never split.
+- Signals, `SIGKILL` included, reach a program that is waiting for a pipe.
+- A large non-blocking read from a pipe returns the bytes that are there. It used to lose them and fail with `EAGAIN`.
 
 ### Kernel Fixes
 

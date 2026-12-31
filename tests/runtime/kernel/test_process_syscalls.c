@@ -1225,6 +1225,56 @@ static int test_continue_group(void)
     return TEST_PASS;
 }
 
+static volatile int restart_hits;
+
+static void on_restart(int sig)
+{
+    (void)sig;
+    restart_hits++;
+}
+
+/* A handler with SA_RESTART does not make the interrupted call fail. */
+static int test_sa_restart(void)
+{
+    struct timespec nap = { 0, 50000000 };
+    int me = getpid();
+    int status, pid;
+
+    restart_hits = 0;
+    signal(SIGUSR1, on_restart);
+    pid = fork();
+    if (pid == 0) {
+        nanosleep(&nap, NULL);
+        kill(me, SIGUSR1);
+        nanosleep(&nap, NULL);
+        _exit(5);
+    }
+    TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "waitpid is restarted");
+    TEST_ASSERT_EQ(restart_hits, 1, "after the handler has run");
+    TEST_ASSERT_EQ(WEXITSTATUS(status), 5, "and still reports the child");
+    signal(SIGUSR1, SIG_DFL);
+    return TEST_PASS;
+}
+
+/* Being stopped and continued is not something a sleeping program notices. */
+static int test_stop_during_sleep(void)
+{
+    struct timespec nap = { 0, 50000000 };
+    int status;
+    int pid = fork();
+
+    if (pid == 0)
+        _exit(nanosleep(&(struct timespec){ 0, 200000000 }, NULL) == 0 ? 0 : 1);
+    nanosleep(&nap, NULL);
+    kill(pid, SIGSTOP);
+    TEST_ASSERT_EQ(waitpid(pid, &status, WUNTRACED), pid, "wait for the stop");
+    TEST_ASSERT(WIFSTOPPED(status), "a sleeping child stops");
+    kill(pid, SIGCONT);
+    TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "wait for the exit");
+    TEST_ASSERT_EQ(status, 0, "its sleep was not interrupted");
+    return TEST_PASS;
+}
+
 struct test_suite test_process_syscalls = {
     .name = "Process Syscalls",
     .cases = (struct test_case[]) {
@@ -1300,6 +1350,8 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
         {"sleep_survives_child_exit", test_sleep_survives_child_exit, false},
         {"continue_group", test_continue_group, false},
+        {"sa_restart", test_sa_restart, false},
+        {"stop_during_sleep", test_stop_during_sleep, false},
     },
-    .num_cases = 72,
+    .num_cases = 74,
 };

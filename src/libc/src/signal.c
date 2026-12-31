@@ -100,12 +100,13 @@ int sigismember(const sigset_t *set, int sig)
     return (int)((*set >> (sig - 1)) & 1);
 }
 
+/* BSD semantics: the handler stays installed and calls are restarted. */
 sighandler_t signal(int sig, sighandler_t handler)
 {
     struct sigaction act, old;
 
     act.sa_handler = handler;
-    act.sa_flags = 0;
+    act.sa_flags = SA_RESTART;
     act.sa_restorer = NULL;
     sigemptyset(&act.sa_mask);
     if (sigaction(sig, &act, &old) < 0)

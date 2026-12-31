@@ -53,7 +53,20 @@ struct sig_saved {
  * twelve. */
 struct sig_regs {
     u64 *rax, *rdi, *rsi, *rdx, *r10, *r8, *r9, *rcx, *r11, *rip, *rflags, *rsp;
+    bool restart;       /* the call returned -ERESTARTSYS */
+    u64 number;         /* and this is its system call number */
 };
+
+/* Length of the SYSCALL instruction that RIP points after. */
+#define SYSCALL_INSN_BYTES 2
+
+/* Make the interrupted system call run again when user mode resumes. */
+static void sig_restart_call(struct sig_regs *r)
+{
+    *r->rax = r->number;
+    *r->rip -= SYSCALL_INSN_BYTES;
+    r->restart = false;
+}
 
 static bool sig_in_range(int sig)
 {
@@ -464,6 +477,37 @@ static void sig_stop_current(struct task *t, int sig)
     schedule();
 }
 
+bool signal_interrupted(void)
+{
+    struct task *t = current_task();
+    int sig;
+
+    while (t && (sig = sig_next(t)) != 0) {
+        u64 handler = t->sig_actions[sig].sa_handler;
+        bool ignored = handler == SIGACT_IGN;
+
+        if (sig_is_fault(sig) || (handler != SIGACT_DFL && !ignored))
+            return true;
+        if (!ignored && !sig_stops_default(sig) && !sig_default_ignored(sig) &&
+            sig != SIGCONT)
+            return true;
+
+        /* Everything else is dealt with here, and the wait goes on. */
+        __atomic_fetch_and(&t->sig_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        while (sigrt_pop(t, sig, NULL) == 0)
+            ;
+        if (!ignored && sig_stops_default(sig))
+            sig_stop_current(t, sig);
+    }
+    return false;
+}
+
+bool signal_is_discarded(const struct task *t, int sig)
+{
+    return (t->sig_mask & SIG_BIT(sig)) ||
+           t->sig_actions[sig].sa_handler == SIGACT_IGN;
+}
+
 static bool signal_deliver(struct sig_regs *r)
 {
     struct task *t = current_task();
@@ -477,8 +521,11 @@ static bool signal_deliver(struct sig_regs *r)
         const struct siginfo_t *rt = NULL;
 
         sig = sig_next(t);
-        if (!sig)
+        if (!sig) {
+            if (r->restart)
+                sig_restart_call(r);
             return false;
+        }
         __atomic_fetch_and(&t->sig_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
         ka = &t->sig_actions[sig];
 
@@ -505,26 +552,33 @@ static bool signal_deliver(struct sig_regs *r)
             continue;
         if (ka->sa_handler == SIGACT_DFL || ka->sa_handler == SIGACT_IGN) {
             if (!sig_is_fault(sig) && sig_stops_default(sig)) {
+                /* Returns when SIGCONT or SIGKILL has resumed the task. */
                 sig_stop_current(t, sig);
-                /* We only get here again after SIGCONT resumed us. */
-                return false;
+                continue;
             }
             if (!sig_is_fault(sig) && sig_default_ignored(sig))
                 continue;
             sig_terminate(t, sig);
+        }
+        if (r->restart) {
+            if (ka->sa_flags & SA_RESTART)
+                sig_restart_call(r);
+            else
+                *r->rax = (u64)-EINTR;
         }
         sig_setup_frame(t, sig, ka, r, rt);
         return true;
     }
 }
 
-void signal_deliver_syscall(struct syscall_regs *regs)
+void signal_deliver_syscall(struct syscall_regs *regs, u64 number)
 {
     struct sig_regs r = {
         .rax = &regs->rax, .rdi = &regs->rdi, .rsi = &regs->rsi,
         .rdx = &regs->rdx, .r10 = &regs->r10, .r8 = &regs->r8,
         .r9 = &regs->r9, .rcx = &regs->rcx, .r11 = &regs->r11,
         .rip = &regs->rip, .rflags = &regs->rflags, .rsp = &regs->rsp,
+        .restart = (s64)regs->rax == -ERESTARTSYS, .number = number,
     };
 
     signal_deliver(&r);
@@ -534,7 +588,7 @@ void signal_deliver_interrupt(struct interrupt_frame *frame)
 {
     struct task *t = current_task();
     struct sig_resume *rec;
-    struct sig_regs r;
+    struct sig_regs r = { 0 };
 
     if (!t || !sig_next(t))
         return;
@@ -738,16 +792,15 @@ long sys_kill(s64 pid, s64 sig)
     return matched ? 0 : err;
 }
 
-/* Send `sig` to every member of the process group `pgid`, as the terminal does
- * for ^C, ^\\ and ^Z. The kernel is the sender, so si_pid and si_uid are 0.
- * Returns the number of tasks signalled. Callable from an interrupt handler. */
+/* The terminal's way to send ^C, ^\ and ^Z. The kernel is the sender, so si_pid
+ * and si_uid are 0. */
 long signal_group(u32 pgid, int sig)
 {
     struct list_head *pos;
     u64 flags;
     long matched = 0;
 
-    if (!sig_in_range(sig))
+    if (sig && !sig_in_range(sig))
         return -EINVAL;
 
     flags = spinlock_irqsave(&task_all_lock);
@@ -758,7 +811,8 @@ long signal_group(u32 pgid, int sig)
             t->pgid != pgid)
             continue;
         matched++;
-        signal_send_locked(t, sig, 0, 0);
+        if (sig)
+            signal_send_locked(t, sig, 0, 0);
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     return matched;

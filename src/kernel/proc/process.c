@@ -717,12 +717,14 @@ static long wait_for_event(struct task *me, const struct wait_selector *sel,
         if (signal_has_unblocked_action(me)) {
             me->state = TASK_RUNNING;
             spinlock_unlock_irqrestore(&task_all_lock, flags);
-            return -EINTR;
+            if (signal_interrupted())
+                return -ERESTARTSYS;
+            continue;
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
         schedule();
-        if (signal_has_unblocked_action(me))
-            return -EINTR;
+        if (signal_interrupted())
+            return -ERESTARTSYS;
     }
 }
 

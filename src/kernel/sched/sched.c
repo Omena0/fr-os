@@ -1771,7 +1771,9 @@ static int sched_sleep_ns_common(u64 ns, bool interruptible)
          * after the task has published its sleeping state. */
         if (interruptible && signal_has_unblocked_action(t)) {
             spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
-            return 1;
+            if (signal_interrupted())
+                return 1;
+            continue;
         }
         now = sched_now_ns();
         sched_queue_sleep_locked(t, until > now ? until - now : 0);
@@ -1781,7 +1783,7 @@ static int sched_sleep_ns_common(u64 ns, bool interruptible)
         sched_finish_sleep_current();
     } while (sched_now_ns() < until);
 
-    return interruptible && signal_has_unblocked_action(t) ? 1 : 0;
+    return interruptible && signal_interrupted() ? 1 : 0;
 }
 
 int sched_sleep_ns(u64 ns)

@@ -436,9 +436,13 @@ static long cons_file_ioctl(struct file *f, unsigned long request, void *arg)
          * synchronously, so there is nothing queued to wait for. TCSETSF
          * also discards unread input. */
         struct termios t;
+        int rc;
 
         if (copy_from_user(&t, (u64)arg, sizeof(t)) < 0)
             return -EFAULT;
+        rc = tty_check_foreground(SIGTTOU);
+        if (rc < 0)
+            return rc;
         tty_termios_set(&t, request == TCSETSF);
         return 0;
     }
@@ -450,10 +454,12 @@ static long cons_file_ioctl(struct file *f, unsigned long request, void *arg)
     }
     case TIOCSPGRP: {
         int pgrp;
+        int rc;
 
         if (copy_from_user(&pgrp, (u64)arg, sizeof(pgrp)) < 0)
             return -EFAULT;
-        return tty_set_fg_pgrp(pgrp);
+        rc = tty_check_foreground(SIGTTOU);
+        return rc < 0 ? rc : tty_set_fg_pgrp(pgrp);
     }
     case TIOCSTI: {
         char c;

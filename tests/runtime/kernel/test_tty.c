@@ -110,6 +110,8 @@ static int setup(void)
     struct sigaction act = { 0 };
     int pgrp = getpgrp();
 
+    /* As in a shell: taking the terminal back from a child must not stop us. */
+    signal(SIGTTOU, SIG_IGN);
     act.sa_handler = on_interrupt;
     return tcgetattr(TTY, &saved) || tcsetpgrp(TTY, pgrp) ||
            sigaction(SIGINT, &act, NULL);
@@ -121,6 +123,7 @@ static int teardown(void)
 
     act.sa_handler = SIG_DFL;
     sigaction(SIGINT, &act, NULL);
+    signal(SIGTTOU, SIG_DFL);
     return tcsetattr(TTY, TCSAFLUSH, &saved);
 }
 
@@ -337,6 +340,68 @@ static int test_interrupt_busy_program(void)
     return TEST_PASS;
 }
 
+/* A background program that uses the terminal stops, and the interrupted call
+ * goes on by itself once the program is in the foreground. */
+static int test_background_access(void)
+{
+    int status;
+    int pid;
+
+    signal(SIGTTOU, SIG_IGN);
+    tcsetpgrp(TTY, getpgrp());
+    pid = fork();
+    if (pid == 0) {
+        struct termios t;
+
+        signal(SIGTTOU, SIG_DFL);
+        setpgid(0, 0);
+        if (rd(8) != 3 || strcmp(buf, "go\n") != 0)
+            _exit(1);
+        if (tcgetattr(TTY, &t) < 0 || tcsetattr(TTY, TCSANOW, &t) < 0)
+            _exit(2);
+        _exit(0);
+    }
+    setpgid(pid, pid);
+    set_mode(0, ICANON, 1, 0, TCSAFLUSH);
+    type("go\n");
+
+    TEST_ASSERT_EQ(waitpid(pid, &status, WUNTRACED), pid, "wait for the reader");
+    TEST_ASSERT(WIFSTOPPED(status) && WSTOPSIG(status) == SIGTTIN,
+                "a background read stops the program");
+    tcsetpgrp(TTY, pid);
+    kill(-pid, SIGCONT);
+    waitpid(pid, &status, 0);
+    tcsetpgrp(TTY, getpgrp());
+    TEST_ASSERT(WIFEXITED(status), "it runs on in the foreground");
+    TEST_ASSERT_EQ(WEXITSTATUS(status), 0, "and its read got the line");
+
+    pid = fork();
+    if (pid == 0) {
+        signal(SIGTTOU, SIG_DFL);
+        setpgid(0, 0);
+        set_mode(0, ECHO, 1, 0, TCSANOW);
+        _exit(0);
+    }
+    TEST_ASSERT_EQ(waitpid(pid, &status, WUNTRACED), pid, "wait for the writer");
+    TEST_ASSERT(WIFSTOPPED(status) && WSTOPSIG(status) == SIGTTOU,
+                "changing the settings from the background stops it too");
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    TEST_ASSERT(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+                "a stopped program can be killed");
+
+    pid = fork();
+    if (pid == 0) {
+        signal(SIGTTIN, SIG_IGN);
+        setpgid(0, 0);
+        _exit(rd(8) == -EIO ? 0 : 1);
+    }
+    waitpid(pid, &status, 0);
+    signal(SIGTTOU, SIG_DFL);
+    TEST_ASSERT_EQ(status, 0, "with SIGTTIN ignored the read fails instead");
+    return TEST_PASS;
+}
+
 static int test_signal_during_vtime(void)
 {
     int me = getpid();
@@ -401,11 +466,12 @@ struct test_suite test_tty = {
         { "tty_poll", test_poll, false },
         { "tty_signal_characters", test_signal_characters, false },
         { "tty_interrupt_busy_program", test_interrupt_busy_program, false },
+        { "tty_background_access", test_background_access, false },
         { "tty_signal_during_vtime", test_signal_during_vtime, false },
         { "tty_nonblocking", test_nonblocking, false },
         { "tty_sti_bad_pointer", test_sti_bad_pointer, false },
     },
-    .num_cases = 14,
+    .num_cases = 15,
     .setup = setup,
     .teardown = teardown,
 };

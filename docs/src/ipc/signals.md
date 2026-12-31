@@ -116,28 +116,31 @@ What exists today, measured against the sections above:
   (`SI_USER` for `kill`/`raise`/`tkill`), and `si_pid`/`si_uid` naming the
   sender), and a pointer to an opaque context. A fault records the
   faulting task as the sender, and the terminal's signal characters record 0.
-- **Interruption of blocking calls.** `nanosleep` returns `EINTR`, writes the
-  remaining interval, and delivers the handler. A blocking `wait4` is woken by a
-  signal and returns `EINTR` (a caught signal interrupts the wait, as in POSIX
-  without `SA_RESTART`). A blocking console `read` is likewise woken and returns
-  `EINTR`; the tty clears its reader claim and the caller re-reads after the
-  handler.
+- **Interruption of blocking calls.** Only a signal that runs a handler or ends
+  the process interrupts a call. A stop happens inside the call, which goes on
+  waiting after SIGCONT, and ignored signals have no effect. With `SA_RESTART`
+  the kernel runs `wait4`, `waitid`, and reads and writes of the terminal, a pipe or
+  an eventfd again after the handler; without it they return `EINTR`.
+  `nanosleep` and the `poll` family always return `EINTR`, and `nanosleep` writes the
+  remaining interval. libc's `signal()` sets `SA_RESTART`.
 - **Alternate signal stack.** `sigaltstack` sets the per-task alternate stack,
   and `SA_ONSTACK` handlers run on it with `SS_ONSTACK` reported while on it.
   `sigaltstack` rejects changes while the task is executing a handler there and
   reports `SS_DISABLE` once disabled.
+- **TTY job control.** The terminal's `ISIG` mode raises `SIGINT`, `SIGQUIT`
+  and `SIGTSTP` for the ^C/^\/^Z characters, in the foreground process group that
+  `tcsetpgrp` sets. The group must have a member (`ESRCH`). A program outside that
+  group gets `SIGTTIN` when it reads the terminal, and `SIGTTOU` when it changes the
+  settings or the foreground group. If it blocks or ignores the signal, the read
+  fails with `EIO` and the change is allowed. Background output is not restricted.
 
 Not implemented yet, so the sections above are not yet true for these:
 
 - **Frame layout.** The frame holds the saved general registers, RIP, RFLAGS, RSP
   and the old mask, plus (for `SA_SIGINFO`) a staged `siginfo_t` and an opaque
   context. It has no `sigframe.sa`, `ucontext_t` fields or guard word.
-- **TTY job control.** The terminal's `ISIG` mode raises `SIGINT`, `SIGQUIT`
-  and `SIGTSTP` for the ^C/^\/^Z characters, and `TIOCGPGRP`/`TIOCSPGRP`
-  (`tcgetpgrp`/`tcsetpgrp`) report and set the foreground process group. There
-  is no session/controlling-terminal ownership model yet, so the tty does not
-  enforce `SIGTTIN`/`SIGTTOU` on background access and `TIOCSPGRP` accepts any
-  positive pgrp id.
+- **Controlling terminals.** Every session uses the one console. No session owns
+  it, and nothing is sent when a session leader exits.
 - **Process-directed signals.** `kill` with a positive pid signals one thread of the
   process, and a group signal reaches every thread of every process in the group.
   There is no pending set shared by a process, and a fatal signal ends only the

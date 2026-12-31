@@ -584,13 +584,14 @@ static void canon_feed(u8 c, const struct termios *t, u8 *echo, size_t *elen)
  * waiter and leaving the run queue under the lock that tty_in_push() takes is
  * what makes a byte arriving in between wake this task and not get lost.
  *
- * A signal that is already pending is reported at once. Returns 0 or -EINTR; the caller looks at the ring again either way.
+ * Returns -ERESTARTSYS if a signal ends the read. After 0 the caller looks at
+ * the ring again, whatever the reason for the wakeup was.
  */
 static int tty_wait_unlock(struct task *me, u64 ns, u64 flags)
 {
     if (signal_has_unblocked_action(me)) {
         spinlock_unlock_irqrestore(&in_lock, flags);
-        return -EINTR;
+        return signal_interrupted() ? -ERESTARTSYS : 0;
     }
 
     tty_waiter = me;
@@ -607,7 +608,7 @@ static int tty_wait_unlock(struct task *me, u64 ns, u64 flags)
     if (tty_waiter == me)
         tty_waiter = NULL;
     spinlock_unlock_irqrestore(&in_lock, flags);
-    return signal_has_unblocked_action(me) ? -EINTR : 0;
+    return signal_interrupted() ? -ERESTARTSYS : 0;
 }
 
 /* Take buffered input through the line discipline until the echo buffer is full
@@ -715,7 +716,7 @@ static ssize_t tty_read_canon(char *buf, size_t count, struct task *me)
  *   VMIN = 0, VTIME = 0   at once, with whatever is there.
  *
  * A read for fewer than VMIN bytes returns when it has what it asked for. A
- * signal ends the read with the bytes it has, or with -EINTR if there are none.
+ * signal ends the read with the bytes it has, or with -ERESTARTSYS if there are none.
  * Without `me` a read that would wait returns what it has, or -EAGAIN.
  */
 static ssize_t tty_read_raw(char *buf, size_t count, struct task *me,
@@ -765,13 +766,43 @@ static ssize_t tty_read_raw(char *buf, size_t count, struct task *me,
     }
 }
 
+/*
+ * Job control: a program that is not in the foreground process group must not
+ * use the terminal. It gets `sig`, SIGTTIN for a read and SIGTTOU for a change
+ * of settings, which stops it until the shell brings it to the foreground.
+ *
+ * A program that blocks or ignores the signal gets an error for a read and may
+ * change settings. That is how a shell takes the terminal back. Without a
+ * foreground group there is no job control and everything is allowed.
+ */
+int tty_check_foreground(int sig)
+{
+    struct task *me = current_task();
+
+    for (;;) {
+        int fg = tty_fg_pgrp();
+
+        if (!me || fg == 0 || me->pgid == (u32)fg)
+            return 0;
+        if (signal_is_discarded(me, sig))
+            return sig == SIGTTIN ? -EIO : 0;
+        signal_group(me->pgid, sig);
+        if (signal_interrupted())
+            return -ERESTARTSYS;
+    }
+}
+
 ssize_t tty_read(char *buf, size_t count, bool block)
 {
     struct task *me = block ? current_task() : NULL;
     struct termios t;
+    int rc;
 
     if (!buf || count == 0)
         return 0;
+    rc = tty_check_foreground(SIGTTIN);
+    if (rc < 0)
+        return rc;
 
     tty_termios_get(&t);
     if (t.c_lflag & ICANON)
@@ -861,6 +892,8 @@ int tty_set_fg_pgrp(int pgrp)
 
     if (pgrp <= 0)
         return -EINVAL;
+    if (signal_group((u32)pgrp, 0) == 0)
+        return -ESRCH;
     flags = spinlock_irqsave(&in_lock);
     tty_fg_pgrp_id = pgrp;
     spinlock_unlock_irqrestore(&in_lock, flags);

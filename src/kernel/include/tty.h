@@ -35,8 +35,8 @@ void tty_init(void);
 /*
  * Read from the terminal as its termios say: a line at a time with ICANON, and
  * otherwise until VMIN and VTIME are satisfied. Returns the byte count, 0 at end
- * of file or when VTIME ran out, -EINTR, or -EAGAIN when it would have to wait
- * and `block` is false.
+ * of file or when VTIME ran out, -EAGAIN when it would have to wait and `block`
+ * is false, -EIO for a background process that ignores SIGTTIN, or -ERESTARTSYS.
  */
 ssize_t tty_read(char *buf, size_t count, bool block);
 
@@ -51,6 +51,10 @@ void tty_termios_set(const struct termios *t, bool flush_input);
  * control has been configured (TIOCSPGRP). Guarded by in_lock. */
 int  tty_fg_pgrp(void);
 int  tty_set_fg_pgrp(int pgrp);
+
+/* Before a background process reads (SIGTTIN) or changes settings (SIGTTOU).
+ * Returns 0 to go on, or the error for the system call. */
+int tty_check_foreground(int sig);
 
 /* Never blocks. Returns via tty_write_dropped() how much did not fit. */
 void tty_write(const char *buf, size_t count);
