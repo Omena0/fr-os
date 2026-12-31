@@ -534,6 +534,12 @@ struct kdirent {
 #define TIOCNOTTY    _IOC(IOC_NONE, 't', 57, 0) /* give the controlling terminal up */
 #define TIOCGSID     _IOR('t', 58, int)       /* the session it controls */
 
+/* Pseudo-terminals. These are for the master, which passes the others on. */
+#define TIOCGPTN     _IOR('t', 48, unsigned int)  /* its number, N in /dev/pts/N */
+#define TIOCSPTLCK   _IOW('t', 49, int)       /* lock or unlock the slave */
+#define TIOCGPTLCK   _IOR('t', 59, int)
+#define TIOCGPTPEER  _IOC(IOC_NONE, 't', 65, 0) /* open the slave, with these flags */
+
 /* What TCFLSH and tcflush() discard. */
 #define TCIFLUSH  0
 #define TCOFLUSH  1

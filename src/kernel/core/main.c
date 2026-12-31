@@ -34,6 +34,8 @@
 #include <percpu.h>
 #include <pmm.h>
 #include <tty.h>
+#include <devfs.h>
+#include <drivers/mem_devices.h>
 #include <process.h>
 #include <sched.h>
 #include <task.h>
@@ -426,13 +428,16 @@ void kmain(uint64_t bootinfo_phys)
     block_init();
 
     /*
-     * The filesystem drivers and the mount tree. frfs is the root at /,
-     * ramfs the scratch space at /tmp. vfs_mount_root builds both from
-     * the registered drivers; block_init() above must already be done because
-     * the frfs driver scans the block devices for a volume.
+     * The filesystem drivers and the mount tree: frfs is the root at /, ramfs the
+     * scratch space at /tmp and devfs has the devices at /dev. block_init() above
+     * must already be done because the frfs driver scans the block devices for a
+     * volume.
      */
     vfs_init_frfs();
     vfs_init_ramfs();
+    vfs_init_devfs();
+    mem_devices_init();
+    tty_devices_init();
     vfs_mount_root();
 
 

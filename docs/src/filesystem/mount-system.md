@@ -94,6 +94,8 @@ The root filesystem is mounted by the kernel during early boot (`mount_root`):
 | `/tmp` | tmpfs | RAM-backed temporary storage |
 | `/sys` | sysfs | Planned (kernel object hierarchy) |
 
+**Status:** `/`, `/tmp` and `/dev` are mounted at boot. `/dev` is `src/kernel/fs/devfs.c`: a kernel driver adds a node with `devfs_add()` (`src/kernel/include/devfs.h`), and opening it gives a file with the driver's own operations. It has `null`, `zero`, `full`, `tty`, `console`, `ptmx` and `pts/`. Programs cannot create or remove anything there.
+
 ## Related Documents
 
 - [vfs-layer.md](vfs-layer.md)

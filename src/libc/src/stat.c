@@ -37,6 +37,7 @@ static int from_kstat(const struct kstat *k, struct stat *st)
     st->st_atime = k->atime_sec;
     st->st_mtime = k->mtime_sec;
     st->st_ctime = k->ctime_sec;
+    st->st_rdev = (dev_t)k->rdev;
     return 0;
 }
 

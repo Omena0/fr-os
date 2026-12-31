@@ -34,6 +34,8 @@ struct tty_ops {
     void (*write)(struct tty *tty, const u8 *buf, size_t count);
     /* Optional: a program has read input, so there is room for more. */
     void (*input_taken)(struct tty *tty);
+    /* Optional: no program has the terminal open any more. */
+    void (*last_close)(struct tty *tty);
     /* Free the terminal: the last reference is gone. Called without the lock. */
     void (*free)(struct tty *tty);
 };
@@ -59,6 +61,7 @@ struct tty {
     const struct tty_ops *ops;
     refcount_t refs;
     u32 rdev;                   /* device number, for stat(2) */
+    u32 files;                  /* open files on it */
     struct list_head node;      /* on the list of all terminals */
 
     spinlock_t lock;
@@ -83,8 +86,12 @@ void tty_setup(struct tty *tty, const struct tty_ops *ops, u32 rdev);
 void tty_get(struct tty *tty);
 void tty_put(struct tty *tty);
 
-/* A new open file on the terminal, or NULL. It holds a reference of its own. */
-struct file *tty_open_file(struct tty *tty, u32 flags);
+/*
+ * A new open file on the terminal. It holds a reference of its own. Without
+ * O_NOCTTY in `flags`, the terminal becomes the controlling one of a session leader
+ * that has none. Returns 0, -ENOMEM, or -EIO if the terminal has hung up.
+ */
+int tty_open_file(struct tty *tty, u32 flags, struct file **out);
 
 /*
  * Input from the driver, as if it had been typed. Returns how much was used: the
@@ -98,12 +105,6 @@ long tty_ioctl(struct tty *tty, unsigned long request, void *arg);
 
 /* The other end is gone: end the session, and make every call fail. */
 void tty_hang_up(struct tty *tty);
-
-/* The caller must hold tty->lock. */
-static inline bool tty_input_full(const struct tty *tty)
-{
-    return tty->input.head - tty->input.read == TTY_INPUT_SIZE;
-}
 
 /* ------------------------------------------------------------- sessions ----- */
 
@@ -127,6 +128,9 @@ int tty_set_foreground(struct tty *tty, int pgrp);
 /* ------------------------------------------------------------ the console ---- */
 
 extern struct tty console_tty;
+
+/* Add /dev/tty, /dev/console, /dev/ptmx and the directory /dev/pts. */
+void tty_devices_init(void);
 
 /*
  * Bring up the console's input: the PS/2 keyboard and mouse, and COM1.

@@ -529,8 +529,20 @@ static int tty_stat_op(struct file *f, struct kstat *st)
     return 0;
 }
 
+static void count_file(struct tty *tty, bool opened)
+{
+    u64 flags = spinlock_irqsave(&tty->lock);
+
+    if (opened)
+        tty->files++;
+    else if (--tty->files == 0 && tty->ops->last_close)
+        tty->ops->last_close(tty);
+    spinlock_unlock_irqrestore(&tty->lock, flags);
+}
+
 static int tty_release_op(struct file *f)
 {
+    count_file(f->private, false);
     tty_put(f->private);
     return 0;
 }
@@ -544,11 +556,19 @@ static const struct file_ops tty_file_ops = {
     .release = tty_release_op,
 };
 
-struct file *tty_open_file(struct tty *tty, u32 flags)
+int tty_open_file(struct tty *tty, u32 flags, struct file **out)
 {
-    struct file *f = file_alloc(&tty_file_ops, tty, flags);
+    struct file *f;
 
-    if (f)
-        tty_get(tty);
-    return f;
+    if (tty_state(tty).hung_up)
+        return -EIO;
+    f = file_alloc(&tty_file_ops, tty, flags & ~O_NOCTTY);
+    if (!f)
+        return -ENOMEM;
+    tty_get(tty);
+    count_file(tty, true);
+    if (!(flags & O_NOCTTY))
+        tty_attach(tty);
+    *out = f;
+    return 0;
 }

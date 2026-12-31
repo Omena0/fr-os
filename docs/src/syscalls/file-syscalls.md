@@ -43,6 +43,7 @@
 | `O_CREAT` | Create if not exists (requires `mode`) |
 | `O_EXCL` | With `O_CREAT`: fail if exists |
 | `O_TRUNC` | Truncate to zero on open |
+| `O_NOCTTY` | Do not make a terminal the controlling one |
 | `O_APPEND` | All writes go to end of file |
 | `O_NONBLOCK` | Non-blocking I/O |
 | `O_CLOEXEC` | Set close-on-exec flag |

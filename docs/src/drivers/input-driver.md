@@ -105,6 +105,25 @@ A program outside the foreground process group is stopped when it reads the term
 
 The settings belong to the terminal, and the kernel does not restore them when a program exits. The shell does, after every program.
 
+## Pseudo-Terminals
+
+Status: implemented in `src/kernel/tty/pty.c`. A pseudo-terminal is a terminal whose other end is a program, such as a terminal emulator. Opening `/dev/ptmx` creates a pair and returns its **master**. The **slave** is a normal terminal at `/dev/pts/N`, which exists until the master is closed. What is written to the master arrives at the slave as if it had been typed, and the master reads what a screen would show: output after `OPOST`, and echo.
+
+| `ioctl` on the master | libc | Effect |
+|---|---|---|
+| `TIOCGPTN` | `ptsname`, `ptsname_r` | The number N |
+| `TIOCSPTLCK`, `TIOCGPTLCK` | `unlockpt` | The slave starts locked, and opening its name fails with `EIO` |
+| `TIOCGPTPEER` | | Open the slave with the given flags, also while it is locked |
+
+All others work on the terminal, so the master can also set its size and settings. `openpty`, `forkpty` and `login_tty` in `<pty.h>` do the usual steps in one call.
+
+- Each direction holds 4096 bytes. A write waits when they are full, or fails with `EAGAIN`.
+- When the last slave is closed, the master can read what is left and then gets `EIO`. A slave can be opened again.
+- When the master is closed, the slave hangs up: `SIGHUP` goes to the foreground group and the session leader, reads return end of file, and everything else fails with `EIO`.
+- There are at most 64 pairs. Packet mode (`TIOCPKT`) does not exist.
+
+`/dev/tty` opens the controlling terminal of the caller, and `/dev/console` the console.
+
 ## Userspace Input Driver
 
 The userspace input driver process (`/usr/lib/drivers/input_drv`):

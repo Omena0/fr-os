@@ -552,14 +552,14 @@ __noreturn void task_exit_current(int code)
         if (other->pid == 1)
             init = other;
     }
+    if (!heir)
+        signal_orphaned_groups_locked(t);
     if (task_reparent_children_locked(t, heir ? heir : init) && !heir && init)
         signal_wake_waiters_locked(init);
 
     /* Wake a thread that joins this one, then report the end of the process. */
     if (t->parent && t->parent != t)
         signal_wake_waiters_locked(t->parent);
-    if (!heir)
-        signal_orphaned_groups_locked(t);
     n = signal_exit_locked(t, unwanted);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     while (n > 0)

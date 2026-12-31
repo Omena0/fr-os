@@ -102,6 +102,13 @@ int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int system(const char *command);
 
+/* Pseudo-terminals. The slave can be opened by name after unlockpt(). */
+int   posix_openpt(int flags);
+int   grantpt(int fd);
+int   unlockpt(int fd);
+char *ptsname(int fd);
+int   ptsname_r(int fd, char *buf, size_t size);
+
 extern char **environ;
 extern char **__environ;
 

@@ -61,9 +61,13 @@ struct vfs_super;
  * Whether a directory is empty is the driver's to check (-ENOTEMPTY).
  *
  * A driver keeps nlink current: unlinking the last name sets it to 0, and iput,
- * called when the last reference goes, then frees the storage.
+ * called when the last reference goes, then frees the storage. A driver may also
+ * remove a name by itself; the VFS then forgets a cached dentry with nlink 0.
  */
 struct inode_ops {
+    /* Optional: open(2) gives this file, which has nothing more to do with the
+     * inode, and not one that reads and writes the inode itself. */
+    int (*open)(struct vfs_inode *in, u32 flags, struct file **out);
     int (*lookup)(struct vfs_inode *dir, const char *name,
                   struct vfs_inode **out);
     int (*create)(struct vfs_inode *dir, const char *name, u32 mode,
@@ -162,7 +166,7 @@ struct vfs_mount *vfs_root_mount(void);
 int vfs_register_type(struct fs_type *fs);
 int vfs_mount(const char *fstype, const char *devname, const char *target,
               u32 flags);
-int vfs_mount_root(void);   /* FrFS at /, RAM fs at /tmp */
+int vfs_mount_root(void);   /* FrFS at /, RAM fs at /tmp, devices at /dev */
 bool vfs_mounted(void);
 
 /* Nests on the owning CPU. Not for interrupt handlers. */
@@ -189,7 +193,7 @@ void vfs_inode_put(struct vfs_inode *in);
 struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d);
 void vfs_dentry_put(struct vfs_dentry *d);
 
-struct file *vfs_open_dentry(struct vfs_dentry *d, u32 flags);
+int vfs_open_dentry(struct vfs_dentry *d, u32 flags, struct file **out);
 bool vfs_file_is_fs(const struct file *f);
 struct vfs_inode *vfs_file_inode(const struct file *f);
 int vfs_file_release(struct file *f);

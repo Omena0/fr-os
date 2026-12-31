@@ -47,6 +47,10 @@ extern int    fdatasync(int fd);
 extern void   sync(void);
 extern int    ftruncate(int fd, off_t length);
 extern int    isatty(int fd);
+extern char  *ttyname(int fd);
+extern int    ttyname_r(int fd, char *buf, size_t size);
+extern char  *ctermid(char *buf);
+#define L_ctermid 9
 extern int    unlink(const char *pathname);
 extern int    unlinkat(int dirfd, const char *pathname, int flags);
 extern int    rmdir(const char *pathname);

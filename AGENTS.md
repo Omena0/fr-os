@@ -81,7 +81,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 
 ```
 make            # build/os.img and build/fs.img
-make kernel     # kernel ELF only
+make kernel     # kernel ELF only (with debug info; the images get a stripped .boot)
 make run        # boot interactively under QEMU (or ./run.sh)
 make clean      # remove build/
 make check      # the full gate; see below
@@ -312,7 +312,7 @@ offsets, not all of them.
 ## Current gaps (verified on this tree)
 
 - The root filesystem is FrFS on the second IDE disk, mounted read-write; `/tmp`
-  is a ramfs. FrFS files are at most 4 MiB, a volume at most 128 MiB and 1023
+  is a ramfs and `/dev` a devfs (`devfs.h`). FrFS files are at most 4 MiB, a volume at most 128 MiB and 1023
   inodes, and there is no journal. ext4 and virtio-blk (the spec's target) are
   not implemented; the storage driver is ATA PIO.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption

@@ -18,6 +18,9 @@
  */
 int ldisc_input(struct tty *tty, u8 c, bool *full);
 
+/* Whether there is room for another byte of input. */
+bool ldisc_has_room(const struct tty *tty);
+
 /* Process output and pass it to the driver. Returns how much of it was used. */
 size_t ldisc_output(struct tty *tty, const u8 *buf, size_t count);
 

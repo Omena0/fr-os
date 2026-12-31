@@ -192,6 +192,15 @@ void vfs_dentry_put(struct vfs_dentry *d)
     vfs_unlock();
 }
 
+/* Take a dentry whose name is gone out of the cache. */
+static void vfs_d_drop(struct vfs_dentry *d)
+{
+    if (list_empty(&d->d_child))
+        return;
+    list_del_init(&d->d_child);
+    vfs_dentry_put(d);
+}
+
 /* The child `name` of directory `dir`, from the cache or else the driver.
  * Mounts are not crossed. Returns a new reference in *out. */
 static int vfs_child(struct vfs_dentry *dir, const char *name,
@@ -202,10 +211,14 @@ static int vfs_child(struct vfs_dentry *dir, const char *name,
     int rc;
 
     list_for_each_entry(d, &dir->d_subdirs, d_child) {
-        if (!strcmp(d->d_name, name)) {
-            *out = vfs_dentry_get(d);
-            return 0;
+        if (strcmp(d->d_name, name))
+            continue;
+        if (d->d_inode->nlink == 0) {
+            vfs_d_drop(d);      /* the driver has removed it */
+            break;
         }
+        *out = vfs_dentry_get(d);
+        return 0;
     }
 
     if (!dir->d_inode->i_ops->lookup)
@@ -220,15 +233,6 @@ static int vfs_child(struct vfs_dentry *dir, const char *name,
     list_add_tail(&d->d_child, &dir->d_subdirs);
     *out = vfs_dentry_get(d);   /* the first reference belongs to the cache */
     return 0;
-}
-
-/* Take a dentry whose name is gone out of the cache. */
-static void vfs_d_drop(struct vfs_dentry *d)
-{
-    if (list_empty(&d->d_child))
-        return;
-    list_del_init(&d->d_child);
-    vfs_dentry_put(d);
 }
 
 /* Follow a rename: `d` is now `name` in `parent`. Moving the dentry rather than
@@ -664,21 +668,29 @@ int vfs_getcwd(char *buf, size_t size)
 
 /* Open a resolved dentry as a file. The file keeps one reference each on the
  * inode (file_alloc's private) and the dentry, both released by vfs_file_ops
- * on close. */
-struct file *vfs_open_dentry(struct vfs_dentry *d, u32 flags)
+ * on close. A device gives a file of its own instead. */
+int vfs_open_dentry(struct vfs_dentry *d, u32 flags, struct file **out)
 {
-    struct vfs_inode *in = d ? d->d_inode : NULL;
+    struct vfs_inode *in = d->d_inode;
     struct file *f;
+    int rc;
 
-    if (!in || !in->i_fops)
-        return NULL;
+    if (in->i_ops->open) {
+        vfs_lock();
+        rc = in->i_ops->open(in, flags, out);
+        vfs_unlock();
+        return rc;
+    }
+    if (!in->i_fops)
+        return -ENXIO;
     f = file_alloc(in->i_fops, in, flags);
     if (!f)
-        return NULL;
+        return -ENOMEM;
     vfs_inode_get(in);
     f->ino = in->ino;
     f->dentry = vfs_dentry_get(d);
-    return f;
+    *out = f;
+    return 0;
 }
 
 bool vfs_file_is_fs(const struct file *f)
@@ -1282,8 +1294,8 @@ out:
     return rc;
 }
 
-/* Called after block_init(): mount the FrFS root at / and a writable RAM
- * filesystem at /tmp. main.c calls this; the fs drivers register themselves
+/* Called after block_init(): mount the FrFS root at /, a writable RAM
+ * filesystem at /tmp and the devices at /dev. main.c calls this; the fs drivers register themselves
  * first so vfs_mount can find them.
  *
  * The first mount is special: there is no root yet, so vfs_path_lookup on the
@@ -1318,5 +1330,8 @@ int vfs_mount_root(void)
     rc = vfs_mount("ramfs", "", "/tmp", 0);
     if (rc < 0)
         klog_emit(KLOG_WARN, "vfs", "could not mount ramfs at /tmp: %d", rc);
+    rc = vfs_mount("devfs", "", "/dev", 0);
+    if (rc < 0)
+        klog_emit(KLOG_WARN, "vfs", "could not mount devfs at /dev: %d", rc);
     return 0;
 }

@@ -386,13 +386,13 @@ static bool act_at_once(struct tty *tty, u8 c, int *sig)
 
 /* A line that is still being typed always has room, because add_char() leaves the
  * last place free. Anything else has to wait for a reader. */
-static bool must_wait(const struct tty *tty)
+bool ldisc_has_room(const struct tty *tty)
 {
     const struct tty_input *in = &tty->input;
 
     if (!has(tty, ICANON))
-        return used(in) == TTY_INPUT_SIZE;
-    return in->committed != in->read && used(in) >= TTY_INPUT_SIZE - 1;
+        return used(in) < TTY_INPUT_SIZE;
+    return in->committed == in->read || used(in) < TTY_INPUT_SIZE - 1;
 }
 
 /* Map, edit and store a byte that is input. There is room for it. */
@@ -433,10 +433,10 @@ int ldisc_input(struct tty *tty, u8 c, bool *full)
         c &= 0x7f;
     if (!tty->literal_next && act_at_once(tty, c, &sig))
         return sig;
-    if (must_wait(tty))
-        *full = true;
-    else
+    if (ldisc_has_room(tty))
         take_input(tty, c);
+    else
+        *full = true;
     return 0;
 }
 

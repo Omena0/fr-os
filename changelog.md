@@ -14,6 +14,13 @@
 - `isatty` looks at the descriptor. It used to say yes to 0, 1 and 2 only, whatever they were.
 - A backspace moves the cursor and no longer erases the character on the screen.
 
+- Pseudo-terminals: `/dev/ptmx` and `/dev/pts/N`, with `posix_openpt`, `openpty`, `forkpty`, `login_tty`, `ptsname`, `ttyname` and `ctermid`.
+
+### Devices
+
+- `/dev` has `null`, `zero`, `full`, `tty`, `console`, `ptmx` and `pts`. `stat` reports device numbers in `st_rdev`.
+- `open` accepts `O_NOCTTY`.
+
 ### Processes
 
 - The console belongs to one session. When the leader of a session ends, the foreground programs get `SIGHUP`.

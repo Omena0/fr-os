@@ -101,11 +101,12 @@ STATIC_ASSERT(USER_DEFAULT_RFLAGS == ((1ULL << 1) | (1ULL << 9)),
 static int setup_console_fds(struct task *t)
 {
     for (int i = 0; i < 3; i++) {
-        struct file *f = tty_open_file(&console_tty, O_RDWR);
+        struct file *f;
+        int fd = tty_open_file(&console_tty, O_RDWR | O_NOCTTY, &f);
 
-        if (!f)
-            return -ENOMEM;
-        int fd = fd_install(t, f, 0);
+        if (fd < 0)
+            return fd;
+        fd = fd_install(t, f, 0);
         if (fd < 0) {
             file_put(f);
             return fd;

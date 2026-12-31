@@ -14,10 +14,11 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
                          u32 mode)
 {
     const u32 supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC |
-                          O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
+                          O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC |
+                          O_NOCTTY;
     struct vfs_dentry *d = NULL;
     struct vfs_inode *in;
-    struct file *f;
+    struct file *f = NULL;
     long rc;
     int fd;
 
@@ -71,7 +72,8 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
             vfs_dentry_put(base);
             return -EROFS;
         }
-    if (flags & O_TRUNC) {
+    /* There is nothing to cut off in a device. */
+    if ((flags & O_TRUNC) && (in->mode & VFS_IFMT) != VFS_IFCHR) {
         long trc = vfs_truncate_inode(in, 0);
 
         if (trc < 0) {
@@ -85,13 +87,14 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
      * Creation, directory selection and close-on-exec are open-time
      * controls, not file status flags. Keep only status flags in the
      * shared open-file description and store CLOEXEC on the descriptor.
+     * O_NOCTTY is for a terminal, which takes it out itself.
      */
-    f = vfs_open_dentry(d, flags & ~(O_CLOEXEC | O_DIRECTORY |
-                                     O_CREAT | O_EXCL | O_TRUNC));
+    rc = vfs_open_dentry(d, flags & ~(O_CLOEXEC | O_DIRECTORY |
+                                      O_CREAT | O_EXCL | O_TRUNC), &f);
     vfs_dentry_put(d);
     vfs_dentry_put(base);
-    if (!f)
-        return -ENOMEM;
+    if (rc < 0)
+        return rc;
     fd = fd_install(caller(), f, flags & O_CLOEXEC ? FD_CLOEXEC : 0);
     if (fd < 0)
         file_put(f);

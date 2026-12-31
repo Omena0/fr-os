@@ -27,6 +27,7 @@ struct stat {
     int64_t  st_atime;
     int64_t  st_mtime;
     int64_t  st_ctime;
+    dev_t    st_rdev;       /* device number of a device: uapi/device.h */
 };
 
 #define S_IFMT   0170000

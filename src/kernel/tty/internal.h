@@ -25,4 +25,7 @@ void tty_leave_session(struct tty *tty, u32 session);
 /* TIOCNOTTY: the caller gives its controlling terminal up. */
 int tty_detach(struct tty *tty);
 
+/* Add /dev/ptmx and /dev/pts. */
+void pty_init(void);
+
 #endif /* TTY_INTERNAL_H */
