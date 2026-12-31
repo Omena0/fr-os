@@ -96,7 +96,8 @@ What exists today, measured against the sections above:
 - **Delivery points.** Pending signals are delivered on return from a syscall and
   on return from an interrupt to ring 3. Fault signals (SIGSEGV, SIGFPE, SIGILL,
   SIGTRAP) are raised by the exception layer and take the same path.
-- **Default actions.** Terminate for most signals; the process then reports the
+- **Default actions.** Terminate for most signals; that ends every thread of the
+  process, whichever one takes the signal, and the process then reports the
   signal number through `wait4` (`WIFSIGNALED`, `WTERMSIG`). Ignored by default:
   SIGCHLD, SIGURG, SIGWINCH. The stop signals (SIGSTOP, SIGTSTP, SIGTTIN,
   SIGTTOU) default to stopping the task; SIGCONT resumes a stopped task and,
@@ -143,5 +144,5 @@ Not implemented yet, so the sections above are not yet true for these:
   it, and nothing is sent when a session leader exits.
 - **Process-directed signals.** `kill` with a positive pid signals one thread of the
   process, and a group signal reaches every thread of every process in the group.
-  There is no pending set shared by a process, and a fatal signal ends only the
-  thread that takes it.
+  There is no pending set shared by a process. Dispositions belong to a thread
+  too: `sigaction` in one thread does not affect the others that already exist.

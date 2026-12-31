@@ -471,7 +471,7 @@ __noreturn void sys_exit(int code)
     __builtin_unreachable();
 }
 
-__noreturn void sys_exit_group(int code)
+__noreturn void process_exit_group(int code, int term_signal)
 {
     struct task *me = current_task();
     struct task *init = task_find_by_pid(1);
@@ -480,7 +480,7 @@ __noreturn void sys_exit_group(int code)
     if (!me) {
         if (init)
             task_put(init);
-        panic("sys_exit_group with no current task");
+        panic("process_exit_group with no current task");
     }
 
     if (init == me) {
@@ -509,11 +509,19 @@ __noreturn void sys_exit_group(int code)
                 continue;
 
             t->exit_code = code;
+            t->term_signal = term_signal;
             __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
             __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
             t->group_exit_pending = true;
             sched_remove(t);
             wake_init |= task_reparent_children_locked(t, init);
+
+            /* The process that waits for the group waits for its leader,
+             * which is one of these when another thread ends the group. */
+            if (t->parent && t->parent != t &&
+                __atomic_load_n(&t->parent->state, __ATOMIC_ACQUIRE) ==
+                    TASK_BLOCKED)
+                sched_wake(t->parent);
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
     }
@@ -558,8 +566,14 @@ __noreturn void sys_exit_group(int code)
     if (init)
         task_put(init);
 
+    me->term_signal = term_signal;
     task_exit_current(code);
     __builtin_unreachable();
+}
+
+__noreturn void sys_exit_group(int code)
+{
+    process_exit_group(code, 0);
 }
 
 /* ---------------------------------------------------------------- wait ------ */

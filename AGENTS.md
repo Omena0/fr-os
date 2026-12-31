@@ -313,8 +313,8 @@ offsets, not all of them.
   group exit first: a preempted thread can be torn down while it holds one.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- Signals are per thread. A process has no shared pending set, a group signal reaches
-  every thread, and a fatal signal ends only the thread that takes it.
+- Signals are per thread. A process has no shared pending set or dispositions, and a
+  group signal reaches every thread. A fatal signal does end the whole process.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
 - The guest's serial output occasionally repeats one character (seen as
   `prrogram`, `exiteed`, `Helllo, World!`). It is intermittent, appears in libc

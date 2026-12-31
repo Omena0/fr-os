@@ -198,10 +198,10 @@ bool signal_has_unblocked_action(const struct task *t)
     return false;
 }
 
-static __noreturn void sig_terminate(struct task *t, int sig)
+/* A fatal signal ends the whole process, whichever thread takes it. */
+static __noreturn void sig_terminate(int sig)
 {
-    t->term_signal = sig;
-    task_exit_current(0);
+    process_exit_group(0, sig);
 }
 
 /*
@@ -329,9 +329,9 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     u64 extra = with_info ? (SIG_INFO_BYTES + SIG_UC_BYTES) : 0;
 
     if (!(ka->sa_flags & SA_RESTORER) || restorer == 0)
-        sig_terminate(t, SIGSEGV);
+        sig_terminate(SIGSEGV);
     if (*r->rsp < SIG_RED_ZONE + SIG_FRAME_BYTES + 8 + extra)
-        sig_terminate(t, SIGSEGV);
+        sig_terminate(SIGSEGV);
 
     /* SA_ONSTACK runs the handler on the task's alternate stack when it is
      * configured and the task is not already running a handler there. Once we
@@ -363,7 +363,7 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
         u64 bottom = frame;
 
         if (bottom < t->ss_sp || entry_sp < t->ss_sp)
-            sig_terminate(t, SIGSEGV);
+            sig_terminate(SIGSEGV);
         t->ss_flags |= SS_ONSTACK;
     }
 
@@ -385,9 +385,9 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
      * sits at entry_sp, and entry_sp + 8 is the saved context. */
 
     if (copy_to_user(frame, &s, sizeof(s)) < 0)
-        sig_terminate(t, SIGSEGV);
+        sig_terminate(SIGSEGV);
     if (copy_to_user(entry_sp, &restorer, sizeof(restorer)) < 0)
-        sig_terminate(t, SIGSEGV);
+        sig_terminate(SIGSEGV);
 
     if (with_info) {
         u8 zero_uc[SIG_UC_BYTES] = { 0 };
@@ -407,7 +407,7 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
         }
         if (copy_to_user(info_addr, &info, sizeof(info)) < 0 ||
             copy_to_user(uc_addr, zero_uc, sizeof(zero_uc)) < 0)
-            sig_terminate(t, SIGSEGV);
+            sig_terminate(SIGSEGV);
     }
 
     t->sig_mask |= ka->sa_mask;
@@ -558,7 +558,7 @@ static bool signal_deliver(struct sig_regs *r)
             }
             if (!sig_is_fault(sig) && sig_default_ignored(sig))
                 continue;
-            sig_terminate(t, sig);
+            sig_terminate(sig);
         }
         if (r->restart) {
             if (ka->sa_flags & SA_RESTART)
@@ -654,9 +654,9 @@ long sys_rt_sigreturn(struct syscall_regs *regs)
     if (!t)
         return -ESRCH;
     if (copy_from_user(&s, regs->rsp, sizeof(s)) < 0)
-        sig_terminate(t, SIGSEGV);
+        sig_terminate(SIGSEGV);
     if (s.rip >= USER_ADDR_LIMIT || s.rsp >= USER_ADDR_LIMIT)
-        sig_terminate(t, SIGSEGV);
+        sig_terminate(SIGSEGV);
 
     regs->rdi = s.rdi;
     regs->rsi = s.rsi;

@@ -33,6 +33,9 @@
 
 ### Kernel Fixes
 
+- A fatal signal ends the whole process. It used to end only the thread that took it.
+- A parent no longer waits forever when a thread other than the main one ends the process.
+- Ending a process while one of its threads sleeps or reads the terminal no longer corrupts kernel memory.
 - The bootloader read the wrong sectors when the kernel file was larger than 472 KiB, and the system reset during boot.
 - Continuing a stopped process group with `kill(-pgrp, SIGCONT)` no longer hangs the system.
 - `nanosleep` no longer returns early when a child process exits.

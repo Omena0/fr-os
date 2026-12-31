@@ -417,8 +417,11 @@ void task_get(struct task *t)
  */
 void task_release_resources(struct task *t)
 {
-    /* A blocked syscall must not leave a stale task pointer in a pipe queue. */
+    /* A thread that another one ends may be in a blocking call. Nothing it
+     * waits for may keep a pointer to it. */
     pipe_cancel_task(t);
+    tty_cancel_task(t);
+    sched_cancel_sleep(t);
 
     if (t->fdtable) {
         fd_table_put(t->fdtable);

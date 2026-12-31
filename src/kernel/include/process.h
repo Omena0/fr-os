@@ -140,7 +140,11 @@ struct task *process_create_init(void);
 /* Terminate the calling task. Never returns. */
 __noreturn void sys_exit(int code);
 
-/* Terminate every task that shares this task's address space. */
+/* End every thread of the calling process. wait4 reports `term_signal`, or
+ * `code` if that is 0. */
+__noreturn void process_exit_group(int code, int term_signal);
+
+/* exit_group(2): process_exit_group() without a signal. */
 __noreturn void sys_exit_group(int code);
 
 /* wait4(2). Returns the reaped pid, or a negative errno. */

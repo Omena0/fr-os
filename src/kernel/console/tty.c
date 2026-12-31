@@ -604,11 +604,17 @@ static int tty_wait_unlock(struct task *me, u64 ns, u64 flags)
     schedule();
 
     sched_finish_sleep_current();
-    flags = spinlock_irqsave(&in_lock);
-    if (tty_waiter == me)
+    tty_cancel_task(me);
+    return signal_interrupted() ? -ERESTARTSYS : 0;
+}
+
+void tty_cancel_task(struct task *t)
+{
+    u64 flags = spinlock_irqsave(&in_lock);
+
+    if (tty_waiter == t)
         tty_waiter = NULL;
     spinlock_unlock_irqrestore(&in_lock, flags);
-    return signal_interrupted() ? -ERESTARTSYS : 0;
 }
 
 /* Take buffered input through the line discipline until the echo buffer is full

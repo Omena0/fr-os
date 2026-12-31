@@ -270,6 +270,89 @@ static void *thread_probe_entry(void *arg)
     return (void *)(uintptr_t)thread_tls_probe;
 }
 
+static int group_pipe[2];
+
+static void *group_blocked_thread(void *arg)
+{
+    char c;
+
+    (void)arg;
+    read(group_pipe[0], &c, 1);
+    return NULL;
+}
+
+static void *group_sleeping_thread(void *arg)
+{
+    struct timespec nap = { 0, 300000000 };
+
+    (void)arg;
+    nanosleep(&nap, NULL);
+    return NULL;
+}
+
+static void *group_typing_thread(void *arg)
+{
+    char c;
+
+    (void)arg;
+    read(0, &c, 1);
+    return NULL;
+}
+
+/* arg is the signal to die from, or 0 for exit_group(6). */
+static void *group_ending_thread(void *arg)
+{
+    struct timespec nap = { 0, 50000000 };
+
+    nanosleep(&nap, NULL);
+    if (arg)
+        kill(gettid(), (int)(uintptr_t)arg);
+    syscall1(SYS_exit_group, 6);
+    return NULL;
+}
+
+/* One thread ends the process: the others go with it, whatever they wait for,
+ * and the parent learns why. */
+static int test_thread_ends_process(void)
+{
+    static const int signals[] = { 0, SIGTERM, SIGKILL };
+
+    for (size_t i = 0; i < sizeof(signals) / sizeof(*signals); i++) {
+        int sig = signals[i];
+        int status = -1;
+        int pid;
+        char c;
+
+        TEST_ASSERT_EQ(pipe(group_pipe), 0, "pipe should succeed");
+        pid = fork();
+        if (pid == 0) {
+            pthread_t t[4];
+
+            pthread_create(&t[0], NULL, group_blocked_thread, NULL);
+            pthread_create(&t[1], NULL, group_sleeping_thread, NULL);
+            pthread_create(&t[2], NULL, group_typing_thread, NULL);
+            pthread_create(&t[3], NULL, group_ending_thread,
+                           (void *)(uintptr_t)sig);
+            group_blocked_thread(NULL);
+            _exit(1);
+        }
+        close(group_pipe[1]);
+        TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "the parent is woken");
+        if (sig)
+            TEST_ASSERT(WIFSIGNALED(status) && WTERMSIG(status) == sig,
+                        "the status names the signal");
+        else
+            TEST_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 6,
+                        "the status is the exit code");
+        /* End of file: no thread is left that holds the write end. */
+        TEST_ASSERT_EQ(read(group_pipe[0], &c, 1), 0, "every thread is gone");
+        close(group_pipe[0]);
+    }
+    /* Outlive the sleeping threads' timers, which must have been removed. */
+    nanosleep(&(struct timespec){ 0, 350000000 }, NULL);
+    return TEST_PASS;
+}
+
 static int test_pthread_create_join(void)
 {
     pthread_t thread;
@@ -1304,6 +1387,7 @@ struct test_suite test_process_syscalls = {
         { "gettid_positive", test_gettid_positive, false },
         { "clone_basic", test_clone_basic, false },
         { "pthread_create_join", test_pthread_create_join, false },
+        { "thread_ends_process", test_thread_ends_process, false },
         { "kill_self", test_kill_self, false },
         { "kill_invalid_pid", test_kill_invalid_pid, false },
         { "kill_invalid_signal", test_kill_invalid_signal, false },
@@ -1353,5 +1437,5 @@ struct test_suite test_process_syscalls = {
         {"sa_restart", test_sa_restart, false},
         {"stop_during_sleep", test_stop_during_sleep, false},
     },
-    .num_cases = 74,
+    .num_cases = 75,
 };
