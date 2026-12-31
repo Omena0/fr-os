@@ -1,6 +1,7 @@
 /build
 .vscode
 .kilo
+.kilo2
 /ownership.json
 /ownership.json.lock
 __pycache__/
