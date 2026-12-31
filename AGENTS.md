@@ -27,8 +27,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `prompt.txt` is the original, aspirational spec. It is not a description of
   current state. Do not edit it.
 - `TODO.md` is the working list of missing features, in priority order (P0, P1,
-  P2). It is the source of truth for what to build next. Its recommended order
-  is Signals, then Termios, then core filesystem operations, then wait semantics.
+  P2). It is the source of truth for what to build next.
 - `docs/src/` holds the design docs (published by `.github/workflows/pages.yml`).
   The spec asks for documentation under `docs/`.
 - **Known doc error:** the syscall numbers in `docs/src/syscalls/*.md` do not
@@ -269,12 +268,7 @@ offsets, not all of them.
   group exit first: a preempted thread can be torn down while it holds one.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- The console ioctl handler supports `TIOCGWINSZ` and `TCGETS`. `TCGETS`
-  returns a fixed struct and there is no `TCSETS`. The tty has no line
-  discipline: input is raw bytes, and echo is userspace's job.
-- `sc_kill` calls `task_exit_current(-sig)` for `SIGKILL`, so it exits the
-  **caller**, not the target. Signal delivery is not implemented. The
-  `process_deliver_signal` hook is weak and terminates the process.
+- The tty ignores `VMIN`/`VTIME`, and applies `ICRNL` only in canonical mode.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
 - The guest's serial output occasionally repeats one character (seen as
   `prrogram`, `exiteed`, `Helllo, World!`). It is intermittent, appears in libc
