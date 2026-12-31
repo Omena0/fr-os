@@ -324,10 +324,10 @@ static int test_fs_stat_access(void) {
                    "access F_OK on an existing file should succeed");
     TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", R_OK), 0,
                    "access R_OK on a readable file should succeed");
-    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", W_OK), -EROFS,
-                   "access W_OK on a read-only mount should return EROFS");
-    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", R_OK | W_OK),
-                   -EROFS, "access with W_OK set should return EROFS");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", W_OK), 0,
+                   "access W_OK on a writable mount should succeed");
+    TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/bin/hello", R_OK | W_OK), 0,
+                   "access R_OK|W_OK should succeed");
     TEST_ASSERT_EQ(syscall2(SYS_access, (long)"/no/such/file", F_OK),
                    -ENOENT, "access on a missing file should return ENOENT");
     TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/no/such/file", (long)&st),
@@ -374,15 +374,36 @@ static int test_fs_chdir_getcwd(void) {
 }
 
 static int test_fs_write_is_erofs(void) {
-    char byte = 0;
-    long fd = syscall3(SYS_open, (long)"/bin/hello", O_RDONLY, 0);
-    long wfd = syscall3(SYS_open, (long)"/bin/hello", O_WRONLY, 0);
+    /* The root FrFS mount is writable now: creating a fresh file there works
+     * end to end (then unlink returns the image to a clean state, since this
+     * suite shares the disk image). */
+    const char *payload = "writable root";
+    char back[32];
+    long fd = syscall3(SYS_open, (long)"/rw_probe", O_CREAT | O_WRONLY, 0644);
 
-    TEST_ASSERT_EQ(wfd, -EROFS, "opening for write on a read-only mount should return EROFS");
-    TEST_ASSERT(fd >= 0, "open /bin/hello for reading should succeed");
-    /* A read-only descriptor also refuses write(2), with EBADF. */
-    TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)&byte, 1), -EBADF, "a read-only descriptor refuses writes");
+    TEST_ASSERT(fd >= 0, "open(O_CREAT|O_WRONLY) on the root should succeed");
+    if (fd < 0)
+        return TEST_PASS;
+    TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)payload, 14), 14,
+                   "writing to a new root file should succeed");
     syscall1(SYS_close, fd);
+
+    fd = syscall3(SYS_open, (long)"/rw_probe", O_RDONLY, 0);
+    TEST_ASSERT(fd >= 0, "reopening the root file for read should succeed");
+    if (fd >= 0) {
+        memset(back, 0, sizeof(back));
+        TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)back, sizeof(back)), 14,
+                       "reading back what was written should succeed");
+        TEST_ASSERT_EQ(memcmp(back, payload, 14), 0,
+                       "the root file holds the bytes written");
+        /* A read-only descriptor refuses write(2), with EBADF. */
+        char byte = 0;
+        TEST_ASSERT_EQ(syscall3(SYS_write, fd, (long)&byte, 1), -EBADF,
+                       "a read-only descriptor refuses writes");
+        syscall1(SYS_close, fd);
+    }
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/rw_probe"), 0,
+                   "unlinking the probe file should succeed");
     return TEST_PASS;
 }
 
@@ -848,9 +869,12 @@ static int test_mkdir_mixed(void) {
     TEST_ASSERT_EQ(rc, 0, "mkdir /tmp/mkd should succeed");
     TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/mkd", 0755), -EEXIST,
                    "mkdir an existing dir should return EEXIST");
-    /* On the read-only root, creation is refused. */
-    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/root_new", 0755), -EROFS,
-                   "mkdir on the read-only root should return EROFS");
+    /* On the (now writable) root, creation works; clean it up afterwards so
+     * the shared disk image returns to a pristine state. */
+    TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/root_new", 0755), 0,
+                   "mkdir on the root should succeed");
+    TEST_ASSERT_EQ(syscall1(SYS_rmdir, (long)"/root_new"), 0,
+                   "rmdir of the created dir should succeed");
     return TEST_PASS;
 }
 
@@ -908,8 +932,10 @@ static int test_rename_move_and_replace(void) {
                    "rename /tmp/rn_a -> /tmp/rn_b should succeed");
     TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_a", (long)"/tmp/rn_c"),
                    -ENOENT, "rename a missing source is ENOENT");
-    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_b", (long)"/x"),
-                   -EROFS, "rename onto the read-only root is EROFS");
+    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_b", (long)"/x"), 0,
+                   "rename onto the (writable) root should succeed");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/x"), 0,
+                   "unlink the renamed root file");
     return TEST_PASS;
 }
 

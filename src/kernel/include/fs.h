@@ -34,6 +34,8 @@ struct fs_super {
     u32 inode_count;
     u32 inode_size;
     u32 inode_table_block;
+    u32 inode_bitmap_block;
+    u32 block_bitmap_block;
     u32 data_block_start;
     u32 root_ino;
 };
