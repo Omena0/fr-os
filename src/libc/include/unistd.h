@@ -87,18 +87,8 @@ extern int    execve(const char *path, char *const argv[], char *const envp[]);
 extern int    execv(const char *path, char *const argv[]);
 extern int    execvp(const char *file, char *const argv[]);
 extern int    execvpe(const char *file, char *const argv[], char *const envp[]);
-extern pid_t  waitpid(pid_t pid, int *wstatus, int options);
-extern pid_t  wait4(pid_t pid, int *wstatus, int options, void *rusage);
-#define WNOHANG     1
-#define WUNTRACED   2
-#define WCONTINUED  8
-#define WIFEXITED(wstatus)   (((wstatus) & 0xFF) == 0)
-#define WEXITSTATUS(wstatus)  (((wstatus) & 0xFF00) >> 8)
-#define WIFSIGNALED(wstatus)  (((wstatus) & 0x7F) > 0 && ((wstatus) & 0x7F) < 0x7F)
-#define WTERMSIG(wstatus)     ((wstatus) & 0x7F)
-#define WIFSTOPPED(wstatus)   (((wstatus) & 0xFF) == 0x7F)
-#define WSTOPSIG(wstatus)     (((wstatus) >> 8) & 0xFF)
-#define WIFCONTINUED(wstatus) ((wstatus) == 0xFFFF)
+/* waitpid, wait4 and waitid. */
+#include <sys/wait.h>
 
 extern void    _exit(int status) __attribute__((noreturn));
 

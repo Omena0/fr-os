@@ -222,6 +222,12 @@ static long sc_wait4(struct syscall_regs *r)
     return sys_wait4((s64)arg0(r), arg1(r), arg2(r), arg3(r));
 }
 
+static long sc_waitid(struct syscall_regs *r)
+{
+    return sys_waitid((s64)(s32)arg0(r), (s64)(s32)arg1(r), arg2(r),
+                      (u64)(u32)arg3(r));
+}
+
 static long sc_sched_yield(struct syscall_regs *r)
 {
     UNUSED(r);
@@ -3485,6 +3491,7 @@ void syscall_init(void)
     syscall_table[SYS_exit] = sc_exit;
     syscall_table[SYS_exit_group] = sc_exit_group;
     syscall_table[SYS_wait4] = sc_wait4;
+    syscall_table[SYS_waitid] = sc_waitid;
     syscall_table[SYS_getpid] = sc_getpid;
     syscall_table[SYS_getppid] = sc_getppid;
     syscall_table[SYS_gettid] = sc_gettid;

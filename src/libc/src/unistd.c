@@ -70,6 +70,8 @@ extern pid_t sys_setsid(void);
 extern int sys_execve(const char *path, char *const argv[], char *const envp[]);
 extern pid_t sys_fork(void);
 extern pid_t sys_wait4(pid_t pid, int *wstatus, int options, void *rusage);
+extern int sys_waitid(int idtype, unsigned int id, struct siginfo_t *infop,
+                      int options);
 extern uid_t sys_getuid(void);
 extern uid_t sys_geteuid(void);
 extern gid_t sys_getgid(void);
@@ -99,8 +101,6 @@ extern void __libc_init(void);
 /* Reset allocator state after fork */
 extern void __malloc_fork_child(void);
 
-/* Forward declare wait4 for waitpid */
-pid_t wait4(pid_t pid, int *wstatus, int options, void *rusage);
 
 /* -------------------------- basic I/O wrappers ----------------------------- */
 
@@ -357,6 +357,11 @@ pid_t waitpid(pid_t pid, int *wstatus, int options)
 pid_t wait4(pid_t pid, int *wstatus, int options, void *rusage)
 {
     return sys_wait4(pid, wstatus, options, rusage);
+}
+
+int waitid(idtype_t idtype, id_t id, struct siginfo_t *infop, int options)
+{
+    return sys_waitid(idtype, id, infop, options);
 }
 
 void _exit(int status)

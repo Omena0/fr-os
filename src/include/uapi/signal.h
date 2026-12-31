@@ -102,17 +102,28 @@ typedef struct sigaltstack stack_t;
 #define SI_QUEUE    -1     /* rt_sigqueueinfo / sigqueue */
 #define SI_TKILL    -2     /* tkill(2) */
 
+/* si_code for SIGCHLD information, as waitid(2) returns it. */
+#define CLD_EXITED    1    /* si_status is the exit code */
+#define CLD_KILLED    2    /* si_status is the signal, here and below */
+#define CLD_DUMPED    3
+#define CLD_TRAPPED   4
+#define CLD_STOPPED   5
+#define CLD_CONTINUED 6
+
 struct siginfo_t {
     int      si_signo;   /* signal number */
     int      si_errno;   /* errno value, if any */
     int      si_code;    /* SI_USER / SI_QUEUE / SI_TKILL, or a fault code */
-    int      si_pid;     /* sending process id */
+    int      si_pid;     /* sending process id, or the child's */
     int      si_uid;     /* real uid of the sender */
     int      si_overrun; /* timer overrun count, unused here */
     union {
-        void *si_ptr;
-        int   si_int;
-    } si_value;          /* value carried by a queued signal */
+        union {
+            void *si_ptr;
+            int   si_int;
+        } si_value;      /* value carried by a queued signal */
+        int si_status;   /* SIGCHLD: exit code or signal, by si_code */
+    };
 };
 
 #endif /* UAPI_SIGNAL_H */

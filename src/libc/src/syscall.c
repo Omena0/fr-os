@@ -534,6 +534,12 @@ pid_t sys_fork(void)
     return (pid_t)check0(__syscall0(SYS_fork));
 }
 
+int sys_waitid(int idtype, unsigned int id, struct siginfo_t *infop, int options)
+{
+    return (int)check0(__syscall4(SYS_waitid, idtype, (long)id, (long)infop,
+                                  options));
+}
+
 pid_t sys_wait4(pid_t pid, int *wstatus, int options, void *rusage)
 {
     return (pid_t)check0(__syscall4(SYS_wait4, pid, (long)wstatus, options,

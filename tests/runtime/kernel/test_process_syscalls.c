@@ -22,11 +22,6 @@
 
 /* Do NOT redefine SYS_* macros - they come from the kernel ABI header already via <unistd.h> */
 
-/* wait.h macros - we can't include <sys/wait.h> because it conflicts with kernel headers */
-#define WIFEXITED(status)   (((status) & 0x7f) == 0)
-#define WEXITSTATUS(status) (((status) >> 8) & 0xff)
-#define WNOHANG             1
-
 /* signal.h macros - we can't include <signal.h> because it conflicts with kernel headers */
 #define SIGCHLD    17
 #define SIGUSR1    10
@@ -701,6 +696,85 @@ static int test_wait4_stop_continue(void) {
     return TEST_PASS;
 }
 
+static int test_waitid_exit(void) {
+    struct siginfo_t info;
+    pid_t pid = (pid_t)syscall1(SYS_fork, 0);
+
+    TEST_ASSERT(pid >= 0, "fork should not fail");
+    if (pid == 0)
+        syscall1(SYS_exit, 42);
+
+    /* WNOWAIT reports the exit and leaves it for the next call. */
+    memset(&info, 0xff, sizeof(info));
+    TEST_ASSERT_EQ(waitid(P_PID, pid, &info, WEXITED | WNOWAIT), 0,
+                   "waitid returns 0, not the pid");
+    TEST_ASSERT_EQ(info.si_signo, SIGCHLD, "si_signo");
+    TEST_ASSERT_EQ(info.si_code, CLD_EXITED, "si_code");
+    TEST_ASSERT_EQ(info.si_pid, pid, "si_pid");
+    TEST_ASSERT_EQ(info.si_status, 42, "si_status is the exit code");
+
+    /* An exited child can never stop, so this must not block. */
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_PID, pid, (long)&info, WSTOPPED),
+                   -ECHILD, "only exits are left to report");
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_PID, pid, 1, WEXITED), -EFAULT,
+                   "a bad pointer is EFAULT");
+
+    memset(&info, 0, sizeof(info));
+    TEST_ASSERT_EQ(waitid(P_ALL, 0, &info, WEXITED), 0,
+                   "neither of those consumed the child");
+    TEST_ASSERT_EQ(info.si_pid, pid, "it is still the same child");
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_PID, pid, (long)&info, WEXITED),
+                   -ECHILD, "now it is reaped");
+    return TEST_PASS;
+}
+
+static int test_waitid_signals(void) {
+    struct siginfo_t info;
+    pid_t pid = (pid_t)syscall1(SYS_fork, 0);
+
+    TEST_ASSERT(pid >= 0, "fork should not fail");
+    if (pid == 0) {
+        raise(SIGSTOP);
+        for (;;)
+            syscall1(SYS_sched_yield, 0);
+    }
+
+    TEST_ASSERT_EQ(waitid(P_PGID, 0, &info, WSTOPPED), 0,
+                   "group 0 is the caller's, which the child is in");
+    TEST_ASSERT_EQ(info.si_code, CLD_STOPPED, "the child stopped");
+    TEST_ASSERT_EQ(info.si_status, SIGSTOP, "by SIGSTOP");
+
+    memset(&info, 0xff, sizeof(info));
+    TEST_ASSERT_EQ(waitid(P_PID, pid, &info, WSTOPPED | WEXITED | WNOHANG), 0,
+                   "nothing more to report is success");
+    TEST_ASSERT_EQ(info.si_pid, 0, "with si_pid 0");
+
+    TEST_ASSERT_EQ(kill(pid, SIGCONT), 0, "SIGCONT should succeed");
+    TEST_ASSERT_EQ(waitid(P_PID, pid, &info, WCONTINUED), 0, "wait for it");
+    TEST_ASSERT_EQ(info.si_code, CLD_CONTINUED, "the child continued");
+    TEST_ASSERT_EQ(info.si_status, SIGCONT, "by SIGCONT");
+
+    TEST_ASSERT_EQ(kill(pid, SIGKILL), 0, "SIGKILL should succeed");
+    TEST_ASSERT_EQ(waitid(P_PID, pid, &info, WEXITED), 0, "wait for the end");
+    TEST_ASSERT_EQ(info.si_code, CLD_KILLED, "the child was killed");
+    TEST_ASSERT_EQ(info.si_status, SIGKILL, "by SIGKILL");
+    return TEST_PASS;
+}
+
+static int test_waitid_errors(void) {
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_ALL, 0, 0, WEXITED), -ECHILD,
+                   "no children");
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_ALL, 0, 0, WNOHANG), -EINVAL,
+                   "no event requested");
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_ALL, 0, 0, WEXITED | 0x100), -EINVAL,
+                   "unknown option");
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, 9, 0, 0, WEXITED), -EINVAL,
+                   "unknown idtype");
+    TEST_ASSERT_EQ(syscall4(SYS_waitid, P_PID, 0, 0, WEXITED), -EINVAL,
+                   "pid 0 names no child");
+    return TEST_PASS;
+}
+
 static int test_getpgrp_libc(void) {
     TEST_ASSERT_EQ(getpgrp(), getpgid(0), "getpgrp should equal getpgid(0)");
     TEST_ASSERT_EQ(getpgid(getpid()), getpgrp(), "getpgid of self should equal getpgrp");
@@ -1124,6 +1198,9 @@ struct test_suite test_process_syscalls = {
         { "sigaltstack_runs_on_alt", test_sigaltstack_runs_on_alt, false },
         { "siginfo_handlers", test_siginfo_handlers, false },
         { "wait4_stop_continue", test_wait4_stop_continue, false },
+        { "waitid_exit", test_waitid_exit, false },
+        { "waitid_signals", test_waitid_signals, false },
+        { "waitid_errors", test_waitid_errors, false },
         { "fork_pid_values", test_fork_pid_values, false },
         { "wait4_no_children", test_wait4_no_children, false },
         { "wait4_wrong_pid", test_wait4_wrong_pid, false },
@@ -1184,5 +1261,5 @@ struct test_suite test_process_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
     },
-    .num_cases = 67,
+    .num_cases = 70,
 };

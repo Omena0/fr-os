@@ -9,6 +9,7 @@
 | 2 | `sys_exit` | `void sys_exit(int status)` | Terminate the calling thread. |
 | 3 | `sys_exit_group` | `void sys_exit_group(int status)` | Terminate all threads in the calling process. |
 | 4 | `sys_wait4` | `pid_t sys_wait4(pid_t pid, int *wstatus, int options, struct rusage *ru)` | Wait for a child process to exit. |
+| 140 | `sys_waitid` | `int sys_waitid(int idtype, id_t id, siginfo_t *infop, int options)` | Wait for a child to exit, stop or continue, as chosen by `WEXITED`, `WSTOPPED` and `WCONTINUED`. `WNOWAIT` leaves the event for a later wait. |
 | 5 | `sys_getpid` | `pid_t sys_getpid(void)` | Return the calling process's PID. |
 | 6 | `sys_getppid` | `pid_t sys_getppid(void)` | Return the parent process's PID. |
 | 7 | `sys_gettid` | `tid_t sys_gettid(void)` | Return the calling thread's TID. |

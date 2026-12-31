@@ -37,6 +37,7 @@
 #include <vfs.h>
 #include <uapi/syscall.h>
 #include <uapi/errno.h>
+#include <uapi/wait.h>
 #include "console.h"
 
 KLOG_SUBSYSTEM("process");
@@ -563,253 +564,270 @@ __noreturn void sys_exit_group(int code)
 
 /* ---------------------------------------------------------------- wait ------ */
 
-/*
- * wait4's pid argument: > 0 names one child, 0 any child in the caller's
- * process group, -1 any child, and < -1 any child in the group -pid.
- */
-static bool child_matches(struct task *me, struct task *child, s64 pid)
+/* Which children a wait is for: a waitid(2) idtype and id. */
+struct wait_selector {
+    s64 idtype;
+    s64 id;
+};
+
+/* What a wait found. `child` is NULL if nothing happened (WNOHANG). */
+struct wait_event {
+    struct task *child;     /* referenced; released by wait_event_done() */
+    int code;               /* CLD_* */
+    int status;             /* exit code or signal, by `code` */
+    bool consumed;          /* the event will not be reported again */
+};
+
+static bool wait_selects(const struct wait_selector *sel,
+                         const struct task *child)
 {
-    if (pid > 0)
-        return (s64)child->pid == pid;
-    if (pid == 0)
-        return child->pgid == me->pgid;
-    if (pid < -1)
-        return (s64)child->pgid == -pid;
-    return true;
+    switch (sel->idtype) {
+    case P_PID:  return (s64)child->pid == sel->id;
+    case P_PGID: return (s64)child->pgid == sel->id;
+    default:     return true;
+    }
+}
+
+/* The event `c` has to report, or 0. Called with task_all_lock held. */
+static int wait_child_event(const struct task *c, u32 options, int *status)
+{
+    if (c->state == TASK_ZOMBIE) {
+        if (!(options & WEXITED))
+            return 0;
+        *status = c->term_signal ? (int)(c->term_signal & 0x7f)
+                                 : (c->exit_code & 0xff);
+        return c->term_signal ? CLD_KILLED : CLD_EXITED;
+    }
+    if (c->state == TASK_STOPPED) {
+        *status = (int)(c->stop_signal & 0x7f);
+        return (options & WSTOPPED) && !c->stop_reported ? CLD_STOPPED : 0;
+    }
+    *status = SIGCONT;
+    return (options & WCONTINUED) && c->continue_pending ? CLD_CONTINUED : 0;
 }
 
 /*
- * Does this process have any child that could ever match `pid`?
- *
- * The distinction matters because wait4 has two quite different "nothing to
- * do" answers. POSIX draws the line between them like this:
- *
- *   - the requested child does not exist at all -> ECHILD, immediately;
- *   - the requested child exists but has not exited yet -> block.
- *
- * A wait4(-1) from a process with no children at all is the first case, and
- * so is a wait4(specific_pid) for a pid that is not among the children --
- * including a pid that is not even a live process, which is what a caller
- * that mistyped a pid gets.
- *
- * The second case is the one that has to block. A child that exists and is
- * running will become a zombie when it exits, and task_exit_current() wakes
- * the parent then, so blocking is bounded by the child's own lifetime.
+ * Look for an event among the caller's children and, unless WNOWAIT is given,
+ * consume it: a zombie leaves the child list, a stop or a continue is latched so
+ * it is reported once. An exit beats a stop or a continue. Returns -ECHILD when
+ * no selected child could ever report one. Called with task_all_lock held.
  */
-static bool has_matching_child(struct task *me, s64 pid)
+static long wait_scan(struct task *me, const struct wait_selector *sel,
+                      u32 options, struct wait_event *ev)
 {
     struct list_head *pos;
-    bool found = false;
-    u64 flags = spinlock_irqsave(&task_all_lock);
+    bool eligible = false;
 
+    ev->child = NULL;
     list_for_each(pos, &me->children) {
         struct task *c = list_entry(pos, struct task, sibling);
+        int code, status;
 
-        if (child_matches(me, c, pid)) {
-            found = true;
+        if (!wait_selects(sel, c))
+            continue;
+        if (c->state != TASK_ZOMBIE || (options & WEXITED))
+            eligible = true;
+        code = wait_child_event(c, options, &status);
+        if (!code || (ev->child && c->state != TASK_ZOMBIE))
+            continue;
+        ev->child = c;
+        ev->code = code;
+        ev->status = status;
+        if (c->state == TASK_ZOMBIE)
             break;
-        }
     }
+    if (!ev->child)
+        return eligible ? 0 : -ECHILD;
 
-    spinlock_unlock_irqrestore(&task_all_lock, flags);
-    return found;
+    task_get(ev->child);
+    ev->consumed = !(options & WNOWAIT);
+    if (!ev->consumed)
+        return 0;
+    switch (ev->code) {
+    case CLD_STOPPED:
+        ev->child->stop_reported = true;
+        break;
+    case CLD_CONTINUED:
+        ev->child->continue_pending = false;
+        break;
+    default:
+        list_del_init(&ev->child->sibling);
+        ev->child->reaped = true;
+        break;
+    }
+    return 0;
 }
 
+/*
+ * Finish with an event. If it was `delivered`, a consumed zombie is freed;
+ * otherwise the event goes back, so a caller whose buffer turned bad does not
+ * lose the child's status.
+ */
+static void wait_event_done(struct task *me, struct wait_event *ev,
+                            bool delivered)
+{
+    bool exited = ev->code == CLD_EXITED || ev->code == CLD_KILLED;
+
+    if (ev->consumed && !delivered) {
+        u64 flags = spinlock_irqsave(&task_all_lock);
+
+        if (exited) {
+            ev->child->reaped = false;
+            list_add_tail(&ev->child->sibling, &me->children);
+        } else if (ev->code == CLD_STOPPED) {
+            ev->child->stop_reported = false;
+        } else {
+            ev->child->continue_pending = true;
+        }
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+    }
+    if (ev->consumed && delivered && exited)
+        task_put(ev->child);        /* the reference the child list held */
+    task_put(ev->child);
+}
+
+/* The body of wait4 and waitid: block until a selected child has an event. */
+static long wait_for_event(struct task *me, const struct wait_selector *sel,
+                           u32 options, struct wait_event *ev)
+{
+    for (;;) {
+        u64 flags = spinlock_irqsave(&task_all_lock);
+        long rc = wait_scan(me, sel, options, ev);
+
+        if (rc < 0 || ev->child || (options & WNOHANG)) {
+            spinlock_unlock_irqrestore(&task_all_lock, flags);
+            return rc;
+        }
+
+        /*
+         * Stay under task_all_lock until the task is off the run queue. A
+         * child that becomes a zombie between the scan and the block would
+         * wake a task that is still runnable (a no-op), and the parent would
+         * then block with nothing left to wake it. task_exit_current() takes
+         * the same lock before walking the children, so this closes the
+         * window.
+         *
+         * A pending, unblocked signal with an action interrupts the wait,
+         * exactly as it interrupts a nanosleep. Check after publishing the
+         * block: signal_send() wakes a TASK_BLOCKED task, so a signal that
+         * arrives in the window is either seen here or ends the sleep.
+         */
+        me->state = TASK_BLOCKED;
+        sched_remove(me);
+        if (signal_has_unblocked_action(me)) {
+            me->state = TASK_RUNNING;
+            spinlock_unlock_irqrestore(&task_all_lock, flags);
+            return -EINTR;
+        }
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        schedule();
+        if (signal_has_unblocked_action(me))
+            return -EINTR;
+    }
+}
+
+/* The status word wait4 stores, which the W* macros take apart. */
+static int wait_status_word(const struct wait_event *ev)
+{
+    switch (ev->code) {
+    case CLD_EXITED:  return ev->status << 8;
+    case CLD_KILLED:  return ev->status;
+    case CLD_STOPPED: return (ev->status << 8) | 0x7f;
+    default:          return 0xffff;            /* continued */
+    }
+}
+
+/* Fault a result buffer in before consuming an event for it. */
+static bool wait_buffer_ok(struct task *me, u64 user, size_t size)
+{
+    return !user ||
+           (me->mm && user_write_range_prepare(me->mm, user, size) == 0);
+}
+
+/*
+ * wait4's pid: > 0 names one child, 0 any child in the caller's process group,
+ * -1 any child, and < -1 any child in the group -pid.
+ */
 long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
 {
     struct task *me = current_task();
+    struct wait_selector sel = { P_ALL, 0 };
+    struct wait_event ev;
+    long rc;
 
     if (!me)
         return -ESRCH;
-    /*
-     * WUNTRACED and WCONTINUED are accepted but report nothing: there are no
-     * stopped or continued children, because job control does not exist yet.
-     */
-    if (options & ~(u64)WAIT_KNOWN_OPTS)
+    if (options & ~(u64)(WNOHANG | WUNTRACED | WCONTINUED))
         return -EINVAL;
-    klog_emit(KLOG_DEBUG, "process", "sys_wait4: called, pid=%ld me->pid=%ld", pid, (long)me->pid);
     if (rusage != 0)
         /* No accounting subsystem yet; claiming success would make a
          * caller believe it got zeros it never received. */
         return -ENOSYS;
-
-    /*
-     * The syscall ABI returns negative errno values. libc translates
-     * -ECHILD into the POSIX pair (-1, errno=ECHILD); the kernel must not
-     * write into an assumed TLS offset, which is linker-layout dependent
-     * and would also bypass libc's per-thread errno handling.
-     */
-    if (!has_matching_child(me, pid))
-        return -ECHILD;
-
-    /*
-     * Fault the status destination in before taking a zombie off the child
-     * list. A bad pointer must not consume the child's wait status.
-     */
-    if (wstatus &&
-        (!me->mm || user_write_range_prepare(me->mm, wstatus,
-                                             sizeof(int)) < 0))
+    if (!wait_buffer_ok(me, wstatus, sizeof(int)))
         return -EFAULT;
 
-    for (;;) {
-        struct task *reaped = NULL;
-        struct task *stopped = NULL;
-        struct task *continued = NULL;
-        int report_status = 0;
-        u32 report_pid = 0;
+    if (pid > 0)
+        sel = (struct wait_selector){ P_PID, pid };
+    else if (pid != -1)
+        sel = (struct wait_selector){ P_PGID, pid ? -pid : (s64)me->pgid };
 
-        u64 flags = spinlock_irqsave(&task_all_lock);
-        struct list_head *pos;
+    rc = wait_for_event(me, &sel, (u32)options | WEXITED, &ev);
+    if (rc < 0 || !ev.child)
+        return rc;
 
-        list_for_each(pos, &me->children) {
-            struct task *c = list_entry(pos, struct task, sibling);
+    int status = wait_status_word(&ev);
 
-            if (c->state != TASK_ZOMBIE)
-                continue;
-            if (!child_matches(me, c, pid))
-                continue;
-            list_del(&c->sibling);
-            list_init(&c->sibling);
-            c->reaped = true;
-            reaped = c;
-            break;
-        }
+    if (wstatus)
+        rc = copy_to_user(wstatus, &status, sizeof(status));
+    if (rc >= 0)
+        rc = (long)ev.child->pid;
+    klog_emit(KLOG_DEBUG, "process", "wait4: pid=%u status=%#x",
+              (unsigned)ev.child->pid, status);
+    wait_event_done(me, &ev, rc >= 0);
+    return rc;
+}
 
-        /* An exit beats a stop or a continue: report a zombie first. Only when
-         * no child is ready to reap, report a WUNTRACED stop or a WCONTINUED
-         * resume. These do not remove the child; they latch the event so it is
-         * reported once per stop/continue. */
-        if (!reaped) {
-            list_for_each(pos, &me->children) {
-                struct task *c = list_entry(pos, struct task, sibling);
+/* waitid(2). With WNOHANG and nothing to report, the information is all zero,
+ * so si_pid tells the two outcomes apart. */
+long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options)
+{
+    const u32 events = WEXITED | WSTOPPED | WCONTINUED;
+    struct task *me = current_task();
+    struct wait_selector sel = { idtype, id };
+    struct wait_event ev;
+    struct siginfo_t info;
+    long rc;
 
-                if (!child_matches(me, c, pid))
-                    continue;
-                if ((options & WUNTRACED) && c->state == TASK_STOPPED &&
-                    !c->stop_reported) {
-                    c->stop_reported = true;
-                    report_status = ((c->stop_signal & 0x7f) << 8) | 0x7f;
-                    report_pid = (u32)c->pid;
-                    stopped = c;
-                    break;
-                }
-                if ((options & WCONTINUED) && c->continue_pending &&
-                    c->state != TASK_STOPPED && c->state != TASK_ZOMBIE) {
-                    c->continue_pending = false;
-                    report_status = 0xffff;
-                    report_pid = (u32)c->pid;
-                    continued = c;
-                    break;
-                }
-            }
-        }
-        /*
-         * Stay under task_all_lock until the task is off the run queue. A
-         * child that becomes a zombie between the scan above and
-         * sched_block_current() would wake a task that is still runnable
-         * (a no-op), and the parent would then block with nothing left to
-         * wake it. task_exit_current() takes the same lock before walking
-         * the children, so this closes the window.
-         */
-        if (!reaped && !stopped && !continued && !(options & WNOHANG)) {
-            /*
-             * A pending, unblocked signal with an action interrupts the
-             * wait, exactly as it interrupts a nanosleep. Check before and
-             * again after publishing the block so a signal that arrives in
-             * that window cannot be lost: signal_send() wakes a TASK_BLOCKED
-             * task, so if the signal won the race the state below is set and
-             * the pending bit is already visible here, so we never actually
-             * sleep.
-             */
-            me->state = TASK_BLOCKED;
-            sched_remove(me);
-            if (signal_has_unblocked_action(me)) {
-                me->state = TASK_RUNNING;
-                spinlock_unlock_irqrestore(&task_all_lock, flags);
-                return -EINTR;
-            }
-            spinlock_unlock_irqrestore(&task_all_lock, flags);
-            klog_emit(KLOG_DEBUG, "process", "wait4: blocking, pid=%li child_pid=%ld",
-                      pid, (long)me->pid);
-            schedule();
-            klog_emit(KLOG_DEBUG, "process", "wait4: unblocked");
-            if (signal_has_unblocked_action(me))
-                return -EINTR;
-            continue;
-        }
-        spinlock_unlock_irqrestore(&task_all_lock, flags);
+    if (!me)
+        return -ESRCH;
+    if ((options & ~(u64)(events | WNOHANG | WNOWAIT)) || !(options & events))
+        return -EINVAL;
+    if (idtype != P_ALL && idtype != P_PID && idtype != P_PGID)
+        return -EINVAL;
+    if (idtype != P_ALL && (id < 0 || (id == 0 && idtype == P_PID)))
+        return -EINVAL;
+    if (idtype == P_PGID && id == 0)
+        sel.id = (s64)me->pgid;
+    if (!wait_buffer_ok(me, infop, sizeof(info)))
+        return -EFAULT;
 
-        if (stopped || continued) {
-            /* WUNTRACED (stop) or WCONTINUED (resume) report. The child is
-             * not reaped; only its event is latched, so the next stop/continue
-             * is reported again. */
-            int status = report_status;
-            u32 rp = report_pid;
+    rc = wait_for_event(me, &sel, (u32)options, &ev);
+    if (rc < 0)
+        return rc;
 
-            if (wstatus) {
-                long rc = copy_to_user(wstatus, &status, sizeof(status));
-
-                if (rc < 0) {
-                    u64 restore_flags = spinlock_irqsave(&task_all_lock);
-
-                    if (stopped)
-                        stopped->stop_reported = false;
-                    else
-                        continued->continue_pending = true;
-                    spinlock_unlock_irqrestore(&task_all_lock, restore_flags);
-                    return rc;
-                }
-            }
-            klog_emit(KLOG_DEBUG, "process",
-                      "sys_wait4: reported pid=%u status=%#x %s",
-                      rp, status, stopped ? "stopped" : "continued");
-            return (long)rp;
-        }
-
-        if (reaped) {
-            /*
-             * POSIX wait status for a normal exit: the low byte is
-             * the exit code and the next says "exited normally",
-             * which is what every libc's WIFEXITED looks for.
-             */
-            /*
-             * A process killed by a signal reports the signal in the low
-             * seven bits and no exit code, which is what WIFSIGNALED and
-             * WTERMSIG read. Otherwise the exit code goes in the next byte.
-             */
-            int status = reaped->term_signal
-                ? (reaped->term_signal & 0x7f)
-                : ((reaped->exit_code & 0xff) << 8);
-            u32 rp = (u32)reaped->pid;
-
-            if (wstatus) {
-                long rc = copy_to_user(wstatus, &status,
-                               sizeof(status));
-
-                if (rc < 0) {
-                    /*
-                     * Another thread may have changed the mapping after
-                     * user_write_range_prepare(). Put the zombie back so an
-                     * EFAULT does not reap it or strand its parent reference.
-                     */
-                    u64 restore_flags = spinlock_irqsave(&task_all_lock);
-                    reaped->reaped = false;
-                    list_add_tail(&reaped->sibling, &me->children);
-                    spinlock_unlock_irqrestore(&task_all_lock, restore_flags);
-                    return rc;
-                }
-            }
-            klog_emit(KLOG_DEBUG, "process",
-                  "sys_wait4: reaped pid=%u status=%#x wstatus=%p rp=%u",
-                  (unsigned)reaped->pid, status, (void *)(intptr_t)wstatus,
-                  (unsigned)rp);
-            task_put(reaped);
-            return (long)rp;
-        }
-
-        if (options & WNOHANG)
-            return 0;
+    memset(&info, 0, sizeof(info));
+    if (ev.child) {
+        info.si_signo = SIGCHLD;
+        info.si_code = ev.code;
+        info.si_pid = (int)ev.child->pid;
+        info.si_uid = (int)ev.child->cred.uid;
+        info.si_status = ev.status;
     }
+    if (infop)
+        rc = copy_to_user(infop, &info, sizeof(info));
+    if (ev.child)
+        wait_event_done(me, &ev, rc >= 0);
+    return rc < 0 ? rc : 0;
 }
 
 /* ---------------------------------------------------------------- fork ------ */

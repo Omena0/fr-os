@@ -246,6 +246,8 @@ struct iovec {
 #define SYS_timerfd_settime 137u
 #define SYS_timerfd_gettime 138u
 #define SYS_signalfd4     139u
+/* A process call; its own range (0-31) is full. */
+#define SYS_waitid        140u
 
 /* Sockets. */
 #define SYS_socket      160u

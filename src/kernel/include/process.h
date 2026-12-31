@@ -146,11 +146,8 @@ __noreturn void sys_exit_group(int code);
 /* wait4(2). Returns the reaped pid, or a negative errno. */
 long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage);
 
-/* wait4 options. */
-#define WNOHANG 1
-#define WUNTRACED 2
-#define WCONTINUED 8
-#define WAIT_KNOWN_OPTS (WNOHANG | WUNTRACED | WCONTINUED)
+/* waitid(2). Returns 0, or a negative errno. `infop` may be 0. */
+long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options);
 
 /*
  * fork(2): a full page-table copy (see the trade-off note in process.c).
