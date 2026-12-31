@@ -266,7 +266,56 @@ u64 tty_write_dropped(void)
 static struct task *tty_waiter;
 
 /*
+ * Canonical input state. Bytes are moved from the input ring into canon_buf by
+ * the reader, under in_lock. canon_buf holds the editing line followed by
+ * committed bytes: the first canon_commit bytes are complete lines (or the part
+ * of one a reader took early) and may be read; the rest is still being typed.
+ * canon_eof records a VEOF typed on an empty line, which the next read reports
+ * as end of file.
+ */
+#define TTY_CANON_CAP 256
+static u8 canon_buf[TTY_CANON_CAP];
+static size_t canon_len;
+static size_t canon_commit;
+static bool canon_eof;
+
+static void canon_reset(void)
+{
+    canon_len = 0;
+    canon_commit = 0;
+    canon_eof = false;
+}
+
+/* Discard everything typed and not read. Runs under in_lock. */
+static void tty_flush_input(void)
+{
+    in_ring.head = 0;
+    in_ring.tail = 0;
+    in_ring.count = 0;
+    canon_reset();
+}
+
+/* The signal a typed byte stands for, or 0 if it is ordinary input. */
+static int tty_isig_signal(u8 c, const struct termios *t)
+{
+    if (!(t->c_lflag & ISIG))
+        return 0;
+    if (c == t->c_cc[VINTR])
+        return SIGINT;
+    if (c == t->c_cc[VQUIT])
+        return SIGQUIT;
+    if (c == t->c_cc[VSUSP])
+        return SIGTSTP;
+    return 0;
+}
+
+/*
  * Push one byte of input, and wake the reader waiting for it.
+ *
+ * With ISIG, a signal character is not input: it discards what was typed before
+ * it and signals the foreground process group, or the waiting reader's group
+ * when none has been set. Doing that here and not in read() is what lets ^C
+ * reach a program that never reads.
  *
  * Called from the keyboard interrupt and from the COM1 receive interrupt, both
  * of which run with interrupts already off, so the only contention is with a
@@ -290,6 +339,18 @@ void tty_in_push(char c)
 {
     struct task *wake = NULL;
     u64 flags = spinlock_irqsave(&in_lock);
+    int sig = tty_isig_signal((u8)c, &tty_term);
+
+    if (sig) {
+        u32 pgrp = tty_fg_pgrp_id ? (u32)tty_fg_pgrp_id
+                                  : tty_waiter ? tty_waiter->pgid : 0;
+
+        tty_flush_input();
+        spinlock_unlock_irqrestore(&in_lock, flags);
+        if (pgrp)
+            signal_group(pgrp, sig);
+        return;
+    }
 
     /*
      * No logging from here. This runs on every keystroke inside an interrupt
@@ -315,12 +376,8 @@ void tty_in_push(char c)
         task_put(wake);
     }
 
-    /*
-     * No echo here. Input echo belongs to whoever owns the line discipline:
-     * init's REPL needs to place a cursor, insert in the middle of the line
-     * and redraw, and a game polls keys without wanting them printed over its
-     * screen. Echoing here made both impossible (and double-echoed the REPL).
-     */
+    /* No echo here: the line discipline does it when the byte is read, because
+     * the console lock cannot be taken from an interrupt handler. */
 }
 
 /*
@@ -452,31 +509,10 @@ static void com1_irq(struct interrupt_frame *frame)
     }
 }
 
-/*
- * Canonical input state. Bytes are moved from the input ring into canon_buf by
- * the reader, under in_lock. canon_buf holds the editing line followed by
- * committed bytes: the first canon_commit bytes are complete lines (or the part
- * of one a reader took early) and may be read; the rest is still being typed.
- * canon_eof records a VEOF typed on an empty line, which the next read reports
- * as end of file.
- */
-#define TTY_CANON_CAP 256
-static u8 canon_buf[TTY_CANON_CAP];
-static size_t canon_len;
-static size_t canon_commit;
-static bool canon_eof;
-
 /* Maximum bytes moved from the ring per lock hold, and the echo a single
  * byte can produce (erase is "\b \b"), bounding the echo buffer. */
 #define TTY_CANON_BATCH 64
 #define TTY_ECHO_CAP   (TTY_CANON_BATCH * 3)
-
-static void canon_reset(void)
-{
-    canon_len = 0;
-    canon_commit = 0;
-    canon_eof = false;
-}
 
 /* c_iflag translation, which applies in both modes. */
 static u8 tty_input_map(u8 c, const struct termios *t)
@@ -543,50 +579,12 @@ static void canon_feed(u8 c, const struct termios *t, u8 *echo, size_t *elen)
 }
 
 /*
- * When ISIG is set, a byte equal to the interrupt/quit/suspend control
- * character raises a signal to the foreground process group instead of being
- * read as data. Returns the signal to raise, or 0 if `c` is ordinary input.
- */
-static int tty_isig_signal(u8 c, const struct termios *t)
-{
-    if (!(t->c_lflag & ISIG))
-        return 0;
-    if (c == t->c_cc[VINTR])
-        return SIGINT;
-    if (c == t->c_cc[VQUIT])
-        return SIGQUIT;
-    if (c == t->c_cc[VSUSP])
-        return SIGTSTP;
-    return 0;
-}
-
-/*
- * Raise `sig` for the terminal's foreground process group (or the reading
- * task's own group when none has been configured). Called from process-ish
- * context (a read syscall), never from an interrupt.
- */
-static void tty_raise_signal(int sig)
-{
-    struct task *me = current_task();
-    int pg = tty_fg_pgrp();
-
-    if (!sig)
-        return;
-    if (pg == 0 && me)
-        pg = (int)me->pgid;
-    if (pg > 0)
-        signal_group((u32)pg, sig);
-}
-
-/*
  * Sleep until input arrives, a signal needs handling, or `ns` passes (0 means
  * no time limit). Called with in_lock held, which it releases: publishing the
  * waiter and leaving the run queue under the lock that tty_in_push() takes is
  * what makes a byte arriving in between wake this task and not get lost.
  *
- * A signal that is already pending is reported at once. The reader itself
- * raises one when it finds a signal character, and nothing would wake it for
- * that one. Returns 0 or -EINTR; the caller looks at the ring again either way.
+ * A signal that is already pending is reported at once. Returns 0 or -EINTR; the caller looks at the ring again either way.
  */
 static int tty_wait_unlock(struct task *me, u64 ns, u64 flags)
 {
@@ -612,13 +610,11 @@ static int tty_wait_unlock(struct task *me, u64 ns, u64 flags)
     return signal_has_unblocked_action(me) ? -EINTR : 0;
 }
 
-/* Take buffered input through the line discipline until a signal character, a
- * full echo buffer or the end of the input. Returns the signal to raise, or 0.
- * Runs under in_lock. */
-static int canon_pump(u8 *echo, size_t *elen)
+/* Take buffered input through the line discipline until the echo buffer is full
+ * or the input ends. Runs under in_lock. */
+static void canon_pump(u8 *echo, size_t *elen)
 {
     for (size_t i = 0; i < TTY_CANON_BATCH; i++) {
-        int sig;
         u8 c;
 
         /* A complete line is waiting and there is no room after it: leave the
@@ -627,20 +623,14 @@ static int canon_pump(u8 *echo, size_t *elen)
             break;
         if (ring_pop(&in_ring, &c, 1) == 0)
             break;
-        sig = tty_isig_signal(c, &tty_term);
-        if (sig) {
-            canon_reset();
-            return sig;
-        }
         canon_feed(tty_input_map(c, &tty_term), &tty_term, echo, elen);
     }
-    return 0;
 }
 
 /*
- * Bring canon_buf up to date with the input ring. Echo and signals are produced
- * with in_lock dropped, and the ring is then looked at again. Returns with
- * in_lock held and its saved flags as the result.
+ * Bring canon_buf up to date with the input ring. Echo is written with in_lock
+ * dropped, and the ring is then looked at again. Returns with in_lock held and
+ * its saved flags as the result.
  */
 static u64 canon_settle_lock(void)
 {
@@ -648,13 +638,12 @@ static u64 canon_settle_lock(void)
         u8 echo[TTY_ECHO_CAP];
         size_t elen = 0;
         u64 flags = spinlock_irqsave(&in_lock);
-        int sig = canon_pump(echo, &elen);
 
-        if (!sig && !elen)
+        canon_pump(echo, &elen);
+        if (!elen)
             return flags;
         spinlock_unlock_irqrestore(&in_lock, flags);
         tty_write((const char *)echo, elen);
-        tty_raise_signal(sig);
     }
 }
 
@@ -713,26 +702,6 @@ static ssize_t tty_read_canon(char *buf, size_t count, struct task *me)
     }
 }
 
-/* Apply the raw-mode input flags to bytes just taken from the ring, in place.
- * Signal characters are removed and raised, the rest is echoed. Called without
- * in_lock. Returns how many bytes are left. */
-static size_t tty_raw_process(char *buf, size_t n, const struct termios *t)
-{
-    size_t out = 0;
-
-    for (size_t i = 0; i < n; i++) {
-        int sig = tty_isig_signal((u8)buf[i], t);
-
-        if (sig)
-            tty_raise_signal(sig);
-        else
-            buf[out++] = (char)tty_input_map((u8)buf[i], t);
-    }
-    if (t->c_lflag & ECHO)
-        tty_write(buf, out);
-    return out;
-}
-
 /* VTIME counts tenths of a second. */
 #define TTY_VTIME_NS 100000000ULL
 
@@ -773,10 +742,14 @@ static ssize_t tty_read_raw(char *buf, size_t count, struct task *me,
         n = ring_pop(&in_ring, (u8 *)buf + got, count - got);
         if (n) {
             spinlock_unlock_irqrestore(&in_lock, flags);
-            got += tty_raw_process(buf + got, n, t);
+            for (size_t i = got; i < got + n; i++)
+                buf[i] = (char)tty_input_map((u8)buf[i], t);
+            if (t->c_lflag & ECHO)
+                tty_write(buf + got, n);
+            got += n;
             if (got >= want)
                 return (ssize_t)got;
-            if (t->c_cc[VMIN] && vtime && got)
+            if (t->c_cc[VMIN] && vtime)
                 deadline = sched_now_ns() + vtime;
             continue;
         }
@@ -918,12 +891,8 @@ void tty_termios_set(const struct termios *t, bool flush_input)
     if (!(t->c_lflag & ICANON) && canon_len)
         canon_to_ring();
     tty_term = *t;
-    if (flush_input) {
-        in_ring.head = 0;
-        in_ring.tail = 0;
-        in_ring.count = 0;
-        canon_reset();
-    }
+    if (flush_input)
+        tty_flush_input();
     spinlock_unlock_irqrestore(&in_lock, flags);
 }
 

@@ -10,12 +10,15 @@
 - A canonical read returns one line at a time, also when several are waiting.
 - `poll`, `select` and `epoll` see a finished line in canonical mode before anything has read it.
 - A read with `O_NONBLOCK` and no input fails with `EAGAIN`. It used to return 0, which means end of file.
-- `^C` that was typed before a read started interrupts it at once.
+- `^C`, `^\` and `^Z` act when they are typed, so they also reach a program that never reads the terminal.
 - Added the `TIOCSTI` ioctl, which types a byte into the terminal.
 
 ### Kernel Fixes
 
 - The bootloader read the wrong sectors when the kernel file was larger than 472 KiB, and the system reset during boot.
+- Continuing a stopped process group with `kill(-pgrp, SIGCONT)` no longer hangs the system.
+- `nanosleep` no longer returns early when a child process exits.
+- `poll`, `select`, `epoll` and `eventfd` no longer fail with `EINTR` because of a signal that is blocked or ignored.
 - The console works without its text buffer. It used to write outside the framebuffer when that allocation failed.
 
 ## 0A

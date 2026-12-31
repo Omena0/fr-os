@@ -258,6 +258,12 @@ this pattern.
 link-time assert, not a guideline. Keep roughly 16 KiB of headroom. Do not add
 large static per-CPU arrays. A 1.27 MiB magazine array was once the cause.
 
+**Sleeping and waking.** Any task may be woken for a reason it did not wait for, for
+example by a child that exits. A blocking call has to check its own condition
+again after it wakes. `task_all_lock` is not recursive: while you hold it, do not
+call anything that looks a task up (`task_find_by_pid`) or sends a signal with
+`signal_send`.
+
 **Logging.** Use `klog` with a `KLOG_SUBSYSTEM` name per file. Levels run from
 DEBUG to FATAL. Do not log from interrupt handlers: a full input ring must not
 recurse into the console. For boot-critical messages write to serial directly,
@@ -300,9 +306,8 @@ offsets, not all of them.
   group exit first: a preempted thread can be torn down while it holds one.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- Terminal signal characters (`^C`) are recognised when someone reads or polls the
-  terminal, not when they are typed. A program that does neither cannot be
-  interrupted.
+- Signals are per thread. A process has no shared pending set, a group signal reaches
+  every thread, and a fatal signal ends only the thread that takes it.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
 - The guest's serial output occasionally repeats one character (seen as
   `prrogram`, `exiteed`, `Helllo, World!`). It is intermittent, appears in libc

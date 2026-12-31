@@ -70,10 +70,10 @@ static volatile u64 global_count;
  * `global_queue` does not splice it out of that list. `global_queue` is left
  * holding a pointer to a node whose prev/next now belong to a different list,
  * and both lists are corrupt from that instant: a later `global_pop()` walks
- * out of the migration list and into a run queue. Symmetrically, `global_push()`
+ * out of the migration list and into a run queue. Symmetrically, `global_push_locked()`
  * linking a node a run queue already owns corrupts the run queue the same way.
  *
- * So both paths into a list go through here or through `global_push()`, and
+ * So both paths into a list go through here or through `global_push_locked()`, and
  * each refuses a node that is already linked. That makes the invariant
  * structural: there is no sequence of calls that gives one task two owners.
  *
@@ -725,14 +725,6 @@ static void global_push_locked(struct task *t)
     global_count++;
 }
 
-static void global_push(struct task *t)
-{
-    u64 flags = spinlock_irqsave(&global_lock);
-
-    global_push_locked(t);
-    spinlock_unlock_irqrestore(&global_lock, flags);
-}
-
 /*
  * Claim one *runnable* task from the migration list, or NULL.
  *
@@ -1320,8 +1312,8 @@ void schedule(void)
     if (__atomic_load_n(&this_cpu()->preempt_count, __ATOMIC_ACQUIRE) != 0)
         return;
 
-	rq = sched_runqueues[this_cpu_id()];
-	prev = current_task();
+    rq = sched_runqueues[this_cpu_id()];
+    prev = current_task();
     if (!rq || !prev)
         panic("schedule() before the scheduler was initialised");
 
@@ -1354,39 +1346,39 @@ void schedule(void)
 
     if (!next) {
         /* The running task stays off-queue when there is no competitor. */
-		klog_emit(KLOG_DEBUG, "sched", "schedule: no next, prev pid=%u state=%d on_rq=%d det=%d",
-			  prev->pid, (int)prev->state, (int)prev->on_rq, (int)prev->detached);
-		if (prev->state == TASK_RUNNING && !prev->detached &&
+        klog_emit(KLOG_DEBUG, "sched", "schedule: no next, prev pid=%u state=%d on_rq=%d det=%d",
+              prev->pid, (int)prev->state, (int)prev->on_rq, (int)prev->detached);
+        if (prev->state == TASK_RUNNING && !prev->detached &&
             !task_is_idle(prev))
-			return;
-		/* The idle task keeps the CPU: it is the one thing that is
-		 * runnable when nothing is, so returning here drops it back
-		 * into its own hlt loop. */
-		if (task_is_idle(prev))
-			return;
-		/*
-		 * A task that *blocked* is a different case and must not take
-		 * that return either. It is TASK_BLOCKED and off the queue, so
-		 * returning would resume the syscall that just asked to sleep
-		 * and spin it against an empty queue until an interrupt
-		 * happens to fire. Hand it the CPU to the idle task instead;
-		 * the wakeup that unblocks this task is what switches back.
-		 *
-		 * A stopped task (job control) is the same situation: the stop
-		 * must take the task off the CPU for the full SIGSTOP/SIGCONT
-		 * interval, and returning here would let the stopped task keep
-		 * running to its exit instead.
-		 *
-		 * A resumed task returns from context_switch() below; it does not
-		 * come through this no-next path.
-		 */
-		if (prev->state != TASK_BLOCKED && prev->state != TASK_STOPPED)
-			return;
-		klog_emit(KLOG_DEBUG, "sched",
-			  "schedule: blocked prev pid=%u yields cpu to idle",
-			  prev->pid);
-		next = rq->idle;
-	}
+            return;
+        /* The idle task keeps the CPU: it is the one thing that is
+         * runnable when nothing is, so returning here drops it back
+         * into its own hlt loop. */
+        if (task_is_idle(prev))
+            return;
+        /*
+         * A task that *blocked* is a different case and must not take
+         * that return either. It is TASK_BLOCKED and off the queue, so
+         * returning would resume the syscall that just asked to sleep
+         * and spin it against an empty queue until an interrupt
+         * happens to fire. Hand it the CPU to the idle task instead;
+         * the wakeup that unblocks this task is what switches back.
+         *
+         * A stopped task (job control) is the same situation: the stop
+         * must take the task off the CPU for the full SIGSTOP/SIGCONT
+         * interval, and returning here would let the stopped task keep
+         * running to its exit instead.
+         *
+         * A resumed task returns from context_switch() below; it does not
+         * come through this no-next path.
+         */
+        if (prev->state != TASK_BLOCKED && prev->state != TASK_STOPPED)
+            return;
+        klog_emit(KLOG_DEBUG, "sched",
+              "schedule: blocked prev pid=%u yields cpu to idle",
+              prev->pid);
+        next = rq->idle;
+    }
 
     klog_emit(KLOG_DEBUG, "sched", "schedule: switching from pid=%u to pid=%u",
           prev->pid, next->pid);
@@ -1763,24 +1755,32 @@ void sched_finish_sleep_current(void)
 static int sched_sleep_ns_common(u64 ns, bool interruptible)
 {
     struct task *t = current_task();
-    u64 flags;
+    u64 until = sched_now_ns() + ns;
+    u64 now;
 
     if (!t)
         return 0;
 
-    /* Check while holding the sleep-list lock. A sender that queues a signal
-     * after this check blocks on the same lock and removes the timer after the
-     * task has published its sleeping state. */
-    flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
-    if (interruptible && signal_has_unblocked_action(t)) {
-        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
-        return 1;
-    }
-    sched_queue_sleep_locked(t, ns);
-    spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+    /* A child that exits, among others, wakes a blocked parent without knowing
+     * what it is blocked on. Go back to sleep until the time has passed. */
+    do {
+        u64 flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
 
-    schedule();
-    sched_finish_sleep_current();
+        /* Check while holding the sleep-list lock. A sender that queues a
+         * signal after this check blocks on the same lock and removes the timer
+         * after the task has published its sleeping state. */
+        if (interruptible && signal_has_unblocked_action(t)) {
+            spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+            return 1;
+        }
+        now = sched_now_ns();
+        sched_queue_sleep_locked(t, until > now ? until - now : 0);
+        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+
+        schedule();
+        sched_finish_sleep_current();
+    } while (sched_now_ns() < until);
+
     return interruptible && signal_has_unblocked_action(t) ? 1 : 0;
 }
 

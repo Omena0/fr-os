@@ -191,53 +191,59 @@ static __noreturn void sig_terminate(struct task *t, int sig)
     task_exit_current(0);
 }
 
-void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
+/*
+ * A stopped task cannot run delivery, so the signals that must act on it now
+ * have to reach it: SIGCONT resumes it (and is then delivered for its handler,
+ * or discarded by the default action), and SIGKILL wakes it so that delivery can
+ * terminate it. A parent blocked in wait4 is woken to report the change.
+ *
+ * Returns false if this does not apply to `sig` or to the state `t` is in. The
+ * caller holds task_all_lock, which keeps t->parent alive.
+ */
+static bool signal_resume_locked(struct task *t, int sig)
 {
-    if (!t || !sig_in_range(sig))
+    struct task *parent = t->parent;
+
+    if ((sig != SIGCONT && sig != SIGKILL) ||
+        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_STOPPED)
+        return false;
+
+    if (sig == SIGCONT) {
+        /* Continue discards pending stop signals, as POSIX requires. */
+        __atomic_fetch_and(&t->sig_pending,
+                           ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
+                             SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)),
+                           __ATOMIC_SEQ_CST);
+        t->stop_signal = 0;
+        t->continue_pending = true;
+    }
+    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    sched_wake(t);
+    if (parent && parent != t &&
+        __atomic_load_n(&parent->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED)
+        sched_wake(parent);
+    return true;
+}
+
+/* Wake a task out of a blocking call if it has a signal to act on. The call
+ * looks at its own condition again, so a wake that was not needed is harmless. */
+static void signal_wake(struct task *t)
+{
+    if (!signal_has_unblocked_action(t))
         return;
-    /* Record the sender for SA_SIGINFO before anything can clear the pending
-     * bit: delivery reads si_pid/si_uid from these slots. */
+    if (t->sleeping)
+        sched_interrupt_sleep(t);
+    else if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED)
+        sched_wake(t);
+}
+
+/* Make `sig` pending on `t` and record who sent it. */
+static void signal_queue(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
+{
+    /* Delivery reads si_pid and si_uid from these slots, so they come before
+     * the pending bit. */
     __atomic_store_n(&t->sig_sender_pid[sig], sender_pid, __ATOMIC_RELEASE);
     __atomic_store_n(&t->sig_sender_uid[sig], sender_uid, __ATOMIC_RELEASE);
-
-    /* A stopped task cannot run delivery, so signals that must act on it now
-     * have to reach it: SIGCONT resumes it (and is then delivered for its
-     * handler, or discarded by the default action), and SIGKILL wakes it so
-     * delivery can terminate it. */
-    if ((sig == SIGCONT || sig == SIGKILL) &&
-        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED) {
-        int wake_parent = 0;
-
-        if (sig == SIGCONT) {
-            /* Continue discards pending stop signals, as POSIX requires. */
-            __atomic_fetch_and(&t->sig_pending,
-                               ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
-                                 SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)),
-                               __ATOMIC_SEQ_CST);
-            t->stop_signal = 0;
-            t->continue_pending = true;
-        }
-        if (t->parent && t->parent != t) {
-            struct task *p = task_find_by_pid(t->parent->pid);
-
-            if (p) {
-                if (p->state == TASK_BLOCKED)
-                    wake_parent = 1;
-                task_put(p);
-            }
-        }
-        __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
-        sched_wake(t);
-        if (wake_parent && t->parent && t->parent != t) {
-            struct task *p = task_find_by_pid(t->parent->pid);
-
-            if (p) {
-                sched_wake(p);
-                task_put(p);
-            }
-        }
-        return;
-    }
 
     /* Real-time signals are queued so each send delivers once with the value
      * the sender carried. A standard signal coalesces to one pending bit. */
@@ -250,23 +256,36 @@ void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
         si.si_pid = (int)sender_pid;
         si.si_uid = (int)sender_uid;
         if (sigrt_push(t, sig, &si) == 0)
-            goto woken;
+            return;
     }
-
     __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+}
 
-woken:
-    if (signal_has_unblocked_action(t)) {
-        if (t->sleeping) {
-            sched_interrupt_sleep(t);
-        } else if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED) {
-            /* A syscall blocked without a sleep slot (wait4, a tty read)
-             * must be woken so it can check the pending signal and return
-             * EINTR. The task re-checks its own wait condition after a
-             * spurious wake, so waking it here cannot lose an event. */
-            sched_wake(t);
-        }
+/* Send to a task while task_all_lock is held, as a walk over all tasks does. */
+static void signal_send_locked(struct task *t, int sig, u32 sender_pid,
+                               u32 sender_uid)
+{
+    signal_queue(t, sig, sender_pid, sender_uid);
+    if (!signal_resume_locked(t, sig))
+        signal_wake(t);
+}
+
+/* Send to a task the caller holds a reference to. Takes task_all_lock. */
+void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
+{
+    if (!t || !sig_in_range(sig))
+        return;
+
+    signal_queue(t, sig, sender_pid, sender_uid);
+    if (sig == SIGCONT || sig == SIGKILL) {
+        u64 flags = spinlock_irqsave(&task_all_lock);
+        bool resumed = signal_resume_locked(t, sig);
+
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        if (resumed)
+            return;
     }
+    signal_wake(t);
 }
 
 void signal_send(struct task *t, int sig)
@@ -421,8 +440,6 @@ static void sig_stop_current(struct task *t, int sig)
     t->stop_reported = false;
     __atomic_store_n(&t->state, TASK_STOPPED, __ATOMIC_RELEASE);
     sched_remove(t);
-    klog_emit(KLOG_WARN, "signal", "STOPTRACE: stopping pid=%u sig=%d parent=%p",
-              t->pid, sig, (void *)t->parent);
     if (t->parent && t->parent != t) {
         struct list_head *pos;
 
@@ -714,36 +731,34 @@ long sys_kill(s64 pid, s64 sig)
         }
         matched++;
         if (sig)
-            signal_send(t, (int)sig);
+            signal_send_locked(t, (int)sig, me->pid, me->cred.uid);
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 
     return matched ? 0 : err;
 }
 
-/* Send `sig` to every member of the process group `pgid` (except zombies and
- * the caller), as the terminal does for ISIG characters (^C, ^\, ^Z). Returns
- * the number of tasks signalled. Callable from syscall or ioctl context. */
+/* Send `sig` to every member of the process group `pgid`, as the terminal does
+ * for ^C, ^\\ and ^Z. The kernel is the sender, so si_pid and si_uid are 0.
+ * Returns the number of tasks signalled. Callable from an interrupt handler. */
 long signal_group(u32 pgid, int sig)
 {
     struct list_head *pos;
     u64 flags;
     long matched = 0;
 
-    if (sig < 0 || sig >= NSIG)
+    if (!sig_in_range(sig))
         return -EINVAL;
 
     flags = spinlock_irqsave(&task_all_lock);
     list_for_each(pos, &task_all_list) {
         struct task *t = list_entry(pos, struct task, all_node);
 
-        if (t->state == TASK_ZOMBIE || t->state == TASK_DEAD || t->reaped)
-            continue;
-        if (t->pgid != pgid)
+        if (t->state == TASK_ZOMBIE || t->state == TASK_DEAD || t->reaped ||
+            t->pgid != pgid)
             continue;
         matched++;
-        if (sig)
-            signal_send(t, (int)sig);
+        signal_send_locked(t, sig, 0, 0);
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     return matched;
@@ -824,17 +839,10 @@ long sys_rt_sigqueueinfo(s64 pid, s64 sig, const struct siginfo_t *uinfo)
     /* Real-time signals queue; a full queue is EAGAIN. */
     if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
         rc = sigrt_push(target, (int)sig, &info);
+        if (rc == 0)
+            signal_wake(target);
         task_put(target);
-        if (rc < 0)
-            return rc;
-        if (signal_has_unblocked_action(target)) {
-            if (target->sleeping)
-                sched_interrupt_sleep(target);
-            else if (__atomic_load_n(&target->state, __ATOMIC_ACQUIRE) ==
-                     TASK_BLOCKED)
-                sched_wake(target);
-        }
-        return 0;
+        return rc;
     }
 
     signal_send_from(target, (int)sig, (u32)me->pid, (u32)me->cred.uid);

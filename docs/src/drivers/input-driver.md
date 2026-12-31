@@ -60,7 +60,7 @@ Status: implemented in `src/kernel/console/tty.c` for the console. Keyboard and 
 |---|---|
 | `ICANON` | A read returns one line. `VERASE` and `VKILL` edit it, `VEOF` ends it, and on an empty line `VEOF` is end of file |
 | `ICRNL` | Carriage return becomes newline, in both modes |
-| `ISIG` | `VINTR`, `VQUIT` and `VSUSP` signal the foreground process group and are not data |
+| `ISIG` | `VINTR`, `VQUIT` and `VSUSP` signal the foreground process group as soon as they are typed. They are not data, and they discard unread input |
 | `ECHO`, `ECHOE`, `ECHOK` | Input is echoed when it is read, not when it is typed |
 
 Without `ICANON`, `c_cc[VMIN]` and `c_cc[VTIME]` (in tenths of a second) decide when a read returns:
@@ -76,7 +76,7 @@ With `O_NONBLOCK`, a read that would wait returns `EAGAIN`. `poll(2)` reports th
 
 `TIOCSTI` puts one byte into the input ring, as if it had been typed. The runtime tests use it as their keyboard.
 
-Known limits: input is processed by whoever reads or polls the terminal, so `^C` does not reach a program that does neither. There is one set of attributes for the whole console, and nothing restores them when a program exits.
+Known limit: there is one set of attributes for the whole console, and nothing restores them when a program exits.
 
 ## Userspace Input Driver
 

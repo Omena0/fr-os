@@ -2042,7 +2042,7 @@ static ssize_t eventfd_read_op(struct file *f, void *buf, size_t count)
         spinlock_release(&ef->lock);
         if (nonblock)
             return -EAGAIN;
-        if (__atomic_load_n(&self->sig_pending, __ATOMIC_ACQUIRE))
+        if (signal_has_unblocked_action(self))
             return -EINTR;
         sched_sleep_ns(5000000ULL);
     }
@@ -2071,7 +2071,7 @@ static ssize_t eventfd_write_op(struct file *f, const void *buf, size_t count)
         spinlock_release(&ef->lock);
         if (nonblock)
             return -EAGAIN;
-        if (__atomic_load_n(&self->sig_pending, __ATOMIC_ACQUIRE))
+        if (signal_has_unblocked_action(self))
             return -EINTR;
         sched_sleep_ns(5000000ULL);
     }
@@ -2163,7 +2163,7 @@ static u16 poll_fd_revents(struct task *t, int fd, u16 events)
 }
 
 /* Sleep in 5 ms slices. Returns 1 once `deadline` (0 means forever) is
- * reached; -EINTR if a signal became pending; 0 after sleeping a slice so
+ * reached; -EINTR if a signal needs handling; 0 after sleeping a slice so
  * the caller re-checks readiness. */
 static int poll_maybe_sleep(u64 deadline, u64 *now_out)
 {
@@ -2171,7 +2171,7 @@ static int poll_maybe_sleep(u64 deadline, u64 *now_out)
     u64 now = ktime_mono_ns();
     u64 slice = 5000000ULL;                 /* 5 ms */
 
-    if (t && __atomic_load_n(&t->sig_pending, __ATOMIC_ACQUIRE))
+    if (signal_has_unblocked_action(t))
         return -EINTR;
     if (deadline && now >= deadline)
         return 1;

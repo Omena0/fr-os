@@ -293,8 +293,7 @@ static int test_signal_characters(void)
         set_mode(0, modes[i], 1, 0, TCSAFLUSH);
         interrupts = 0;
         type("\x03");
-        TEST_ASSERT_EQ(rd(8), -EINTR, "^C that is already typed ends the read");
-        TEST_ASSERT_EQ(interrupts, 1, "and runs the handler once");
+        TEST_ASSERT_EQ(interrupts, 1, "^C works before anyone reads");
 
         pid = type_later("\x03", 30);
         TEST_ASSERT_EQ(rd(8), -EINTR, "^C ends a waiting read");
@@ -309,6 +308,32 @@ static int test_signal_characters(void)
     raw_mode(1, 0);
     type("\x03");
     TEST_ASSERT_EQ(rd(8), 1, "without ISIG it is data");
+    return TEST_PASS;
+}
+
+/* ^C has to stop a program that never looks at the terminal. */
+static int test_interrupt_busy_program(void)
+{
+    int status;
+    int pid = fork();
+
+    if (pid == 0) {
+        signal(SIGINT, SIG_DFL);
+        setpgid(0, 0);
+        for (;;)
+            ;
+    }
+    setpgid(pid, pid);
+    set_mode(0, ISIG, 1, 0, TCSAFLUSH);
+    tcsetpgrp(TTY, pid);
+    interrupts = 0;
+    pause_ms(30);
+    type("\x03");
+    waitpid(pid, &status, 0);
+    tcsetpgrp(TTY, getpgrp());
+    TEST_ASSERT(WIFSIGNALED(status) && WTERMSIG(status) == SIGINT,
+                "^C ends the foreground program");
+    TEST_ASSERT_EQ(interrupts, 0, "and not the one in the background");
     return TEST_PASS;
 }
 
@@ -375,11 +400,12 @@ struct test_suite test_tty = {
         { "tty_mode_switch", test_mode_switch, false },
         { "tty_poll", test_poll, false },
         { "tty_signal_characters", test_signal_characters, false },
+        { "tty_interrupt_busy_program", test_interrupt_busy_program, false },
         { "tty_signal_during_vtime", test_signal_during_vtime, false },
         { "tty_nonblocking", test_nonblocking, false },
         { "tty_sti_bad_pointer", test_sti_bad_pointer, false },
     },
-    .num_cases = 13,
+    .num_cases = 14,
     .setup = setup,
     .teardown = teardown,
 };

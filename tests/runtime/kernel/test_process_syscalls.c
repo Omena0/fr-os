@@ -649,11 +649,7 @@ static int test_wait4_stop_continue(void) {
         /* Stop ourselves; after SIGCONT, stay alive briefly so the parent can
          * observe the continuation, then exit 9. */
         raise(SIGSTOP);
-        for (int i = 0; i < 300; i++) {
-            struct timespec d = { 0, 1000000 };
-
-            nanosleep(&d, NULL);
-        }
+        nanosleep(&(struct timespec){ 0, 300000000 }, NULL);
         syscall1(SYS_exit, 9);
     }
 
@@ -1187,6 +1183,48 @@ static int test_rt_sigpending_empty(void) {
 
 /* ===== Test Suite Registration ===== */
 
+/* A child that exits must not cut its parent's sleep short. */
+static int test_sleep_survives_child_exit(void)
+{
+    struct timespec want = { 0, 300000000 }, before, after;
+    int pid = fork();
+
+    if (pid == 0) {
+        struct timespec ts = { 0, 50000000 };
+
+        nanosleep(&ts, NULL);
+        _exit(0);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    TEST_ASSERT_EQ(nanosleep(&want, NULL), 0, "nanosleep");
+    clock_gettime(CLOCK_MONOTONIC, &after);
+    TEST_ASSERT_EQ(waitpid(pid, NULL, 0), pid, "the child had exited");
+    TEST_ASSERT_GE((after.tv_sec - before.tv_sec) * 1000 +
+                       (after.tv_nsec - before.tv_nsec) / 1000000,
+                   280, "the full time passed");
+    return TEST_PASS;
+}
+
+/* Continuing a stopped process group, which is what a shell's fg does. */
+static int test_continue_group(void)
+{
+    int status;
+    int pid = fork();
+
+    if (pid == 0) {
+        setpgid(0, 0);
+        kill(getpid(), SIGSTOP);
+        _exit(7);
+    }
+    TEST_ASSERT_EQ(waitpid(pid, &status, WUNTRACED), pid, "wait for the stop");
+    TEST_ASSERT(WIFSTOPPED(status), "the child stopped");
+    TEST_ASSERT_EQ(kill(-pid, SIGCONT), 0, "continue its group");
+    TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "wait for the exit");
+    TEST_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 7,
+                "the child ran on to its exit");
+    return TEST_PASS;
+}
+
 struct test_suite test_process_syscalls = {
     .name = "Process Syscalls",
     .cases = (struct test_case[]) {
@@ -1260,6 +1298,8 @@ struct test_suite test_process_syscalls = {
         { "getgid_nonnegative", test_getgid_nonnegative, false },
         { "arch_prctl_get_fs", test_arch_prctl_get_fs, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs, false },
+        {"sleep_survives_child_exit", test_sleep_survives_child_exit, false},
+        {"continue_group", test_continue_group, false},
     },
-    .num_cases = 70,
+    .num_cases = 72,
 };
