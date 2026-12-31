@@ -16,6 +16,7 @@
 ### Kernel Fixes
 
 - The bootloader read the wrong sectors when the kernel file was larger than 472 KiB, and the system reset during boot.
+- The console works without its text buffer. It used to write outside the framebuffer when that allocation failed.
 
 ## 0A
 

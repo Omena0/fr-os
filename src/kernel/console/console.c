@@ -582,8 +582,6 @@ static void fb_render_glyph(uint32_t col, uint32_t row, char c,
 
 static void console_fb_init(struct framebuffer_info *info)
 {
-    uint32_t cell_bytes;
-
     if (!info || info->address == 0 || info->bpp == 0)
         return;
 
@@ -606,39 +604,43 @@ static void console_fb_init(struct framebuffer_info *info)
     if (fb.rows > 200)
         fb.rows = 200;
 
-    cell_bytes = (size_t)fb.cols * fb.rows * sizeof(struct fb_cell);
-    fb.cells = (struct fb_cell *)kmalloc(cell_bytes);
-    if (!fb.cells) {
-        /* Without the cell buffer there is no scrollback or repaint, but
-         * the framebuffer itself still works for a fixed grid. Fall back
-         * to clearing and drawing in place. */
-        fb.cols = 0;
-        fb.rows = 0;
-    }
+    /* Without the cells there is no repaint, so a full screen is cleared instead
+     * of scrolled. Everything else works. */
+    fb.cells = kmalloc((size_t)fb.cols * fb.rows * sizeof(struct fb_cell));
 
     current_attr = term_vga_attr();
-    for (uint32_t i = 0; i < fb.cols * fb.rows; i++) {
-        fb.cells[i].ch = ' ';
-        fb_cell_set_attr(&fb.cells[i]);
-    }
+    console_fb_clear();
+}
 
-    /* Paint the whole background once so no garbage is visible. */
-    {
-        uint8_t fr, fg, fb_, br, bg, bb;
-        uint8_t fgrgb[3] = { cur.fg_r, cur.fg_g, cur.fg_b };
-        uint8_t bgrgb[3] = { cur.bg_r, cur.bg_g, cur.bg_b };
-        term_resolve(cur.fg_idx, fgrgb, cur.bg_idx, bgrgb, cur.flags,
-                     &fr, &fg, &fb_, &br, &bg, &bb);
-        for (uint32_t r = 0; r < fb.rows; r++)
-            for (uint32_t c = 0; c < fb.cols; c++)
-                fb_render_glyph(c, r, ' ', fr, fg, fb_, br, bg, bb, 0);
+/* Blank every cell and repaint the screen in the current colours. */
+static void console_fb_clear(void)
+{
+    uint8_t fgrgb[3] = { cur.fg_r, cur.fg_g, cur.fg_b };
+    uint8_t bgrgb[3] = { cur.bg_r, cur.bg_g, cur.bg_b };
+    uint8_t fr, fg, fb_, br, bg, bb;
+
+    term_resolve(cur.fg_idx, fgrgb, cur.bg_idx, bgrgb, cur.flags,
+                 &fr, &fg, &fb_, &br, &bg, &bb);
+    for (uint32_t r = 0; r < fb.rows; r++) {
+        for (uint32_t c = 0; c < fb.cols; c++) {
+            if (fb.cells) {
+                struct fb_cell *cell = &fb.cells[r * fb.cols + c];
+
+                cell->ch = ' ';
+                fb_cell_set_attr(cell);
+            }
+            fb_render_glyph(c, r, ' ', fr, fg, fb_, br, bg, bb, 0);
+        }
     }
 }
 
 static void console_fb_scroll(void)
 {
-    if (!fb.cells || fb.cols == 0)
+    if (!fb.cells) {
+        console_fb_clear();
+        cursor_y = 0;
         return;
+    }
 
     memmove(&fb.cells[0], &fb.cells[fb.cols],
         (size_t)(fb.rows - 1) * fb.cols * sizeof(struct fb_cell));
@@ -662,27 +664,6 @@ static void console_fb_scroll(void)
     fb.scrollback++;
     if (cursor_y >= fb.rows)
         cursor_y = fb.rows - 1;
-}
-
-static void console_fb_clear(void)
-{
-    if (!fb.cells || fb.cols == 0)
-        return;
-
-    for (uint32_t i = 0; i < fb.cols * fb.rows; i++) {
-        fb.cells[i].ch = ' ';
-        fb_cell_set_attr(&fb.cells[i]);
-    }
-    {
-        uint8_t fr, fg, fb_, br, bg, bb;
-        uint8_t fgrgb[3] = { cur.fg_r, cur.fg_g, cur.fg_b };
-        uint8_t bgrgb[3] = { cur.bg_r, cur.bg_g, cur.bg_b };
-        term_resolve(cur.fg_idx, fgrgb, cur.bg_idx, bgrgb, cur.flags,
-                     &fr, &fg, &fb_, &br, &bg, &bb);
-        for (uint32_t r = 0; r < fb.rows; r++)
-            for (uint32_t c = 0; c < fb.cols; c++)
-                fb_render_glyph(c, r, ' ', fr, fg, fb_, br, bg, bb, 0);
-    }
 }
 
 static void console_fb_move(uint32_t x, uint32_t y)
@@ -727,13 +708,13 @@ static void console_newline(void)
     uint32_t rows = FB_TEXT_ROWS();
 
     if (cursor_y >= rows) {
+        cursor_y = rows - 1;
         if (!tty_screen_owned()) {
             if (vga_enabled)
                 vga_scroll();
             if (console_fb_active())
                 console_fb_scroll();
         }
-        cursor_y = rows - 1;
     }
 }
 
@@ -944,10 +925,6 @@ static bool handle_escape(char c)
         esc_state = ESC_NONE;
         esc_params[esc_param_count < sizeof(esc_params) ?
                 esc_param_count : 0] = '\0';
-
-        unsigned long n_param = 0;
-        kstrtoul(esc_params, &n_param, 10);
-        uint32_t n = (uint32_t)n_param;
 
         /* Mirror the final byte to serial before processing. */
         if (serial_enabled)
@@ -1414,9 +1391,6 @@ uint64_t console_scrollback(void)
  */
 void console_init(struct bootinfo *bi)
 {
-    static char cell_store[1];   /* placeholder to keep the struct non-empty */
-    (void)cell_store;
-
     spinlock_init(&console_lock);
 
     serial_enabled = true;
