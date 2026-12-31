@@ -338,17 +338,22 @@ verify-isa-test:
 	@sh tests/isa/verify_isa_test.sh "$(HOST_CC_64)" "$(BUILD)/verify-isa" \
 		"$(KERNEL_CFLAGS)" "$(USER_CFLAGS)"
 
+# The kernel as it goes on the disk. The debugging information is two thirds of the
+# file, and only gdb wants it, from the .elf.
+$(BUILD)/%.boot: $(BUILD)/%.elf
+	strip --strip-debug -o $@ $<
+
 # The image is a function of the four artifacts *and* of the script that lays
 # them out: disk.py owns the LBA assignments, the sector budget checks and the
 # image size, so a change to it changes build/os.img without any of its inputs
 # changing. It is a prerequisite for the same reason link.ld is one for the
 # kernel.
-$(DISK): $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel.elf $(INITRD) tools/disk.py
+$(DISK): $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel.boot $(INITRD) tools/disk.py
 	@mkdir -p $(dir $@)
 	python3 tools/disk.py \
 		--stage1 $(BUILD)/stage1.bin \
 		--stage2 $(BUILD)/stage2.bin \
-		--kernel $(BUILD)/kernel.elf \
+		--kernel $(BUILD)/kernel.boot \
 		--initrd $(INITRD) \
 		--out $@
 
@@ -469,12 +474,12 @@ $(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) tools/in
 	python3 tools/initrd.py --out $@ --program init=$(INIT_ELF) \
 		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF)
 
-$(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.elf $(BUILD)/initrd-runtime.img $(FS_IMAGE) tools/disk.py
+$(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.boot $(BUILD)/initrd-runtime.img $(FS_IMAGE) tools/disk.py
 	@echo "--stage1 build/stage1.bin \\"
 	@echo "--stage2 build/stage2.bin \\"
 	python3 tools/disk.py --stage1 build/stage1.bin \
 		--stage2 build/stage2.bin \
-		--kernel build/kernel-runtime.elf \
+		--kernel build/kernel-runtime.boot \
 		--initrd $(BUILD)/initrd-runtime.img \
 		--out $@
 
@@ -509,10 +514,10 @@ $(BUILD)/kernel-frscript.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd-frscript.c.o 
 		$(BUILD)/libk.a $(OBJ)/kernel/initrd-frscript.c.o
 	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
 
-$(BUILD)/os-frscript.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-frscript.elf $(BUILD)/initrd-frscript.img tools/disk.py
+$(BUILD)/os-frscript.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-frscript.boot $(BUILD)/initrd-frscript.img tools/disk.py
 	python3 tools/disk.py --stage1 build/stage1.bin \
 		--stage2 build/stage2.bin \
-		--kernel build/kernel-frscript.elf \
+		--kernel build/kernel-frscript.boot \
 		--initrd $(BUILD)/initrd-frscript.img \
 		--out $@
 
