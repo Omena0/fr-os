@@ -1002,16 +1002,16 @@ GOOD = """\r
 [boot2]   kernel loaded, 175873 bytes\r
 [boot2] entering long mode, jumping to kernel at ffffffff80000180\r
 =========================================================\r
- Fr Core 0.1.0 (Oct  5 2026 10:31:27, rev unknown)\r
+ Fr Core 0A (Oct  5 2026 10:31:27, rev unknown)\r
  boot: entry 0xffffffff80000180, image 0x0000000000100000, drive 0x80\r
 =========================================================\r
 [  284.013 cpu0 idt/I] idt: 256 entries at ffffffff8002ec30, 4095 bytes\r
 [  506.469 cpu0 sched/I] scheduler up on cpu 0, idle task pid 0\r
 [  574.760 cpu0 process/I] init task created, entry 402020\r
 init: pid 1 loaded, entering the scheduler\r
-Fr Init: Fr Init 0.1.0 (build 2026-10-05T07:31:27Z, rev e0297e9)\r
+Fr Init: Fr Init 0A (build 2026-10-05T07:31:27Z, rev e0297e9)\r
 Fr Init: Fr OS system bring-up -- pid 1, page size 4096 bytes\r
-Fr Init: running on Fr Core 0.1.0\r
+Fr Init: running on Fr Core 0A\r
 Fr Init: type 'help' for the command list, EOF to stop\r
 [  630.549 cpu0 vmm/I] vmm: CR3 = 2a0000, direct map and kernel window live\r
 """
@@ -1063,8 +1063,8 @@ def self_test():
     reordered = text.replace(
         "Fr Init: type 'help' for the command list, EOF to stop\r\n", "")
     reordered = reordered.replace(
-        " Fr Core 0.1.0 (Oct  5 2026 10:31:27, rev unknown)\r\n",
-        " Fr Core 0.1.0 (Oct  5 2026 10:31:27, rev unknown)\r\n"
+        " Fr Core 0A (Oct  5 2026 10:31:27, rev unknown)\r\n",
+        " Fr Core 0A (Oct  5 2026 10:31:27, rev unknown)\r\n"
         "Fr Init: type 'help' for the command list, EOF to stop\r\n")
     check("the reorder really did move it",
           reordered.find("EOF to stop") < reordered.find("init task created"))

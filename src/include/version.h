@@ -1,5 +1,9 @@
 /*
- * version.h — build provenance.
+ * version.h — version and build provenance.
+ *
+ * KERNEL_VERSION is the version being worked on: a major number and one
+ * uppercase letter, where major 0 is alpha. Nothing else stores the version.
+ * docs/src/build/releases.md describes the scheme and how to release.
  *
  * Kept as a header rather than a generated file so that a build from a bare
  * checkout works with no build-system state. The Makefile overrides
@@ -12,7 +16,7 @@
 #define VERSION_H
 
 #ifndef KERNEL_VERSION
-#define KERNEL_VERSION "0.1.0"
+#define KERNEL_VERSION "0A"
 #endif
 
 #ifndef KERNEL_BUILD_STAMP

@@ -505,8 +505,13 @@ test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
 	@python3 tools/fsck_frfs.py $(BUILD)/fs-test.img
 	@echo "=== Runtime tests complete ==="
 
+# The parser behind the release workflow, plus this tree's version and changelog.
+.PHONY: release-test
+release-test:
+	@python3 tests/release_test.py
+
 .PHONY: check
-check: verify-isa-test boot-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -521,6 +526,23 @@ init: $(INIT_ELF)
 
 .PHONY: disk
 disk: $(DISK)
+
+# The archive a release publishes. The root image is packed again because
+# $(FS_IMAGE) may hold whatever the guest wrote to it. The layout matches the
+# checkout's, so run.sh works from the unpacked directory unchanged.
+DIST_NAME := fr-os-$(KERNEL_VERSION)
+DIST_DIR := $(BUILD)/dist/$(DIST_NAME)
+
+.PHONY: dist
+dist: $(DISK) $(FS_IMAGE)
+	@rm -rf $(BUILD)/dist
+	@mkdir -p $(DIST_DIR)/build
+	cp --sparse=always $(DISK) $(DIST_DIR)/build/os.img
+	python3 tools/mkfs.py $(FS_DIR) --out $(DIST_DIR)/build/fs.img --size-mb 64
+	cp run.sh LICENSE.md $(DIST_DIR)/
+	tar --sparse --owner=0 --group=0 -C $(BUILD)/dist -cJf $(BUILD)/$(DIST_NAME).tar.xz $(DIST_NAME)
+	@rm -rf $(BUILD)/dist
+	@echo "built $(BUILD)/$(DIST_NAME).tar.xz"
 
 # Header dependencies. The kernel's headers change rarely but change
 # globally, so a plain .d file per object is enough and much cheaper than
@@ -598,11 +620,13 @@ help:
 	@echo "make run        boot the image under QEMU"
 	@echo "make run-gdb    boot under QEMU with a GDB stub on :1234"
 	@echo "make deps       regenerate header dependency files"
-	@echo "make check      the ISA self-test plus the boot smoke test"
+	@echo "make check      the full gate: every test below except the frscript and gfx ones"
+	@echo "make dist       build build/fr-os-<version>.tar.xz, the release archive"
 	@echo "make boot-smoke boot the image and assert the kernel reached init"
 	@echo "make clean      remove build/"
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"
+	@echo "make release-test             test the release tooling, version and changelog"
 	@echo "make frscript-smoke           build frscript's fr-os hello and boot it (needs FRSCRIPT_DIR)"
 	@echo "make gfx-sound-smoke          verify graphics movement in QEMU screenshots"
 	@echo "python3 tests/boot_smoke.py --self-test   test the boot-log classifier"

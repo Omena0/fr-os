@@ -1,0 +1,49 @@
+
+# Changelog
+
+## Unreleased
+
+First alpha version: a 64-bit kernel that boots under QEMU, runs programs from a writable disk, and has a shell, a set of command-line tools and a few games.
+
+### Boot and Kernel
+
+- Two-stage bootloader that enters long mode and hands over to the kernel, with kernel command-line arguments (`init=`, `loglevel=`, `postloglevel=`) passed through `run.sh`.
+- Physical and virtual memory management with per-process address spaces, demand paging, `mmap`, `munmap`, `mprotect`, `mremap` and `madvise(MADV_DONTNEED)`.
+- Preemptive scheduler with thread groups, futexes and per-thread TLS.
+- A program that faults is killed; the kernel keeps running.
+- Leveled kernel log on the serial port and the screen, and a panic report with a register dump.
+
+### Processes and Signals
+
+- `fork`, `clone`, `execve`, `wait4`, `waitid`, process groups and sessions.
+- Signals: handlers with `siginfo_t`, masks, alternate stacks, stop and continue, `kill` and `tkill`. Signals interrupt `nanosleep`, `wait4` and console reads.
+- `uname`, `sysinfo`, `getrlimit` and `setrlimit`. Resource limits are stored but not enforced.
+
+### Filesystem
+
+- Virtual filesystem layer with a dentry cache, mount points, symbolic links and hard links.
+- FrFS, a writable root filesystem on an ATA disk. Files are limited to 4 MiB, and there is no journal.
+- Memory-backed `/tmp`.
+- `fsync`, `fdatasync` and `sync`, the `*at` calls, and vectored and positional reads and writes.
+
+### Input, Output and IPC
+
+- `poll`, `select`, `ppoll`, `epoll`, `eventfd` and pipes.
+- Terminal with canonical mode, echo, signal characters and termios settings.
+- Framebuffer console with UTF-8, ANSI colors and styles, and cursor control.
+- PS/2 keyboard with Finnish and US layouts, and PS/2 mouse.
+- Framebuffer graphics for programs.
+- Sound Blaster 16 PCM audio.
+
+### Userland
+
+- C library with stdio, strings, time, `getopt`, directory access and basic pthreads.
+- Shell with a line editor that runs programs from `PATH`.
+- Command-line tools, including `ls`, `cat`, `cp`, `rm`, `mkdir`, `head`, `tail`, `date`, `env`, `uname` and `uptime`.
+- Snake, Tetris, two paint programs, and graphics and ANSI demos.
+- frscript programs run with the `fr-os` build target.
+
+### Build and Tests
+
+- `make check` boots the system under QEMU, runs the in-system test suites and checks the filesystem image afterwards.
+- Versions, this changelog and automatic GitHub releases.
