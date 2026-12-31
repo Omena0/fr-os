@@ -185,31 +185,6 @@ static bool dma_program(phys_addr_t phys, size_t size)
     return true;
 }
 
-/* Allocate a DMA-safe buffer: physically contiguous, below 16 MiB, and not
- * crossing a 64 KiB boundary. Returns the physical address or 0 on failure. */
-static bool dma_alloc(size_t size, phys_addr_t *out_phys)
-{
-    /* Allocate twice as much so we can align within it to avoid a
-     * 64 KiB boundary crossing. */
-    size_t alloc_size = size + 0x1000u;
-    void *vaddr = pmm_alloc_dma_range(alloc_size, PAGE_SIZE, out_phys);
-    if (!vaddr)
-        return false;
-
-    phys_addr_t phys = *out_phys;
-    /* Align up to the next 64 KiB boundary if needed. */
-    phys_addr_t aligned = (phys + 0xFFFFu) & ~0xFFFFu;
-    if (aligned + size > phys + alloc_size) {
-        /* Not enough room after alignment; try again with more. */
-        klog(KLOG_WARN, "sb16: DMA alignment failed, retrying\n");
-        return false;
-    }
-    *out_phys = aligned;
-    klog(KLOG_DEBUG, "sb16: DMA buffer phys 0x%lx size %zu (aligned to 0x%lx)\n",
-          (unsigned long)aligned, size, (unsigned long)phys);
-    return true;
-}
-
 /* -------------------------------------------------------------- playback -- */
 
 void sb16_init(void)

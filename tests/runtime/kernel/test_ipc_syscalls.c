@@ -438,24 +438,40 @@ static int test_pipe_signals(void)
     return TEST_PASS;
 }
 
+/* Audio data crosses the user boundary like any other. */
+static int test_audio_write_pointers(void)
+{
+    static char samples[1200];
+
+    TEST_ASSERT_EQ(syscall3(SYS_audio_write, 0, 16, 0), -EFAULT,
+                   "a null pointer is EFAULT");
+    TEST_ASSERT_EQ(syscall3(SYS_audio_write, (long)samples, sizeof(samples), 0),
+                   (long)sizeof(samples), "a write of several pieces is taken");
+    TEST_ASSERT_EQ(syscall3(SYS_audio_stop, 0, 0, 0), 0, "stop");
+    return TEST_PASS;
+}
+
+static struct test_case ipc_cases[] = {
+    { "pipe_closed_reader", test_pipe_closed_reader, false },
+    { "pipe_nonblocking", test_pipe_nonblocking, false },
+    { "pipe_signals", test_pipe_signals, false },
+    { "pipe_basic", test_pipe_basic, false },
+    { "pipe_invalid_fds_ptr", test_pipe_invalid_fds_ptr, false },
+    { "pipe_read_write", test_pipe_read_write, false },
+    { "pipe_multiple_blocked_readers", test_pipe_multiple_blocked_readers, false },
+    { "futex_basic", test_futex_basic, false },
+    { "futex_invalid_addr", test_futex_invalid_addr, false },
+    { "poll_pipe_ready", test_poll_pipe_ready, false },
+    { "poll_empty_timeout", test_poll_empty_timeout, false },
+    { "poll_write_end_ready", test_poll_write_end_ready, false },
+    { "poll_bad_fd_nval", test_poll_bad_fd_nval, false },
+    { "poll_pipe_eof", test_poll_pipe_eof, false },
+    { "poll_timeout_waits", test_poll_timeout_waits, false },
+    { "audio_write_pointers", test_audio_write_pointers, false },
+};
+
 struct test_suite test_ipc_syscalls = {
     .name = "IPC Syscalls",
-    .cases = (struct test_case[]) {
-        { "pipe_closed_reader", test_pipe_closed_reader, false },
-        { "pipe_nonblocking", test_pipe_nonblocking, false },
-        { "pipe_signals", test_pipe_signals, false },
-        { "pipe_basic", test_pipe_basic, false },
-        { "pipe_invalid_fds_ptr", test_pipe_invalid_fds_ptr, false },
-        { "pipe_read_write", test_pipe_read_write, false },
-        { "pipe_multiple_blocked_readers", test_pipe_multiple_blocked_readers, false },
-        { "futex_basic", test_futex_basic, false },
-        { "futex_invalid_addr", test_futex_invalid_addr, false },
-        { "poll_pipe_ready", test_poll_pipe_ready, false },
-        { "poll_empty_timeout", test_poll_empty_timeout, false },
-        { "poll_write_end_ready", test_poll_write_end_ready, false },
-        { "poll_bad_fd_nval", test_poll_bad_fd_nval, false },
-        { "poll_pipe_eof", test_poll_pipe_eof, false },
-        { "poll_timeout_waits", test_poll_timeout_waits, false },
-    },
-    .num_cases = 15,
+    .cases = ipc_cases,
+    .num_cases = sizeof(ipc_cases) / sizeof(ipc_cases[0]),
 };

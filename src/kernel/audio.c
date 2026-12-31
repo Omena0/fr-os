@@ -23,7 +23,8 @@
 
 KLOG_SUBSYSTEM("audio");
 
-#define AUDIO_BUFFER_SIZE 16384u   /* 16 KiB DMA ring (<= 64 KiB limit) */
+#define AUDIO_BUFFER_ORDER 2u
+#define AUDIO_BUFFER_SIZE (4096u << AUDIO_BUFFER_ORDER)   /* 16 KiB DMA ring */
 #define AUDIO_SAMPLE_RATE 22050u   /* default 22 kHz */
 
 static int8_t *audio_buf = NULL;
@@ -37,26 +38,19 @@ static bool audio_started = false;
 /* Allocate the DMA buffer and start SB16 playback. */
 bool audio_init(void)
 {
-    size_t alloc_size;
-    void *vaddr;
+    struct page *page;
 
     if (audio_buf)
         return true;
 
-    /* Allocate extra so we can align to a 64 KiB boundary; ISA DMA buffers
-     * must not cross a 64 KiB boundary. */
-    alloc_size = AUDIO_BUFFER_SIZE + 0x1000u;
-    vaddr = pmm_alloc_dma_range(alloc_size, PAGE_SIZE, &audio_buf_phys);
-    if (!vaddr) {
-        klog(KLOG_WARN, "audio: could not allocate %zu byte DMA buffer\n",
-              alloc_size);
+    page = pmm_alloc_pages(AUDIO_BUFFER_ORDER, GFP_DMA);
+    if (!page) {
+        klog(KLOG_WARN, "audio: could not allocate %u byte DMA buffer\n",
+             AUDIO_BUFFER_SIZE);
         return false;
     }
-
-    /* Align the physical address up to 64 KiB. The direct map offset between
-     * phys and virt is constant, so we can compute the corresponding virt. */
-    audio_buf_phys = (audio_buf_phys + 0xFFFFu) & ~0xFFFFu;
-    audio_buf = (int8_t *)phys_to_virt(audio_buf_phys);
+    audio_buf_phys = page_to_phys(page);
+    audio_buf = phys_to_virt(audio_buf_phys);
 
     for (size_t i = 0; i < AUDIO_BUFFER_SIZE; i++)
         audio_buf[i] = 0x80; /* 8-bit unsigned silence = 0x80 */

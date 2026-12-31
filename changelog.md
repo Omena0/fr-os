@@ -69,6 +69,7 @@
 - The bootloader read the wrong sectors when the kernel file was larger than 472 KiB, and the system reset during boot.
 - Continuing a stopped process group with `kill(-pgrp, SIGCONT)` no longer hangs the system.
 - `nanosleep` no longer returns early when a child process exits.
+- The sound buffer can no longer overlap memory that is in use, and a program that passes a bad pointer to `audio_write` gets `EFAULT`.
 - `poll`, `select`, `epoll` and `eventfd` no longer fail with `EINTR` because of a signal that is blocked or ignored.
 - The console works without its text buffer. It used to write outside the framebuffer when that allocation failed.
 

@@ -549,6 +549,10 @@ struct page *pmm_alloc_pages(unsigned order, unsigned flags)
      * happened to be there and walked a free list built out of page_array.
      */
     for (unsigned attempt = 0; attempt + start < ZONE_COUNT; attempt++) {
+        /* The device cannot reach the memory of any other zone. */
+        if ((flags & GFP_DMA) && attempt)
+            break;
+
         struct pmm_zone *zone = &zones[start + attempt];
         struct page *page;
         u64 irq;
@@ -648,7 +652,7 @@ void pmm_free_pages(struct page *page, unsigned order)
  * in the first place.
  *
  * Both record the range in the reserved bitmap. That bitmap is what
- * pmm_alloc_dma_range() and the init-time free-list build consult, and it is
+ * the init-time free-list build consults, and it is
  * deliberately *not* what keeps the range out of the buddy allocator after init
  * — only the free-list exclusion below does that.
  */
@@ -761,97 +765,6 @@ phys_addr_t pmm_zone_total(zone_t zone)
     if (zone >= ZONE_COUNT)
         return 0;
     return zones[zone].total_pages;
-}
-
-/*
- * Allocate a physically contiguous range for DMA.
- *
- * DMA regions cannot be satisfied by the buddy allocator in general, because a
- * device wants a specific range rather than any free block: the caller usually
- * needs alignment, and the range must survive until the device is programmed.
- * This walks the present bitmaps for a run of `length` consecutive frames that is
- * present, unreserved and aligned, marks it reserved through pmm_reserve_range()
- * — which now really does remove it from the free lists — and hands back both
- * the direct-map alias and the physical address.
- */
-void *pmm_alloc_dma_range(size_t length, size_t alignment, phys_addr_t *out_phys)
-{
-    phys_addr_t total = pmm_total_pages;
-    phys_addr_t frames, step, start;
-
-    if (length == 0)
-        return NULL;
-
-    length = ALIGN_UP(length, PAGE_SIZE);
-    if (length == 0)              /* rounded up past the address space */
-        return NULL;
-    frames = length >> PAGE_SHIFT;
-
-    if (alignment < PAGE_SIZE)
-        alignment = PAGE_SIZE;
-    if (alignment & (alignment - 1)) {
-        /* Not a power of two: the scan steps in units of alignment, so
-         * rounding up is the only way to honour it at all. Rounding down
-         * would return a range that is not aligned as asked for. */
-        size_t rounded = PAGE_SIZE;
-
-        while (rounded < alignment)
-            rounded <<= 1;
-        klog(KLOG_WARN,
-             "pmm: DMA alignment %zu is not a power of two, using %zu\n",
-             alignment, rounded);
-        alignment = rounded;
-    }
-    step = alignment >> PAGE_SHIFT;
-
-    for (start = 0; start + frames <= total; ) {
-        phys_addr_t idx;
-
-        /* Skip forward to the next aligned frame. */
-        if (start % step) {
-            start = ALIGN_UP(start, step);
-            continue;
-        }
-
-        /*
-         * Every frame of the run has to be checked, including the one at
-         * `start` itself. The previous implementation cleared bit
-         * (idx % 64) unconditionally before testing — masking off the
-         * current position was written as a clear rather than as the
-         * "ignore the bits below us" mask it was meant to be, so a run
-         * that began at `start` could never match — and then jumped to
-         * the next word after consuming a bit, so a run straddling a word
-         * boundary was never accumulated. It also returned `start` on
-         * `run + free_run >= frames` without ever having verified the
-         * frames below the first set bit.
-         */
-        idx = start;
-        while (idx < start + frames) {
-            phys_addr_t addr = idx << PAGE_SHIFT;
-
-            if (!frame_present_p(addr) || frame_reserved_p(addr))
-                break;
-            idx++;
-        }
-
-        if (idx == start + frames) {
-            phys_addr_t phys = start << PAGE_SHIFT;
-
-            pmm_reserve_range(phys, length);
-            if (out_phys)
-                *out_phys = phys;
-            return (void *)phys_to_virt(phys);
-        }
-
-        /* The run broke. Resume from the frame that failed rather than
-         * from the next aligned boundary, or a device asking for two
-         * pages would rescan the entire gap for every alignment slot in
-         * it. */
-        start = idx + 1;
-    }
-
-    klog(KLOG_WARN, "pmm: no %zu byte contiguous DMA range\n", length);
-    return NULL;
 }
 
 /* ------------------------------------------------------------- init -------- */

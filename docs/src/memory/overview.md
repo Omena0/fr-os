@@ -44,7 +44,8 @@ Kernel
 - **Fragmentation avoidance**: The buddy allocator coalesces free blocks with
   its buddy on free. There is no compaction daemon and no page reclamation daemon.
 - **Strict physical/virtual separation**: `vmalloc` never assumes physical
-  contiguity; only `pmm_alloc_dma_range()` does, and it exists for DMA.
+  contiguity; a driver that needs it for DMA
+  takes a block of the buddy allocator, with `GFP_DMA` if it has to be below 16 MiB.
 - **NUMA awareness**: none. `struct page` has no `numa_node`, and every zone is
   derived purely from the physical address.
 - **Huge pages**: the 4 GiB direct map is built with 2 MiB pages. User mappings

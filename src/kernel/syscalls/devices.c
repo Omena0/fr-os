@@ -134,10 +134,24 @@ long sc_audio_write(struct syscall_regs *r)
 {
     u64 buf = arg0(r);
     size_t count = (size_t)arg1(r);
+    int8_t samples[512];
+    size_t done = 0;
 
     if (!user_range_ok(syscall_user_mm(), buf, count))
         return -EFAULT;
-    return audio_write((const void *)buf, count);
+    /* Ends early when the ring is full. The program tries again later. */
+    while (done < count) {
+        size_t chunk = MIN(count - done, sizeof(samples));
+        size_t taken;
+
+        if (copy_from_user(samples, buf + done, chunk) < 0)
+            return done ? (long)done : -EFAULT;
+        taken = audio_write(samples, chunk);
+        done += taken;
+        if (taken < chunk)
+            break;
+    }
+    return (long)done;
 }
 
 long sc_audio_stop(struct syscall_regs *r)

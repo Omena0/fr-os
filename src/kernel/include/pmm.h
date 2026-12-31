@@ -33,7 +33,9 @@
 /* Allocation flags, following the GFP_ convention. */
 #define GFP_KERNEL     0u   /* may sleep, may reclaim */
 #define GFP_ATOMIC     1u   /* may not sleep: interrupt or spinlock context */
-#define GFP_DMA        2u   /* must come from ZONE_DMA */
+#define GFP_DMA        2u   /* must come from ZONE_DMA. For ISA DMA, which also
+                               * must not cross 64 KiB: a block of up to that size
+                               * never does, because it is aligned to its size */
 #define GFP_NOWAIT     4u   /* fail rather than reclaim */
 #define GFP_ZERO       8u   /* zero the pages before returning */
 #define GFP_HUGE      16u   /* 2 MiB pages if the machine supports them */
@@ -202,8 +204,7 @@ void pmm_reserve_range(phys_addr_t base, phys_addr_t length);
 /*
  * Claim a physical range and guarantee it: the frames are removed from the free
  * lists and marked PG_PINNED, so neither buddy_free_locked() nor any future
- * reclamation pass can put them back. Callers that took the address from
- * pmm_alloc_dma_range() call this once the device is programmed.
+ * reclamation pass can put them back.
  */
 void pmm_pin_range(phys_addr_t base, phys_addr_t length);
 
@@ -231,17 +232,6 @@ struct page *phys_to_page(phys_addr_t addr);
 
 /* Physical address of a page descriptor. */
 phys_addr_t page_to_phys(const struct page *page);
-
-/*
- * Find a contiguous physical range of `length` bytes for DMA, aligned to
- * `alignment` (rounded up to PAGE_SIZE and then to the next power of two, with a
- * warning if it was not one). The range is *reserved*, i.e. already out of the
- * buddy free lists, so it cannot be handed out twice; pmm_pin_range() then marks
- * it PG_PINNED once the device is programmed. Splitting this out is what lets a
- * driver allocate its descriptors, fail to set up the device, and release them
- * cleanly.
- */
-void *pmm_alloc_dma_range(size_t length, size_t alignment, phys_addr_t *out_phys);
 
 /* Print the zone summary. */
 void pmm_dump(void);
