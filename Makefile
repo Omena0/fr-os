@@ -380,6 +380,21 @@ KERNEL_VERSION_DEFS := -DKERNEL_VERSION=\"$(KERNEL_VERSION)\" \
                        -DKERNEL_GIT_REV=\"$(KERNEL_GIT_REV)\" \
                        -DKERNEL_BUILD_STAMP=\"$(KERNEL_BUILD_STAMP)\"
 
+# What reports the revision is rebuilt when HEAD moves, and nothing else is.
+# A new kernel source that uses KERNEL_GIT_REV or KERNEL_BUILD_STAMP belongs in
+# KERNEL_VERSION_OBJ; without the flags it gets the fallbacks in version.h.
+KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/proc/syscall.c.o
+GIT_REV_STAMP := $(BUILD)/.git-rev.stamp
+
+$(KERNEL_VERSION_OBJ): KERNEL_CFLAGS += $(KERNEL_VERSION_DEFS)
+$(KERNEL_VERSION_OBJ) $(INIT_ELF): $(GIT_REV_STAMP)
+
+$(GIT_REV_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(KERNEL_GIT_REV)" ]; then \
+	   echo "$(KERNEL_GIT_REV)" > $@; \
+	 fi
+
 .PHONY: all
 # verify-isa-test checks the *checker*, not the tree: a dozen compiles through
 # both profiles. It is in `make check`, not `all`, so a stale expectation in
