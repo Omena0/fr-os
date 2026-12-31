@@ -120,6 +120,8 @@ What exists today, measured against the sections above:
   no zombies. SIGCHLD does not interrupt a wait that has a child to report.
 - **End of a process.** A process ends with its last thread, not with its main
   thread. `exit_group`, `execve` and a fatal signal end the other threads.
+  They wake up, leave their system call and exit by themselves, so nothing a call
+  has allocated is lost.
 - **Handlers.** A handler is entered with its return address set to the libc
   restorer, which issues `rt_sigreturn`. The handler's signal is blocked during
   the call unless `SA_NODEFER`; `sa_mask` is added to the mask; `SA_RESETHAND`

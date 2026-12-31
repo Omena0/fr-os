@@ -224,6 +224,15 @@ static bool sig_take(struct task *t, int sig, struct siginfo_t *info)
            sigqueue_take(&t->process->queue, sig, info);
 }
 
+/* Whether another thread has ended the process, or replaced its program. */
+static bool must_die(const struct task *t)
+{
+    const struct sig_process *p = t->process;
+
+    return __atomic_load_n(&p->group_exit, __ATOMIC_ACQUIRE) ||
+           (p->survivor && p->survivor != t);
+}
+
 static bool process_stopping(const struct task *t)
 {
     return __atomic_load_n(&t->process->stop_signal, __ATOMIC_ACQUIRE) != 0;
@@ -235,7 +244,7 @@ bool signal_has_unblocked_action(const struct task *t)
 
     if (!t)
         return false;
-    if (process_stopping(t))
+    if (process_stopping(t) || must_die(t))
         return true;
     for (deliverable = sig_deliverable(t); deliverable;
          deliverable &= deliverable - 1)
@@ -456,10 +465,11 @@ static void stop_current(struct task *t)
 {
     struct sig_process *p = t->process;
 
-    while (process_stopping(t)) {
+    while (process_stopping(t) && !must_die(t)) {
         u64 flags = spinlock_irqsave(&task_all_lock);
 
-        if (!p->stop_signal || (sig_deliverable(t) & SIG_BIT(SIGKILL))) {
+        if (!p->stop_signal || must_die(t) ||
+            (sig_deliverable(t) & SIG_BIT(SIGKILL))) {
             spinlock_unlock_irqrestore(&task_all_lock, flags);
             return;
         }
@@ -488,22 +498,41 @@ static void stop_process(struct task *t, int sig)
     stop_current(t);
 }
 
-struct task *signal_exit_locked(struct task *t)
+/* Nobody will wait for `t`: take it off its parent's list. */
+static int disown_locked(struct task *t, struct task **unwanted)
+{
+    if (list_empty(&t->sibling))
+        return 0;
+    list_del_init(&t->sibling);
+    t->reaped = true;
+    *unwanted = t;
+    return 1;
+}
+
+int signal_exit_locked(struct task *t, struct task *unwanted[2])
 {
     struct sig_process *p = t->process;
+    const struct kernel_sigaction *chld;
     struct task *leader;
-    struct kernel_sigaction *chld;
+    int n = 0;
+
+    /* No thread is left to join it, unless it is the main one: that one stands
+     * for the process. */
+    if (t->pid != t->tgid && must_die(t))
+        n = disown_locked(t, unwanted);
 
     if (--p->live) {
         /* This thread may have been woken for a signal it now leaves behind. */
         stop_check_locked(p);
         wake_threads_locked(p);
-        return NULL;
+        if (p->live == 1 && p->survivor)
+            sched_wake(p->survivor);
+        return n;
     }
 
     leader = leader_locked(p);
     if (!leader || !leader->parent || leader->parent->process == p)
-        return NULL;
+        return n;
     if (p->group_exit && p->term_signal)
         notify_parent_locked(p, CLD_KILLED, p->term_signal);
     else
@@ -512,13 +541,58 @@ struct task *signal_exit_locked(struct task *t)
 
     /* A parent that ignores SIGCHLD does not want to wait for its children. */
     chld = &leader->parent->sighand->actions[SIGCHLD];
-    if (chld->sa_handler != SIGACT_IGN && !(chld->sa_flags & SA_NOCLDWAIT))
-        return NULL;
-    if (list_empty(&leader->sibling))
-        return NULL;
-    list_del_init(&leader->sibling);
-    leader->reaped = true;
-    return leader;
+    if (chld->sa_handler == SIGACT_IGN || (chld->sa_flags & SA_NOCLDWAIT))
+        n += disown_locked(leader, unwanted + n);
+    return n;
+}
+
+/* Every thread looks at must_die() when it wakes or returns to user mode. */
+static void wake_to_die_locked(struct sig_process *p)
+{
+    struct task *t;
+
+    wake_threads_locked(p);
+    for_each_thread_locked(t, p)
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED)
+            sched_wake(t);
+}
+
+void signal_end_group(struct task *me, int code, int term_signal)
+{
+    struct sig_process *p = me->process;
+    u64 flags = spinlock_irqsave(&task_all_lock);
+
+    if (!p->group_exit) {
+        p->exit_code = code;
+        p->term_signal = term_signal;
+        __atomic_store_n(&p->group_exit, true, __ATOMIC_RELEASE);
+        wake_to_die_locked(p);
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+}
+
+void signal_end_other_threads(struct task *me)
+{
+    struct sig_process *p = me->process;
+    u64 flags = spinlock_irqsave(&task_all_lock);
+
+    if (!p->survivor) {
+        p->survivor = me;
+        wake_to_die_locked(p);
+    }
+    while (p->live > 1 && !must_die(me)) {
+        sched_prepare_block_current();
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        schedule();
+        flags = spinlock_irqsave(&task_all_lock);
+    }
+    if (p->survivor == me)
+        p->survivor = NULL;
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+
+    /* Another thread was faster to end the process or to call execve. */
+    if (must_die(me))
+        task_exit_current(p->exit_code);
 }
 
 static void sig_setup_frame(struct task *t, int sig,
@@ -631,6 +705,8 @@ bool signal_interrupted(void)
         int sig;
 
         stop_current(t);
+        if (must_die(t))
+            return true;
         sig = sig_next(t);
         if (!sig)
             return false;
@@ -662,6 +738,8 @@ static bool signal_deliver(struct sig_regs *r)
         int sig;
 
         stop_current(t);
+        if (must_die(t))
+            task_exit_current(t->process->exit_code);
         sig = sig_next(t);
         if (!sig) {
             if (r->restart)
@@ -710,7 +788,7 @@ void signal_deliver_interrupt(struct interrupt_frame *frame)
     struct sig_resume *rec;
     struct sig_regs r = { 0 };
 
-    if (!t || (!sig_next(t) && !process_stopping(t)))
+    if (!t || (!sig_next(t) && !process_stopping(t) && !must_die(t)))
         return;
 
     rec = &t->sig_resume;

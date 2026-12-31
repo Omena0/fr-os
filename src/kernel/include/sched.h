@@ -254,9 +254,6 @@ int sched_sleep_interruptible_ns(u64 ns);
 void sched_prepare_sleep_current(u64 ns);
 void sched_finish_sleep_current(void);
 
-/* Remove the timer of a task that is being torn down, without waking it. */
-void sched_cancel_sleep(struct task *t);
-
 /* Wake a task only when it is on a timed sleep, without preempting the caller. */
 void sched_interrupt_sleep(struct task *t);
 

@@ -270,7 +270,8 @@ example by a child that exits. A blocking call has to check its own condition
 again after it wakes, and `signal_interrupted()` without holding a lock: that
 handles a stop on the spot, and is true when a signal has to end the call. Then
 return `-ERESTARTSYS`, which becomes a restart or `EINTR`, or `-EINTR` if the call
-must not be restarted. `task_all_lock` is not recursive: while you hold it, do not
+must not be restarted. A blocking call that skips this check also keeps its
+process from ending: threads are never torn down from outside. `task_all_lock` is not recursive: while you hold it, do not
 call anything that looks a task up (`task_find_by_pid`) or sends a signal with
 `signal_send`.
 
@@ -312,8 +313,8 @@ offsets, not all of them.
   inodes, and there is no journal. ext4 and virtio-blk (the spec's target) are
   not implemented; the storage driver is ATA PIO.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
-  off during disk I/O. Do not replace it with a sleeping lock without handling
-  group exit first: a preempted thread can be torn down while it holds one.
+  off during disk I/O. A thread ends only on its own way back to user mode,
+  so a sleeping lock could replace it.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.

@@ -70,8 +70,5 @@ bool tty_readable(void);
  * interrupt context. */
 void tty_in_push(char c);
 
-/* Forget a reader that is being torn down while it waits for input. */
-void tty_cancel_task(struct task *t);
-
 #endif /* TTY_H */
 

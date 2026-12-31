@@ -422,12 +422,6 @@ void task_get(struct task *t)
  */
 void task_release_resources(struct task *t)
 {
-    /* A thread that another one ends may be in a blocking call. Nothing it
-     * waits for may keep a pointer to it. */
-    pipe_cancel_task(t);
-    tty_cancel_task(t);
-    sched_cancel_sleep(t);
-
     if (t->fdtable) {
         fd_table_put(t->fdtable);
         t->fdtable = NULL;
@@ -531,7 +525,6 @@ __noreturn void task_exit_current(int code)
     klog_emit(KLOG_DEBUG, "task", "task_exit_current: pid=%u code=%d parent=%p",
           t->pid, code, (void *)t->parent);
 
-    futex_cancel_task(t);
     futex_clear_child_tid(t);
     t->exit_code = code;
 
@@ -544,7 +537,8 @@ __noreturn void task_exit_current(int code)
      * wait4's scan-and-block takes task_all_lock too. A waiter either sees the
      * zombie under the lock or is blocked when it is woken here.
      */
-    struct task *heir = NULL, *other, *init = NULL, *unwanted;
+    struct task *heir = NULL, *other, *init = NULL, *unwanted[2];
+    int n;
     u64 flags = spinlock_irqsave(&task_all_lock);
 
     __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
@@ -568,10 +562,10 @@ __noreturn void task_exit_current(int code)
     /* Wake a thread that joins this one, then report the end of the process. */
     if (t->parent && t->parent != t)
         signal_wake_waiters_locked(t->parent);
-    unwanted = signal_exit_locked(t);
+    n = signal_exit_locked(t, unwanted);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
-    if (unwanted)
-        task_put(unwanted);
+    while (n > 0)
+        task_put(unwanted[--n]);
 
     /*
      * Release the address space and descriptors now rather than at reap

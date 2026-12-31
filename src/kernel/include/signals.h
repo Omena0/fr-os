@@ -33,9 +33,10 @@ struct sig_process {
     bool stop_unreported;       /* wait4 has yet to report the stop */
     bool continue_unreported;   /* the same for being continued */
 
-    bool group_exit;            /* ended as a whole, for this reason: */
+    bool group_exit;            /* ends as a whole, for this reason: */
     int exit_code;
     int term_signal;            /* or 0 */
+    struct task *survivor;      /* the thread that ends the others by execve */
 };
 
 /* Give a new task its own state / drop it with the last reference to the task. */
@@ -49,12 +50,26 @@ void signal_inherit(struct task *child, struct task *parent, bool share_actions,
                     bool same_process);
 
 /*
- * Account for a thread that has become a zombie, and tell the parent when it was
- * the last one of its process. If the parent does not want to wait for the
- * process, this takes it off the child list and returns it: the caller drops that
- * list's reference after unlocking. Called with task_all_lock held.
+ * A thread is never ended from outside. It is woken, leaves the system call it is
+ * in as it would for any signal, and exits on its way back to user mode. So a
+ * blocking call always gets to clean up after itself.
+ *
+ * signal_end_group() tells every thread of a process to do that, the calling one
+ * included. If the process is ending already, the first reason stands.
+ * signal_end_other_threads() is for execve: it returns when only the caller is
+ * left.
  */
-struct task *signal_exit_locked(struct task *t);
+void signal_end_group(struct task *me, int code, int term_signal);
+void signal_end_other_threads(struct task *me);
+
+/*
+ * Account for a thread that has become a zombie, and tell the parent when it was
+ * the last one of its process. A task that nobody will wait for is taken off the
+ * child list and stored in unwanted[]: the caller drops that list's reference
+ * after unlocking. Returns how many there are, at most 2. Called with
+ * task_all_lock held.
+ */
+int signal_exit_locked(struct task *t, struct task *unwanted[2]);
 
 /* Wake every thread of `parent`'s process that may be waiting for a child.
  * Called with task_all_lock held. */

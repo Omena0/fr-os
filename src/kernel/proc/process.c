@@ -471,84 +471,14 @@ __noreturn void sys_exit(int code)
     __builtin_unreachable();
 }
 
-/*
- * End every other thread of the calling process. They are taken off the CPU and
- * out of whatever they wait for, and their children move to the caller.
- *
- * This is scoped to the thread group, not to every task that shares the address
- * space: CLONE_VM without CLONE_THREAD creates a process of its own.
- *
- * Marking them happens in one go under task_all_lock. Releasing what they own is
- * deferred: closing files can wake other tasks, and futex cleanup takes locks too,
- * so neither belongs under that lock.
- */
-static void process_end_other_threads(struct task *me, int code, int term_signal)
-{
-    struct task *t;
-    u64 flags = spinlock_irqsave(&task_all_lock);
-
-    list_for_each_entry(t, &task_all_list, all_node) {
-        if (t == me || t->process != me->process || t->detached)
-            continue;
-        t->exit_code = code;
-        t->term_signal = term_signal;
-        __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
-        __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
-        t->group_exit_pending = true;
-        t->process->live--;
-        sched_remove(t);
-        task_reparent_children_locked(t, me);
-    }
-    spinlock_unlock_irqrestore(&task_all_lock, flags);
-
-    for (;;) {
-        struct task *pending = NULL;
-        bool listed = false;
-
-        flags = spinlock_irqsave(&task_all_lock);
-        list_for_each_entry(t, &task_all_list, all_node) {
-            if (t->process != me->process || !t->group_exit_pending)
-                continue;
-            t->group_exit_pending = false;
-            task_get(t);
-            pending = t;
-            /* Nobody is left to join it. The parent still waits for the main
-             * thread, which stands for the process. */
-            if (t->pid != t->tgid && !list_empty(&t->sibling)) {
-                list_del_init(&t->sibling);
-                t->reaped = true;
-                listed = true;
-            }
-            break;
-        }
-        spinlock_unlock_irqrestore(&task_all_lock, flags);
-        if (!pending)
-            return;
-
-        futex_cancel_task(pending);
-        futex_clear_child_tid(pending);
-        task_release_resources(pending);
-        if (listed)
-            task_put(pending);  /* the child list's reference */
-        task_put(pending);      /* the task's own */
-        task_put(pending);      /* the one taken above */
-    }
-}
-
 __noreturn void process_exit_group(int code, int term_signal)
 {
     struct task *me = current_task();
 
     if (!me)
         panic("process_exit_group with no current task");
-
-    me->process->exit_code = code;
-    me->process->term_signal = term_signal;
-    me->process->group_exit = true;
-    process_end_other_threads(me, code, term_signal);
-
-    me->term_signal = term_signal;
-    task_exit_current(code);
+    signal_end_group(me, code, term_signal);
+    task_exit_current(me->process->exit_code);
     __builtin_unreachable();
 }
 
@@ -2240,7 +2170,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
      * resolving its pointers in the new address space. See exec_enter_image()
      * for the measurement that pinned it.
      */
-    process_end_other_threads(t, 0, 0);
+    signal_end_other_threads(t);
     fd_close_on_exec(t);
     signal_exec_reset(t);
     exec_enter_image(t, old_mm);

@@ -1732,11 +1732,15 @@ void sched_prepare_sleep_current(u64 ns)
     spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
 }
 
-void sched_cancel_sleep(struct task *t)
+void sched_finish_sleep_current(void)
 {
-    u32 cpu = t->sleep_cpu;
+    struct task *t = current_task();
     u64 flags;
+    u32 cpu;
 
+    if (!t)
+        return;
+    cpu = t->sleep_cpu;
     if (cpu >= MAX_CPUS)
         return;
     flags = spinlock_irqsave(&sleep_lock[cpu]);
@@ -1746,14 +1750,6 @@ void sched_cancel_sleep(struct task *t)
         t->sleeping = false;
     }
     spinlock_unlock_irqrestore(&sleep_lock[cpu], flags);
-}
-
-void sched_finish_sleep_current(void)
-{
-    struct task *t = current_task();
-
-    if (t)
-        sched_cancel_sleep(t);
 }
 
 static int sched_sleep_ns_common(u64 ns, bool interruptible)

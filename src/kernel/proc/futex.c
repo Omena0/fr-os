@@ -196,29 +196,6 @@ long futex_wake_user(u64 address, u32 count)
     return futex_wake_key(task->mm, address, count);
 }
 
-void futex_cancel_task(struct task *task)
-{
-    u64 flags;
-
-    if (!task)
-        return;
-
-    /*
-     * futex_waiting is protected by futex_lock. Reading it before acquiring
-     * the lock races with futex_wake_key(), and can make cancellation observe
-     * a stale membership state.
-     */
-    flags = spinlock_irqsave(&futex_lock);
-    if (task->futex_waiting) {
-        list_del(&task->futex_node);
-        list_init(&task->futex_node);
-        task->futex_waiting = false;
-        task->futex_mm = NULL;
-        task->futex_address = 0;
-    }
-    spinlock_unlock_irqrestore(&futex_lock, flags);
-}
-
 void futex_clear_child_tid(struct task *task)
 {
     u32 zero = 0;

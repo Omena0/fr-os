@@ -1753,6 +1753,8 @@ static void pipe_put(struct pipe *p)
     kfree(p, sizeof(*p));
 }
 
+static void pipe_cancel_task(struct task *task);
+
 /*
  * Sleep until the pipe can be read, or has room for `need` bytes, or the other
  * end closes, or a signal arrives. Returns early for any wakeup: the caller
@@ -1839,9 +1841,9 @@ static void pipe_wake_waiters(struct pipe *p, bool readers)
     }
 }
 
-/* Remove a task from a pipe queue before teardown. The queue's references are
+/* Take a task that something else woke off a pipe's queue. The queue's references are
  * owned by whichever side clears pipe_wait_pipe first: wake or cancellation. */
-void pipe_cancel_task(struct task *task)
+static void pipe_cancel_task(struct task *task)
 {
     struct pipe *p;
 
