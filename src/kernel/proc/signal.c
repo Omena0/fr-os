@@ -1,5 +1,10 @@
 /*
- * signal.c - signal dispositions, the blocked mask and the pending set.
+ * signal.c - signals: dispositions, sending, delivery, stopping.
+ *
+ * A signal is sent to a thread or to a process. Each has its pending signals in a
+ * struct sig_queue, and a signal to a process is taken by one thread that does not
+ * block it. Stopping, continuing and dying are things a process does: they reach
+ * every thread.
  *
  * A disposition is SIGACT_DFL, SIGACT_IGN, or the address of a user handler.
  * The kernel only stores them here; running a handler or taking the default
@@ -20,6 +25,10 @@
 /* The user half of the address space ends here; a handler address at or
  * above it could never be entered from ring 3. */
 #define USER_ADDR_LIMIT 0x0000800000000000ULL
+
+/* Signals that stop the process by default. */
+#define SIG_STOP_MASK (SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) | \
+                       SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU))
 
 /* Signals raised by the instruction that was running. They cannot be left
  * pending while blocked: the instruction would simply fault again. */
@@ -78,123 +87,160 @@ static bool sig_is_fault(int sig)
     return (SIG_BIT(sig) & SIG_FAULT_MASK) != 0;
 }
 
-/* Default action is ignore for these. SIGCHLD, SIGURG and SIGWINCH are the
- * classic ignore-by-default signals. The stop and continue signals are *not* in
- * this list: SIGCONT's default resumes a stopped task, and the stop signals'
- * default stops the task (handled separately in signal_deliver). */
+/* These do nothing by default. SIGCONT has had its effect when it was sent. */
 static bool sig_default_ignored(int sig)
 {
-    switch (sig) {
-    case SIGCHLD:
-    case SIGURG:
-    case SIGWINCH:
-        return true;
-    default:
-        return false;
+    return sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH || sig == SIGCONT;
+}
+
+/* -------------------------------------------------------- shared state ------ */
+
+int signal_alloc(struct task *t)
+{
+    t->sighand = kmalloc_zeroed(sizeof(*t->sighand));
+    t->process = kmalloc_zeroed(sizeof(*t->process));
+    if (!t->sighand || !t->process) {
+        if (t->sighand)
+            kfree(t->sighand, sizeof(*t->sighand));
+        if (t->process)
+            kfree(t->process, sizeof(*t->process));
+        return -ENOMEM;
     }
-}
-
-/* Default action is to stop the task (job control). SIGSTOP is uncatchable;
- * the others can be caught, in which case they run a handler instead. */
-static bool sig_stops_default(int sig)
-{
-    switch (sig) {
-    case SIGSTOP:
-    case SIGTSTP:
-    case SIGTTIN:
-    case SIGTTOU:
-        return true;
-    default:
-        return false;
-    }
-}
-
-static int sig_next(const struct task *t)
-{
-    u64 pending = __atomic_load_n(&t->sig_pending, __ATOMIC_SEQ_CST);
-    u64 deliverable = pending & (~t->sig_mask | SIG_FAULT_MASK);
-
-    if (!deliverable)
-        return 0;
-    return __builtin_ctzll(deliverable) + 1;
-}
-
-/* True when `sig` has at least one queued entry in the FIFO. */
-static bool sigrt_pending(const struct task *t, int sig)
-{
-    u16 i;
-
-    for (i = 0; i < t->sigrt_count; i++) {
-        u16 idx = (u16)((t->sigrt_head + i) % SIGRT_QUEUE_MAX);
-        if (t->sigrt_queue[idx].sig == sig)
-            return true;
-    }
-    return false;
-}
-
-/* Push one queued real-time signal. Returns 0 or -EAGAIN when full. */
-static int sigrt_push(struct task *t, int sig, const struct siginfo_t *info)
-{
-    if (t->sigrt_count >= SIGRT_QUEUE_MAX)
-        return -EAGAIN;
-    t->sigrt_queue[t->sigrt_tail].sig = sig;
-    t->sigrt_queue[t->sigrt_tail].info = *info;
-    t->sigrt_tail = (u16)((t->sigrt_tail + 1) % SIGRT_QUEUE_MAX);
-    t->sigrt_count++;
-    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    refcount_set(&t->sighand->refs, 1);
+    spinlock_init(&t->sighand->lock);
+    refcount_set(&t->process->refs, 1);
+    t->process->live = 1;
+    sigqueue_init(&t->process->queue);
+    sigqueue_init(&t->sig_queue);
     return 0;
 }
 
-/* Pop the oldest queued entry for `sig` into `out`. Returns 0 or -ENOENT.
- * Does not touch sig_pending: the caller (signal_deliver) clears the bit and
- * re-sets it when more entries for the same signal remain. */
-static int sigrt_pop(struct task *t, int sig, struct siginfo_t *out)
+static void sighand_put(struct sighand *h)
 {
-    u16 i;
+    if (refcount_dec_and_test(&h->refs))
+        kfree(h, sizeof(*h));
+}
 
-    for (i = 0; i < t->sigrt_count; i++) {
-        u16 idx = (u16)((t->sigrt_head + i) % SIGRT_QUEUE_MAX);
+static void process_put(struct sig_process *p)
+{
+    if (refcount_dec_and_test(&p->refs))
+        kfree(p, sizeof(*p));
+}
 
-        if (t->sigrt_queue[idx].sig != sig)
-            continue;
-        if (out)
-            *out = t->sigrt_queue[idx].info;
-        /* Compaction: shift the remaining entries down by one. */
-        for (u16 j = i + 1; j < t->sigrt_count; j++) {
-            u16 src = (u16)((t->sigrt_head + j) % SIGRT_QUEUE_MAX);
-            u16 dst = (u16)((t->sigrt_head + j - 1) % SIGRT_QUEUE_MAX);
-            t->sigrt_queue[dst] = t->sigrt_queue[src];
-        }
-        t->sigrt_count--;
-        t->sigrt_tail = (u16)((t->sigrt_tail + SIGRT_QUEUE_MAX - 1) %
-                              SIGRT_QUEUE_MAX);
-        return 0;
+void signal_free(struct task *t)
+{
+    sighand_put(t->sighand);
+    process_put(t->process);
+}
+
+static void actions_copy(struct sighand *to, struct sighand *from)
+{
+    u64 flags = spinlock_irqsave(&from->lock);
+
+    memcpy(to->actions, from->actions, sizeof(to->actions));
+    spinlock_unlock_irqrestore(&from->lock, flags);
+}
+
+void signal_inherit(struct task *child, struct task *parent, bool share_actions,
+                    bool same_process)
+{
+    child->sig_mask = parent->sig_mask;
+    if (share_actions) {
+        sighand_put(child->sighand);
+        child->sighand = parent->sighand;
+        refcount_inc(&child->sighand->refs);
+    } else {
+        actions_copy(child->sighand, parent->sighand);
     }
-    return -ENOENT;
+    if (same_process) {
+        struct sig_process *own = child->process;
+        u64 flags = spinlock_irqsave(&task_all_lock);
+
+        child->process = parent->process;
+        refcount_inc(&child->process->refs);
+        child->process->live++;
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        process_put(own);
+    }
+}
+
+static struct kernel_sigaction action_get(const struct task *t, int sig)
+{
+    u64 flags = spinlock_irqsave(&t->sighand->lock);
+    struct kernel_sigaction ka = t->sighand->actions[sig];
+
+    spinlock_unlock_irqrestore(&t->sighand->lock, flags);
+    return ka;
+}
+
+static void action_set(struct task *t, int sig, const struct kernel_sigaction *ka)
+{
+    u64 flags = spinlock_irqsave(&t->sighand->lock);
+
+    t->sighand->actions[sig] = *ka;
+    spinlock_unlock_irqrestore(&t->sighand->lock, flags);
+}
+
+/* What delivering a signal does. */
+enum sig_effect { SIG_NOTHING, SIG_STOPS, SIG_KILLS, SIG_HANDLED };
+
+static enum sig_effect sig_effect(const struct task *t, int sig)
+{
+    u64 handler = __atomic_load_n(&t->sighand->actions[sig].sa_handler,
+                                  __ATOMIC_ACQUIRE);
+
+    if (handler != SIGACT_DFL && handler != SIGACT_IGN)
+        return SIG_HANDLED;
+    /* The instruction would only fault again, so this cannot be ignored. */
+    if (sig_is_fault(sig))
+        return SIG_KILLS;
+    if (handler == SIGACT_IGN || sig_default_ignored(sig))
+        return SIG_NOTHING;
+    return (SIG_BIT(sig) & SIG_STOP_MASK) ? SIG_STOPS : SIG_KILLS;
+}
+
+/* The signals `t` can take now. A fault is taken even if it is blocked, and the
+ * faulting thread's own queue is where it is. */
+static u64 sig_deliverable(const struct task *t)
+{
+    return (sigqueue_pending(&t->sig_queue) & (~t->sig_mask | SIG_FAULT_MASK)) |
+           (sigqueue_pending(&t->process->queue) & ~t->sig_mask);
+}
+
+/* The next signal to deliver, or 0. SIGKILL goes before everything else. */
+static int sig_next(const struct task *t)
+{
+    u64 deliverable = sig_deliverable(t);
+
+    if (deliverable & SIG_BIT(SIGKILL))
+        return SIGKILL;
+    return deliverable ? __builtin_ctzll(deliverable) + 1 : 0;
+}
+
+/* False if another thread of the process was faster. */
+static bool sig_take(struct task *t, int sig, struct siginfo_t *info)
+{
+    return sigqueue_take(&t->sig_queue, sig, info) ||
+           sigqueue_take(&t->process->queue, sig, info);
+}
+
+static bool process_stopping(const struct task *t)
+{
+    return __atomic_load_n(&t->process->stop_signal, __ATOMIC_ACQUIRE) != 0;
 }
 
 bool signal_has_unblocked_action(const struct task *t)
 {
-    u64 pending;
     u64 deliverable;
 
     if (!t)
         return false;
-    pending = __atomic_load_n(&t->sig_pending, __ATOMIC_SEQ_CST);
-    deliverable = pending & (~t->sig_mask | SIG_FAULT_MASK);
-    while (deliverable) {
-        int sig = __builtin_ctzll(deliverable) + 1;
-        u64 bit = SIG_BIT(sig);
-        u64 action = t->sig_actions[sig].sa_handler;
-
-        deliverable &= ~bit;
-        if (action == SIGACT_IGN && !sig_is_fault(sig))
-            continue;
-        if ((action == SIGACT_DFL || action == SIGACT_IGN) &&
-            !sig_is_fault(sig) && sig_default_ignored(sig))
-            continue;
+    if (process_stopping(t))
         return true;
-    }
+    for (deliverable = sig_deliverable(t); deliverable;
+         deliverable &= deliverable - 1)
+        if (sig_effect(t, __builtin_ctzll(deliverable) + 1) != SIG_NOTHING)
+            return true;
     return false;
 }
 
@@ -204,39 +250,23 @@ static __noreturn void sig_terminate(int sig)
     process_exit_group(0, sig);
 }
 
+/* ------------------------------------------------------------- sending ------- */
+
 /*
- * A stopped task cannot run delivery, so the signals that must act on it now
- * have to reach it: SIGCONT resumes it (and is then delivered for its handler,
- * or discarded by the default action), and SIGKILL wakes it so that delivery can
- * terminate it. A parent blocked in wait4 is woken to report the change.
- *
- * Returns false if this does not apply to `sig` or to the state `t` is in. The
- * caller holds task_all_lock, which keeps t->parent alive.
+ * Everything in this section runs with task_all_lock held. It keeps the list of
+ * threads and the parent pointers valid, and it guards the stop state of every
+ * process.
  */
-static bool signal_resume_locked(struct task *t, int sig)
+
+static bool is_thread_of(const struct task *t, const struct sig_process *p)
 {
-    struct task *parent = t->parent;
-
-    if ((sig != SIGCONT && sig != SIGKILL) ||
-        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_STOPPED)
-        return false;
-
-    if (sig == SIGCONT) {
-        /* Continue discards pending stop signals, as POSIX requires. */
-        __atomic_fetch_and(&t->sig_pending,
-                           ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
-                             SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)),
-                           __ATOMIC_SEQ_CST);
-        t->stop_signal = 0;
-        t->continue_pending = true;
-    }
-    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
-    sched_wake(t);
-    if (parent && parent != t &&
-        __atomic_load_n(&parent->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED)
-        sched_wake(parent);
-    return true;
+    return t->process == p && !t->detached;
 }
+
+/* Every live thread of the process `p`. */
+#define for_each_thread_locked(t, p)                                          \
+    list_for_each_entry(t, &task_all_list, all_node)                          \
+        if (is_thread_of(t, p))
 
 /* Wake a task out of a blocking call if it has a signal to act on. The call
  * looks at its own condition again, so a wake that was not needed is harmless. */
@@ -250,64 +280,149 @@ static void signal_wake(struct task *t)
         sched_wake(t);
 }
 
-/* Make `sig` pending on `t` and record who sent it. */
-static void signal_queue(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
+/* Give every thread a chance to take what is pending for the process. */
+static void wake_threads_locked(struct sig_process *p)
 {
-    /* Delivery reads si_pid and si_uid from these slots, so they come before
-     * the pending bit. */
-    __atomic_store_n(&t->sig_sender_pid[sig], sender_pid, __ATOMIC_RELEASE);
-    __atomic_store_n(&t->sig_sender_uid[sig], sender_uid, __ATOMIC_RELEASE);
+    struct task *t;
 
-    /* Real-time signals are queued so each send delivers once with the value
-     * the sender carried. A standard signal coalesces to one pending bit. */
-    if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
-        struct siginfo_t si;
-
-        memset(&si, 0, sizeof(si));
-        si.si_signo = sig;
-        si.si_code = SI_USER;
-        si.si_pid = (int)sender_pid;
-        si.si_uid = (int)sender_uid;
-        if (sigrt_push(t, sig, &si) == 0)
-            return;
-    }
-    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
-}
-
-/* Send to a task while task_all_lock is held, as a walk over all tasks does. */
-static void signal_send_locked(struct task *t, int sig, u32 sender_pid,
-                               u32 sender_uid)
-{
-    signal_queue(t, sig, sender_pid, sender_uid);
-    if (!signal_resume_locked(t, sig))
+    for_each_thread_locked(t, p)
         signal_wake(t);
 }
 
-/* Send to a task the caller holds a reference to. Takes task_all_lock. */
-void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid)
+void signal_wake_waiters_locked(const struct task *parent)
 {
-    if (!t || !sig_in_range(sig))
+    struct task *t;
+
+    for_each_thread_locked(t, parent->process)
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED)
+            sched_wake(t);
+}
+
+/* Drop signals that a later one cancels, wherever they are pending. */
+static void discard_locked(struct sig_process *p, u64 mask)
+{
+    struct task *t;
+
+    sigqueue_discard(&p->queue, mask);
+    for_each_thread_locked(t, p)
+        sigqueue_discard(&t->sig_queue, mask);
+}
+
+/* The thread whose id is the process id. It stays, as a zombie if it exits
+ * first, until the parent has reaped the process. */
+static struct task *leader_locked(const struct sig_process *p)
+{
+    struct task *t;
+
+    list_for_each_entry(t, &task_all_list, all_node)
+        if (t->process == p && t->pid == t->tgid)
+            return t;
+    return NULL;
+}
+
+static int send_locked(struct task *t, bool to_process,
+                       const struct siginfo_t *info);
+
+/* Tell the parent of a process what happened to it: SIGCHLD, and a wakeup for
+ * every thread that waits for a child. */
+static void notify_parent_locked(struct sig_process *p, int code, int status)
+{
+    struct task *leader = leader_locked(p);
+    struct siginfo_t info = { .si_signo = SIGCHLD, .si_code = code };
+    struct task *parent = leader ? leader->parent : NULL;
+
+    if (!parent || parent->process == p)
         return;
+    info.si_pid = (int)leader->tgid;
+    info.si_uid = (int)leader->cred.uid;
+    info.si_status = status;
+    if ((code != CLD_STOPPED && code != CLD_CONTINUED) ||
+        !(parent->sighand->actions[SIGCHLD].sa_flags & SA_NOCLDSTOP))
+        send_locked(parent, true, &info);
+    signal_wake_waiters_locked(parent);
+}
 
-    signal_queue(t, sig, sender_pid, sender_uid);
-    if (sig == SIGCONT || sig == SIGKILL) {
-        u64 flags = spinlock_irqsave(&task_all_lock);
-        bool resumed = signal_resume_locked(t, sig);
+/* A stopped process has a new SIGCONT: let its threads run. */
+static void continue_locked(struct sig_process *p)
+{
+    struct task *t;
 
-        spinlock_unlock_irqrestore(&task_all_lock, flags);
-        if (resumed)
-            return;
+    if (!p->stop_signal)
+        return;
+    __atomic_store_n(&p->stop_signal, 0, __ATOMIC_RELEASE);
+    if (p->stop_complete) {
+        p->stop_complete = false;
+        p->stop_unreported = false;
+        p->continue_unreported = true;
+        notify_parent_locked(p, CLD_CONTINUED, SIGCONT);
     }
-    signal_wake(t);
+    for_each_thread_locked(t, p)
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED)
+            sched_wake(t);
+}
+
+/* The thread to wake for a signal to the process: the first that does not block
+ * it, which is the main thread if possible. */
+static struct task *pick_thread_locked(struct sig_process *p, int sig)
+{
+    struct task *t;
+
+    for_each_thread_locked(t, p)
+        if (!(t->sig_mask & SIG_BIT(sig)))
+            return t;
+    return NULL;
+}
+
+/* Send a signal to the thread `t`, or to its process. Returns 0 or -EAGAIN. */
+static int send_locked(struct task *t, bool to_process,
+                       const struct siginfo_t *info)
+{
+    struct sig_process *p = t->process;
+    int sig = info->si_signo;
+    int rc;
+
+    if (sig == SIGCONT) {
+        discard_locked(p, SIG_STOP_MASK);
+        continue_locked(p);
+    } else if (SIG_BIT(sig) & SIG_STOP_MASK) {
+        discard_locked(p, SIG_BIT(SIGCONT));
+    }
+
+    rc = sigqueue_add(to_process ? &p->queue : &t->sig_queue, info);
+    if (rc < 0)
+        return rc;
+    if (to_process)
+        t = pick_thread_locked(p, sig);
+    if (!t)
+        return 0;       /* taken when a thread unblocks it */
+    if (sig == SIGKILL &&
+        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED)
+        sched_wake(t);
+    else
+        signal_wake(t);
+    return 0;
+}
+
+static struct siginfo_t info_from(const struct task *sender, int sig, int code)
+{
+    return (struct siginfo_t){
+        .si_signo = sig,
+        .si_code = code,
+        .si_pid = sender ? (int)sender->tgid : 0,
+        .si_uid = sender ? (int)sender->cred.uid : 0,
+    };
 }
 
 void signal_send(struct task *t, int sig)
 {
-    struct task *sender = current_task();
+    struct siginfo_t info = info_from(current_task(), sig, SI_USER);
+    u64 flags;
 
-    signal_send_from(t, sig,
-                     sender ? (u32)sender->pid : 0,
-                     sender ? (u32)sender->cred.uid : 0);
+    if (!t || !sig_in_range(sig))
+        return;
+    flags = spinlock_irqsave(&task_all_lock);
+    send_locked(t, false, &info);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 
 void process_deliver_signal(int signo, struct interrupt_frame *frame)
@@ -316,11 +431,101 @@ void process_deliver_signal(int signo, struct interrupt_frame *frame)
     signal_send(current_task(), signo);
 }
 
-static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka,
-                struct sig_regs *r, const struct siginfo_t *rt)
+/* ------------------------------------------------------- stop and exit ------ */
+
+/* The stop is complete, and the parent hears of it, when the last thread that
+ * was still running has stopped or exited. */
+static void stop_check_locked(struct sig_process *p)
+{
+    struct task *t;
+
+    if (!p->stop_signal || p->stop_complete || !p->live)
+        return;
+    for_each_thread_locked(t, p)
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TASK_STOPPED)
+            return;
+    p->stop_complete = true;
+    p->stop_unreported = true;
+    p->continue_unreported = false;
+    notify_parent_locked(p, CLD_STOPPED, p->stop_signal);
+}
+
+/* While the process is stopped, keep the current thread off the CPU. Other
+ * wakeups than SIGCONT and SIGKILL do not end that. */
+static void stop_current(struct task *t)
+{
+    struct sig_process *p = t->process;
+
+    while (process_stopping(t)) {
+        u64 flags = spinlock_irqsave(&task_all_lock);
+
+        if (!p->stop_signal || (sig_deliverable(t) & SIG_BIT(SIGKILL))) {
+            spinlock_unlock_irqrestore(&task_all_lock, flags);
+            return;
+        }
+        /* Off the run queue before the parent is told, or its SIGCONT could
+         * come too early to have an effect. */
+        __atomic_store_n(&t->state, TASK_STOPPED, __ATOMIC_RELEASE);
+        sched_remove(t);
+        stop_check_locked(p);
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        schedule();
+    }
+}
+
+/* The default action of a stop signal: every thread of the process stops. */
+static void stop_process(struct task *t, int sig)
+{
+    struct sig_process *p = t->process;
+    u64 flags = spinlock_irqsave(&task_all_lock);
+
+    if (!p->stop_signal) {
+        p->stop_complete = false;
+        __atomic_store_n(&p->stop_signal, sig, __ATOMIC_RELEASE);
+        wake_threads_locked(p);
+    }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    stop_current(t);
+}
+
+struct task *signal_exit_locked(struct task *t)
+{
+    struct sig_process *p = t->process;
+    struct task *leader;
+    struct kernel_sigaction *chld;
+
+    if (--p->live) {
+        /* This thread may have been woken for a signal it now leaves behind. */
+        stop_check_locked(p);
+        wake_threads_locked(p);
+        return NULL;
+    }
+
+    leader = leader_locked(p);
+    if (!leader || !leader->parent || leader->parent->process == p)
+        return NULL;
+    if (p->group_exit && p->term_signal)
+        notify_parent_locked(p, CLD_KILLED, p->term_signal);
+    else
+        notify_parent_locked(p, CLD_EXITED, (p->group_exit ? p->exit_code
+                                             : leader->exit_code) & 0xff);
+
+    /* A parent that ignores SIGCHLD does not want to wait for its children. */
+    chld = &leader->parent->sighand->actions[SIGCHLD];
+    if (chld->sa_handler != SIGACT_IGN && !(chld->sa_flags & SA_NOCLDWAIT))
+        return NULL;
+    if (list_empty(&leader->sibling))
+        return NULL;
+    list_del_init(&leader->sibling);
+    leader->reaped = true;
+    return leader;
+}
+
+static void sig_setup_frame(struct task *t, int sig,
+                const struct kernel_sigaction *ka,
+                struct sig_regs *r, const struct siginfo_t *info)
 {
     struct sig_saved s;
-    struct siginfo_t info;
     u64 handler = ka->sa_handler;
     u64 restorer = ka->sa_restorer;
     u64 base, top, frame, entry_sp, info_addr, uc_addr;
@@ -392,20 +597,7 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     if (with_info) {
         u8 zero_uc[SIG_UC_BYTES] = { 0 };
 
-        memset(&info, 0, sizeof(info));
-        info.si_signo = sig;
-        info.si_errno = 0;
-        if (rt) {
-            info.si_code = rt->si_code;
-            info.si_pid = rt->si_pid;
-            info.si_uid = rt->si_uid;
-            info.si_value = rt->si_value;
-        } else {
-            info.si_code = SI_USER;
-            info.si_pid = (int)t->sig_sender_pid[sig];
-            info.si_uid = (int)t->sig_sender_uid[sig];
-        }
-        if (copy_to_user(info_addr, &info, sizeof(info)) < 0 ||
+        if (copy_to_user(info_addr, info, sizeof(*info)) < 0 ||
             copy_to_user(uc_addr, zero_uc, sizeof(zero_uc)) < 0)
             sig_terminate(SIGSEGV);
     }
@@ -416,7 +608,7 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     t->sig_mask &= ~SIG_UNBLOCKABLE;
 
     if (ka->sa_flags & SA_RESETHAND)
-        memset(ka, 0, sizeof(*ka));
+        action_set(t, sig, &(struct kernel_sigaction){ 0 });
 
     *r->rsp = entry_sp;
     *r->rip = handler;
@@ -427,146 +619,74 @@ static void sig_setup_frame(struct task *t, int sig, struct kernel_sigaction *ka
     *r->rflags &= ~RFLAGS_DF;
 }
 
-/*
- * Stop the current task (the default action of SIGSTOP, SIGTSTP, SIGTTIN and
- * SIGTTOU). Publish the stop state, wake a parent blocked in wait4 so it can
- * report WUNTRACED, then go off the CPU. This function returns only when a
- * SIGCONT (or SIGKILL) resumes the task; the caller then treats delivery as
- * complete for the stop signal.
- */
-static void sig_stop_current(struct task *t, int sig)
-{
-    struct task *parent = NULL;
-    int parent_state = -1;
-    u64 flags;
-
-    /*
-     * Publish the stopped state and take the child off the run queue under
-     * task_all_lock, exactly like task_exit_current() publishes a zombie.
-     * Only then wake a parent blocked in wait4. If the parent is woken
-     * first, it rescans while this task is still TASK_RUNNING, re-blocks,
-     * and this later STOPPED publication never wakes it again — a lost
-     * wakeup that leaves the child stopped-but-unreported forever.
-     */
-    flags = spinlock_irqsave(&task_all_lock);
-    t->stop_signal = sig;
-    t->stop_reported = false;
-    __atomic_store_n(&t->state, TASK_STOPPED, __ATOMIC_RELEASE);
-    sched_remove(t);
-    if (t->parent && t->parent != t) {
-        struct list_head *pos;
-
-        list_for_each(pos, &task_all_list) {
-            struct task *c = list_entry(pos, struct task, all_node);
-
-            if (c == t->parent && !c->reaped) {
-                parent = c;
-                task_get(parent);
-                parent_state = (int)parent->state;
-                break;
-            }
-        }
-    }
-    spinlock_unlock_irqrestore(&task_all_lock, flags);
-
-    if (parent && parent_state == TASK_BLOCKED)
-        sched_wake_nopreempt(parent);
-    if (parent)
-        task_put(parent);
-
-    schedule();
-}
-
 bool signal_interrupted(void)
 {
     struct task *t = current_task();
-    int sig;
 
-    while (t && (sig = sig_next(t)) != 0) {
-        u64 handler = t->sig_actions[sig].sa_handler;
-        bool ignored = handler == SIGACT_IGN;
+    if (!t)
+        return false;
+    for (;;) {
+        struct siginfo_t info;
+        enum sig_effect effect;
+        int sig;
 
-        if (sig_is_fault(sig) || (handler != SIGACT_DFL && !ignored))
+        stop_current(t);
+        sig = sig_next(t);
+        if (!sig)
+            return false;
+        effect = sig_effect(t, sig);
+        if (effect == SIG_HANDLED || effect == SIG_KILLS)
             return true;
-        if (!ignored && !sig_stops_default(sig) && !sig_default_ignored(sig) &&
-            sig != SIGCONT)
-            return true;
-
         /* Everything else is dealt with here, and the wait goes on. */
-        __atomic_fetch_and(&t->sig_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
-        while (sigrt_pop(t, sig, NULL) == 0)
-            ;
-        if (!ignored && sig_stops_default(sig))
-            sig_stop_current(t, sig);
+        if (sig_take(t, sig, &info) && effect == SIG_STOPS)
+            stop_process(t, sig);
     }
-    return false;
 }
 
 bool signal_is_discarded(const struct task *t, int sig)
 {
     return (t->sig_mask & SIG_BIT(sig)) ||
-           t->sig_actions[sig].sa_handler == SIGACT_IGN;
+           t->sighand->actions[sig].sa_handler == SIGACT_IGN;
 }
 
 static bool signal_deliver(struct sig_regs *r)
 {
     struct task *t = current_task();
-    int sig;
 
     if (!t)
         return false;
     for (;;) {
-        struct kernel_sigaction *ka;
-        struct siginfo_t rt_info;
-        const struct siginfo_t *rt = NULL;
+        struct kernel_sigaction ka;
+        struct siginfo_t info;
+        enum sig_effect effect;
+        int sig;
 
+        stop_current(t);
         sig = sig_next(t);
         if (!sig) {
             if (r->restart)
                 sig_restart_call(r);
             return false;
         }
-        __atomic_fetch_and(&t->sig_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
-        ka = &t->sig_actions[sig];
-
-        /* A real-time signal delivers one queued entry at a time: pop the
-         * oldest, and re-raise the pending bit while more remain. */
-        if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
-            if (sigrt_pop(t, sig, &rt_info) == 0) {
-                rt = &rt_info;
-                if (sigrt_pending(t, sig)) {
-                    __atomic_fetch_or(&t->sig_pending, SIG_BIT(sig),
-                                      __ATOMIC_SEQ_CST);
-                }
-            }
-        }
-
-        /* SIGCONT's default on a running task is to discard it. A stopped
-         * task is already resumed at send time (signal_send), so the bit here
-         * is only ever a "nothing to do" for a running task, or a handler. */
-        if (sig == SIGCONT &&
-            (ka->sa_handler == SIGACT_DFL || ka->sa_handler == SIGACT_IGN))
+        effect = sig_effect(t, sig);
+        if (!sig_take(t, sig, &info) || effect == SIG_NOTHING)
             continue;
-
-        if (ka->sa_handler == SIGACT_IGN && !sig_is_fault(sig))
-            continue;
-        if (ka->sa_handler == SIGACT_DFL || ka->sa_handler == SIGACT_IGN) {
-            if (!sig_is_fault(sig) && sig_stops_default(sig)) {
-                /* Returns when SIGCONT or SIGKILL has resumed the task. */
-                sig_stop_current(t, sig);
-                continue;
-            }
-            if (!sig_is_fault(sig) && sig_default_ignored(sig))
-                continue;
+        if (effect == SIG_KILLS)
             sig_terminate(sig);
+        if (effect == SIG_STOPS) {
+            /* Returns when SIGCONT or SIGKILL has resumed the process. */
+            stop_process(t, sig);
+            continue;
         }
+
+        ka = action_get(t, sig);
         if (r->restart) {
-            if (ka->sa_flags & SA_RESTART)
+            if (ka.sa_flags & SA_RESTART)
                 sig_restart_call(r);
             else
                 *r->rax = (u64)-EINTR;
         }
-        sig_setup_frame(t, sig, ka, r, rt);
+        sig_setup_frame(t, sig, &ka, r, &info);
         return true;
     }
 }
@@ -590,7 +710,7 @@ void signal_deliver_interrupt(struct interrupt_frame *frame)
     struct sig_resume *rec;
     struct sig_regs r = { 0 };
 
-    if (!t || !sig_next(t))
+    if (!t || (!sig_next(t) && !process_stopping(t)))
         return;
 
     rec = &t->sig_resume;
@@ -736,67 +856,57 @@ static bool sig_may_send(const struct task *from, const struct task *to)
  * kill(2). pid > 0 names one process; pid == 0 the caller's process group;
  * pid < -1 the group -pid; pid == -1 every process except the caller and init.
  * Signal 0 checks that the target exists and may be signalled, and sends
- * nothing.
+ * nothing. Each process gets the signal once, for whichever thread takes it.
  */
 long sys_kill(s64 pid, s64 sig)
 {
     struct task *me = current_task();
-    struct list_head *pos;
+    struct siginfo_t info;
+    struct task *t;
     u64 flags;
-    long matched = 0;
-    long err = -ESRCH;
+    long rc = -ESRCH;
 
     if (!me)
         return -ESRCH;
     if (sig < 0 || sig >= NSIG)
         return -EINVAL;
-
-    if (pid > 0) {
-        struct task *t = task_find_by_pid((u32)pid);
-
-        if (!t)
-            return -ESRCH;
-        if (!sig_may_send(me, t)) {
-            task_put(t);
-            return -EPERM;
-        }
-        if (sig)
-            signal_send(t, (int)sig);
-        task_put(t);
-        return 0;
-    }
+    info = info_from(me, (int)sig, SI_USER);
 
     flags = spinlock_irqsave(&task_all_lock);
-    list_for_each(pos, &task_all_list) {
-        struct task *t = list_entry(pos, struct task, all_node);
+    list_for_each_entry(t, &task_all_list, all_node) {
         bool hit;
 
-        if (t->state == TASK_ZOMBIE || t->state == TASK_DEAD || t->reaped)
+        if (t->reaped)
             continue;
-        if (pid == -1)
-            hit = t->pid != 1 && t != me;
+        if (pid > 0)            /* the id of any thread names its process */
+            hit = t->pid == (u32)pid;
+        else if (t->pid != t->tgid || !t->process->live)
+            hit = false;
+        else if (pid == -1)
+            hit = t->pid != 1 && t->tgid != me->tgid;
         else
             hit = t->pgid == (pid == 0 ? me->pgid : (u32)-pid);
         if (!hit)
             continue;
         if (!sig_may_send(me, t)) {
-            err = -EPERM;
+            if (rc != 0)
+                rc = -EPERM;
             continue;
         }
-        matched++;
+        rc = 0;
         if (sig)
-            signal_send_locked(t, (int)sig, me->pid, me->cred.uid);
+            send_locked(t, true, &info);
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
-
-    return matched ? 0 : err;
+    return rc;
 }
 
 /* The terminal's way to send ^C, ^\ and ^Z. The kernel is the sender, so si_pid
  * and si_uid are 0. */
 long signal_group(u32 pgid, int sig)
 {
-    struct list_head *pos;
+    struct siginfo_t info = info_from(NULL, sig, SI_USER);
+    struct task *t;
     u64 flags;
     long matched = 0;
 
@@ -804,104 +914,75 @@ long signal_group(u32 pgid, int sig)
         return -EINVAL;
 
     flags = spinlock_irqsave(&task_all_lock);
-    list_for_each(pos, &task_all_list) {
-        struct task *t = list_entry(pos, struct task, all_node);
-
-        if (t->state == TASK_ZOMBIE || t->state == TASK_DEAD || t->reaped ||
+    list_for_each_entry(t, &task_all_list, all_node) {
+        if (t->reaped || t->pid != t->tgid || !t->process->live ||
             t->pgid != pgid)
             continue;
         matched++;
         if (sig)
-            signal_send_locked(t, sig, 0, 0);
+            send_locked(t, true, &info);
     }
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     return matched;
 }
 
-/* Send a signal to one thread. Signal zero performs the same existence and
- * permission check as kill(2) without queuing a signal. */
-long sys_tkill(s64 tid, s64 sig)
+/* Find the thread `tid` and send it, or its process, a signal. info->si_signo 0
+ * only checks. */
+static long send_to_tid(s64 tid, bool to_process, const struct siginfo_t *info)
 {
     struct task *me = current_task();
-    struct task *target;
+    struct task *t;
+    long rc = -ESRCH;
+    u64 flags;
 
     if (!me || tid <= 0 || (u64)tid > 0xffffffffULL)
         return -ESRCH;
-    if (sig < 0 || sig >= NSIG)
-        return -EINVAL;
-
-    target = task_find_by_tid((u32)tid);
-    if (!target)
-        return -ESRCH;
-    if (target->state == TASK_ZOMBIE || target->state == TASK_DEAD) {
-        task_put(target);
-        return -ESRCH;
+    flags = spinlock_irqsave(&task_all_lock);
+    list_for_each_entry(t, &task_all_list, all_node) {
+        if (t->tid != (u32)tid || t->reaped)
+            continue;
+        if (to_process ? t->process->live == 0 : t->detached)
+            break;
+        rc = sig_may_send(me, t) ? 0 : -EPERM;
+        if (rc == 0 && info->si_signo)
+            rc = send_locked(t, to_process, info);
+        break;
     }
-    if (!sig_may_send(me, target)) {
-        task_put(target);
-        return -EPERM;
-    }
-    if (sig)
-        signal_send(target, (int)sig);
-    task_put(target);
-    return 0;
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return rc;
 }
 
-/* rt_sigqueueinfo(pid, sig, info): send a signal carrying a user siginfo_t.
- * Real-time signals are queued with their si_value; other signals are sent
- * with the caller's identity and the supplied si_code. Linux semantics:
- * -EAGAIN when the target's real-time queue is full, -EINVAL for a signal
- * out of range or a bad info pointer (the caller may pass NULL when only
- * sending the signal number). */
+/* Send a signal to one thread. */
+long sys_tkill(s64 tid, s64 sig)
+{
+    struct siginfo_t info;
+
+    if (sig < 0 || sig >= NSIG)
+        return -EINVAL;
+    info = info_from(current_task(), (int)sig, SI_TKILL);
+    return send_to_tid(tid, false, &info);
+}
+
+/* rt_sigqueueinfo(pid, sig, info): send a process a signal that carries the
+ * caller's si_code and si_value. The sender's identity is always the real one.
+ * `uinfo` may be NULL. -EAGAIN if the queue of real-time signals is full. */
 long sys_rt_sigqueueinfo(s64 pid, s64 sig, const struct siginfo_t *uinfo)
 {
-    struct task *me = current_task();
-    struct task *target;
-    struct siginfo_t info;
-    long rc;
+    struct siginfo_t info = info_from(current_task(), (int)sig, SI_QUEUE);
 
-    if (!me || pid <= 0 || (u64)pid > 0xffffffffULL)
-        return -ESRCH;
     if (sig <= 0 || sig >= NSIG)
         return -EINVAL;
-
-    target = task_find_by_pid((u32)pid);
-    if (!target)
-        return -ESRCH;
-    if (target->state == TASK_ZOMBIE || target->state == TASK_DEAD) {
-        task_put(target);
-        return -ESRCH;
-    }
-    if (!sig_may_send(me, target)) {
-        task_put(target);
-        return -EPERM;
-    }
-
-    memset(&info, 0, sizeof(info));
     if (uinfo) {
-        if (copy_from_user(&info, (u64)(uintptr_t)uinfo, sizeof(info)) < 0) {
-            task_put(target);
+        struct siginfo_t from;
+
+        if (copy_from_user(&from, (u64)(uintptr_t)uinfo, sizeof(from)) < 0)
             return -EFAULT;
-        }
+        if (from.si_code)
+            info.si_code = from.si_code;
+        info.si_errno = from.si_errno;
+        info.si_value = from.si_value;
     }
-    info.si_signo = (int)sig;
-    info.si_pid = (int)me->pid;
-    info.si_uid = (int)me->cred.uid;
-    if (!info.si_code)
-        info.si_code = SI_QUEUE;
-
-    /* Real-time signals queue; a full queue is EAGAIN. */
-    if (sig >= SIGRTMIN && sig <= SIGRTMAX) {
-        rc = sigrt_push(target, (int)sig, &info);
-        if (rc == 0)
-            signal_wake(target);
-        task_put(target);
-        return rc;
-    }
-
-    signal_send_from(target, (int)sig, (u32)me->pid, (u32)me->cred.uid);
-    task_put(target);
-    return 0;
+    return send_to_tid(pid, true, &info);
 }
 
 long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize)
@@ -924,10 +1005,22 @@ long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize)
         if (ka.sa_handler > SIGACT_IGN && ka.sa_handler >= USER_ADDR_LIMIT)
             return -EINVAL;
     }
-    if (oact && copy_to_user(oact, &t->sig_actions[sig], sizeof(ka)) < 0)
-        return -EFAULT;
-    if (act)
-        t->sig_actions[sig] = ka;
+    if (oact) {
+        struct kernel_sigaction old = action_get(t, sig);
+
+        if (copy_to_user(oact, &old, sizeof(old)) < 0)
+            return -EFAULT;
+    }
+    if (act) {
+        action_set(t, sig, &ka);
+        /* Ignoring a signal also drops one that is pending, even if blocked. */
+        if (sig_effect(t, sig) == SIG_NOTHING) {
+            u64 flags = spinlock_irqsave(&task_all_lock);
+
+            discard_locked(t->process, SIG_BIT(sig));
+            spinlock_unlock_irqrestore(&task_all_lock, flags);
+        }
+    }
     return 0;
 }
 
@@ -960,6 +1053,13 @@ long sys_rt_sigprocmask(int how, u64 set, u64 oset, u64 sigsetsize)
     else
         blocked = new_set;
     t->sig_mask = blocked & ~SIG_UNBLOCKABLE;
+    /* A signal this thread was woken for may now be another thread's to take. */
+    if (sigqueue_pending(&t->process->queue) & t->sig_mask) {
+        u64 flags = spinlock_irqsave(&task_all_lock);
+
+        wake_threads_locked(t->process);
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+    }
     return 0;
 }
 
@@ -972,7 +1072,8 @@ long sys_rt_sigpending(u64 set, u64 sigsetsize)
         return -ESRCH;
     if (sigsetsize != sizeof(sigset_t))
         return -EINVAL;
-    pending = __atomic_load_n(&t->sig_pending, __ATOMIC_SEQ_CST);
+    pending = (sigqueue_pending(&t->sig_queue) |
+               sigqueue_pending(&t->process->queue)) & t->sig_mask;
     if (copy_to_user(set, &pending, sizeof(pending)) < 0)
         return -EFAULT;
     return 0;
@@ -980,9 +1081,31 @@ long sys_rt_sigpending(u64 set, u64 sigsetsize)
 
 void signal_exec_reset(struct task *t)
 {
-    for (int sig = 1; sig < NSIG; sig++) {
-        if (t->sig_actions[sig].sa_handler <= SIGACT_IGN)
-            continue;
-        memset(&t->sig_actions[sig], 0, sizeof(t->sig_actions[sig]));
+    struct sighand *h = t->sighand;
+
+    /* A task created with CLONE_SIGHAND keeps the old program's actions. */
+    if (refcount_read(&h->refs) > 1) {
+        struct sighand *own = kmalloc_zeroed(sizeof(*own));
+        u64 flags;
+
+        if (!own)
+            sig_terminate(SIGKILL);     /* the old program is already gone */
+        refcount_set(&own->refs, 1);
+        spinlock_init(&own->lock);
+        actions_copy(own, h);
+        flags = spinlock_irqsave(&task_all_lock);
+        t->sighand = own;
+        spinlock_unlock_irqrestore(&task_all_lock, flags);
+        sighand_put(h);
+        h = own;
     }
+
+    for (int sig = 1; sig < NSIG; sig++)
+        if (h->actions[sig].sa_handler > SIGACT_IGN)
+            memset(&h->actions[sig], 0, sizeof(h->actions[sig]));
+
+    /* The alternate stack was in the old address space. */
+    t->ss_sp = 0;
+    t->ss_size = 0;
+    t->ss_flags = 0;
 }

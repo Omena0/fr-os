@@ -26,6 +26,7 @@ struct thread_control {
 
 static __thread struct thread_control *current_thread;
 
+extern void sys_exit(int status) __attribute__((noreturn));
 extern long __syscall0(long number);
 extern long __syscall6(long number, long a1, long a2, long a3, long a4,
                        long a5, long a6);
@@ -51,7 +52,7 @@ static __attribute__((noreturn)) void thread_trampoline(void *argument)
 
     current_thread = control;
     control->result = control->start_routine(control->argument);
-    _exit(0);
+    sys_exit(0);
 }
 
 int pthread_attr_init(pthread_attr_t *attr)
@@ -176,9 +177,9 @@ int pthread_join(pthread_t thread, void **result)
             return err;
     }
 
-    int status = 0;
-    if (waitpid(control->kernel_tid, &status, 0) < 0)
-        return errno ? errno : ESRCH;
+    while (waitpid(control->kernel_tid, NULL, 0) < 0)
+        if (errno != EINTR)
+            return errno;
     if (result)
         *result = control->result;
     if (control->tls_region)
@@ -204,7 +205,7 @@ void pthread_exit(void *result)
 {
     if (current_thread)
         current_thread->result = result;
-    _exit(0);
+    sys_exit(0);
 }
 
 int pthread_mutex_init(pthread_mutex_t *mutex, const void *attr)

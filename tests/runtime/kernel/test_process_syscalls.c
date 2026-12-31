@@ -507,7 +507,7 @@ static int test_wait4_interrupted_by_signal(void) {
     victim = (pid_t)syscall1(SYS_fork, 0);
     TEST_ASSERT(victim >= 0, "fork should not fail");
     if (victim == 0) {
-        struct timespec req = { 1, 0 };
+        struct timespec req = { 0, 300000000 };
 
         nanosleep(&req, NULL);
         syscall1(SYS_exit, 42);
@@ -523,13 +523,14 @@ static int test_wait4_interrupted_by_signal(void) {
         syscall1(SYS_exit, 0);
     }
 
-    ret = syscall4(SYS_wait4, -1, (long)&status, 0, 0);
+    /* Not for any child: the sender may have exited too by the time we run. */
+    ret = syscall4(SYS_wait4, victim, (long)&status, 0, 0);
     TEST_ASSERT_EQ(ret, -EINTR,
                    "wait4 should return EINTR when woken by a signal");
     TEST_ASSERT_EQ(sig_hits, 1, "the handler should have run once");
 
     /* Reap both children. The sender is already a zombie; the victim exits
-     * after its one-second sleep. */
+     * after its sleep. */
     TEST_ASSERT_EQ(syscall4(SYS_wait4, -1, (long)&status, 0, 0), sender,
                    "wait4 should reap the sender next");
     TEST_ASSERT_EQ(syscall4(SYS_wait4, victim, (long)&status, 0, 0), victim,
@@ -710,8 +711,8 @@ static int test_siginfo_handlers(void) {
     TEST_ASSERT_EQ(info_hits, 1, "the SA_SIGINFO handler should run once");
     TEST_ASSERT_EQ(info_signo, SIGUSR2,
                    "siginfo.si_signo should be the delivered signal");
-    TEST_ASSERT_EQ(info_code, SI_USER,
-                   "siginfo.si_code should report a user-space sender");
+    TEST_ASSERT_EQ(info_code, SI_TKILL,
+                   "siginfo.si_code should report a signal to this thread");
     TEST_ASSERT_EQ(info_pid, getpid(),
                    "a raise from ourselves should name our own pid as sender");
 

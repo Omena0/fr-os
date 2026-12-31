@@ -2,6 +2,7 @@
 #include <list.h>
 #include <spinlock.h>
 #include <task.h>
+#include <signals.h>
 #include <sched.h>
 #include <process.h>
 #include <futex.h>
@@ -140,6 +141,13 @@ long futex_wait_user(u64 address, u32 expected)
             continue;
         }
 
+        if (signal_has_unblocked_action(task)) {
+            spinlock_unlock_irqrestore(&futex_lock, flags);
+            if (signal_interrupted())
+                return -ERESTARTSYS;
+            continue;
+        }
+
         task->futex_mm = task->mm;
         task->futex_address = address;
         task->futex_waiting = true;
@@ -151,9 +159,9 @@ long futex_wait_user(u64 address, u32 expected)
         schedule();
 
         /* A real futex wake removed our node (futex_waiting is now false).
-         * If it is still true, the wake did not come from this key (a parent
-         * exit, a signal, or a generic kick made the task runnable again);
-         * loop to re-block instead of returning with the node still listed. */
+         * If it is still true, the wake did not come from this key: a child
+         * exited, or there is a signal. Look at both the signal and the word
+         * again. */
         flags = spinlock_irqsave(&futex_lock);
         if (!task->futex_waiting) {
             spinlock_unlock_irqrestore(&futex_lock, flags);

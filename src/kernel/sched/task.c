@@ -21,6 +21,7 @@
 #include <kstring.h>
 #include <percpu.h>
 #include <task.h>
+#include <signals.h>
 #include <sched.h>
 #include <process.h>
 #include <vfs.h>
@@ -90,6 +91,10 @@ struct task *task_alloc(const char *name, struct address_space *mm)
 
     if (!t)
         return NULL;
+    if (signal_alloc(t) < 0) {
+        kfree(t, sizeof(*t));
+        return NULL;
+    }
     task_rlimit_defaults(t);
 
     t->pid = alloc_pid();
@@ -110,10 +115,8 @@ struct task *task_alloc(const char *name, struct address_space *mm)
         mm_get(mm);
 
     t->kernel_stack = kstack_alloc(TASK_KERNEL_STACK_SIZE);
-    if (!t->kernel_stack) {
-        kfree(t, sizeof(*t));
-        return NULL;
-    }
+    if (!t->kernel_stack)
+        goto fail;
 
     /*
      * FXSAVE writes 512 bytes and the allocation is a power of two larger
@@ -122,11 +125,8 @@ struct task *task_alloc(const char *name, struct address_space *mm)
      * 8-byte alignment, and fxsave wants 16.
      */
     u64 *fpu = kmalloc(TASK_FPU_STATE_SIZE + 64);
-    if (!fpu) {
-        kstack_free(t->kernel_stack);
-        kfree(t, sizeof(*t));
-        return NULL;
-    }
+    if (!fpu)
+        goto fail;
     t->fpu_state = (u64 *)ALIGN_UP((u64)fpu, 64);
     /*
      * Initialise from the CPU's own state rather than from zero. A zeroed
@@ -138,12 +138,8 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     fpu_save(t->fpu_state);
 
     t->fdtable = fd_table_create();
-    if (!t->fdtable) {
-        kfree((void *)((u64)t->fpu_state & ~63ULL), TASK_FPU_STATE_SIZE + 64);
-        kstack_free(t->kernel_stack);
-        kfree(t, sizeof(*t));
-        return NULL;
-    }
+    if (!t->fdtable)
+        goto fail;
 
     t->policy = SCHED_NORMAL;
     t->nice = 0;
@@ -183,6 +179,17 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 
     return t;
+
+fail:
+    if (t->fpu_state)
+        kfree((void *)((u64)t->fpu_state & ~63ULL), TASK_FPU_STATE_SIZE + 64);
+    if (t->kernel_stack)
+        kstack_free(t->kernel_stack);
+    if (mm)
+        mm_put(mm);
+    signal_free(t);
+    kfree(t, sizeof(*t));
+    return NULL;
 }
 
 struct task *task_create_kernel(void (*fn)(void *), void *arg, const char *name)
@@ -211,8 +218,6 @@ void task_inherit(struct task *child, struct task *parent)
     child->policy = parent->policy;
     child->cred = parent->cred;
     memcpy(child->rlim, parent->rlim, sizeof(child->rlim));
-    memcpy(child->sig_actions, parent->sig_actions, sizeof(child->sig_actions));
-    child->sig_mask = parent->sig_mask;
     cpumask_copy(&child->cpumask, &parent->cpumask);
     child->affinity_mask = parent->affinity_mask;
     /*
@@ -386,7 +391,7 @@ bool task_reparent_children_locked(struct task *old_parent,
 
         list_del_init(&child->sibling);
         child->parent = new_parent;
-        child->ppid = new_parent ? new_parent->pid : 0;
+        child->ppid = new_parent ? new_parent->tgid : 0;
 
         if (new_parent)
             list_add_tail(&child->sibling, &new_parent->children);
@@ -494,6 +499,7 @@ void task_put(struct task *t)
         kstack_free(t->kernel_stack);
         t->kernel_stack = NULL;
     }
+    signal_free(t);
     kfree(t, sizeof(*t));
 }
 
@@ -525,67 +531,47 @@ __noreturn void task_exit_current(int code)
     klog_emit(KLOG_DEBUG, "task", "task_exit_current: pid=%u code=%d parent=%p",
           t->pid, code, (void *)t->parent);
 
-        futex_cancel_task(t);
-        futex_clear_child_tid(t);
+    futex_cancel_task(t);
+    futex_clear_child_tid(t);
     t->exit_code = code;
 
     /*
      * A zombie remains on its parent's child list until wait4() reaps it.
-     * Reparent our own children before this task can be reaped: otherwise
-     * their raw parent pointers would outlive the parent task object.
+     * Our own children go to another thread of the process, or to init with the
+     * last one, before this task can be reaped: their parent pointers must not
+     * outlive it.
      *
-     * The wait4 scan-and-block transition uses task_all_lock too. We publish
-     * the zombie and capture referenced wake targets under that lock, then
-     * wake them after unlocking. A waiter either sees the zombie under the
-     * lock or becomes blocked before this exit path can publish it.
+     * wait4's scan-and-block takes task_all_lock too. A waiter either sees the
+     * zombie under the lock or is blocked when it is woken here.
      */
-    struct task *init = task_find_by_pid(1);
-    struct task *parent = NULL;
-    int parent_state = -1;
-    bool wake_init = false;
-
-    if (init == t) {
-        task_put(init);
-        init = NULL;
-    }
-
+    struct task *heir = NULL, *other, *init = NULL, *unwanted;
     u64 flags = spinlock_irqsave(&task_all_lock);
+
     __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
     t->reaped = false;
-
-    wake_init = task_reparent_children_locked(t, init);
-
-    if (t->parent && t->parent != t) {
-        struct list_head *pos;
-
-        /* Never dereference a raw parent pointer until it is found alive in
-         * task_all_list, which task_put() removes under this same lock. */
-        list_for_each(pos, &task_all_list) {
-            struct task *candidate = list_entry(pos, struct task, all_node);
-
-            if (candidate == t->parent && !candidate->reaped) {
-                parent = candidate;
-                task_get(parent);
-                parent_state = (int)parent->state;
-                break;
-            }
-        }
-    }
-
     sched_remove(t);
+
+    list_for_each_entry(other, &task_all_list, all_node) {
+        if (other->detached)
+            continue;
+        if (other->process == t->process) {
+            heir = other;
+            break;
+        }
+        if (other->pid == 1)
+            init = other;
+    }
+    if (task_reparent_children_locked(t, heir ? heir : init) && !heir && init)
+        signal_wake_waiters_locked(init);
+
+    /* Wake a thread that joins this one, then report the end of the process. */
+    if (t->parent && t->parent != t)
+        signal_wake_waiters_locked(t->parent);
+    unwanted = signal_exit_locked(t);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
-
-    if (parent && (parent_state == (int)TASK_BLOCKED ||
-                   parent_state == (int)TASK_RUNNABLE))
-        sched_wake(parent);
-    if (init && wake_init && init->state == TASK_BLOCKED)
-        sched_wake(init);
-
-    if (parent)
-        task_put(parent);
-    if (init)
-        task_put(init);
+    if (unwanted)
+        task_put(unwanted);
 
     /*
      * Release the address space and descriptors now rather than at reap

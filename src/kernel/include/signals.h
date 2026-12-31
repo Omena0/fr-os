@@ -1,17 +1,64 @@
 /*
- * signals.h - signal dispositions, the blocked mask and the pending set.
+ * signals.h - signals: dispositions, sending, delivery, stopping.
  */
 #ifndef SIGNALS_H
 #define SIGNALS_H
 
 #include <types.h>
+#include <sigqueue.h>
+#include <task.h>
 
-#define SIG_BIT(sig) (1ULL << ((sig) - 1))
 #define SIG_UNBLOCKABLE (SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP))
 
-struct task;
 struct syscall_regs;
 struct interrupt_frame;
+
+/* What a program wants done with each signal. Shared by the tasks that clone(2)
+ * created with CLONE_SIGHAND, which includes the threads of a process. */
+struct sighand {
+    refcount_t refs;
+    spinlock_t lock;
+    struct kernel_sigaction actions[NSIG];
+};
+
+/* What the threads of a process share about its signals and its end. Everything
+ * but the queue is guarded by task_all_lock. */
+struct sig_process {
+    refcount_t refs;            /* one for each struct task */
+    struct sig_queue queue;     /* sent to the process, for any thread */
+    u32 live;                   /* threads that have not exited */
+
+    int stop_signal;            /* what stops the process, or 0 */
+    bool stop_complete;         /* every thread has stopped */
+    bool stop_unreported;       /* wait4 has yet to report the stop */
+    bool continue_unreported;   /* the same for being continued */
+
+    bool group_exit;            /* ended as a whole, for this reason: */
+    int exit_code;
+    int term_signal;            /* or 0 */
+};
+
+/* Give a new task its own state / drop it with the last reference to the task. */
+int signal_alloc(struct task *t);
+void signal_free(struct task *t);
+
+/* Set up the child of fork or clone: whether it shares the parent's
+ * dispositions, and whether it is a thread of the same process. The child must
+ * be sure to run after this, because it counts as live. */
+void signal_inherit(struct task *child, struct task *parent, bool share_actions,
+                    bool same_process);
+
+/*
+ * Account for a thread that has become a zombie, and tell the parent when it was
+ * the last one of its process. If the parent does not want to wait for the
+ * process, this takes it off the child list and returns it: the caller drops that
+ * list's reference after unlocking. Called with task_all_lock held.
+ */
+struct task *signal_exit_locked(struct task *t);
+
+/* Wake every thread of `parent`'s process that may be waiting for a child.
+ * Called with task_all_lock held. */
+void signal_wake_waiters_locked(const struct task *parent);
 
 long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize);
 long sys_rt_sigprocmask(int how, u64 set, u64 oset, u64 sigsetsize);
@@ -27,10 +74,10 @@ long signal_group(u32 pgid, int sig);
 long sys_sigaltstack(const struct sigaltstack *user_ss,
                      const struct sigaltstack *user_oss);
 
-/* Mark a signal pending on a task. Delivery happens on the way back to user
- * mode, never here, so this is safe from interrupt context. */
+/* Send a signal to one thread, from the current task. Delivery happens on the
+ * way back to user mode, never here, so this is safe from interrupt context.
+ * Takes task_all_lock. */
 void signal_send(struct task *t, int sig);
-void signal_send_from(struct task *t, int sig, u32 sender_pid, u32 sender_uid);
 
 /* Whether `t` has a signal to act on. Usable under any lock, but it counts a
  * signal that only stops the task: use it to decide not to block, and then
@@ -64,8 +111,8 @@ void signal_deliver_interrupt(struct interrupt_frame *frame);
  * frame is restored, to apply a redirect that delivery recorded. */
 void signal_apply_resume(struct interrupt_frame *frame);
 
-/* execve: caught signals return to SIG_DFL, ignored ones stay ignored. The
- * blocked and pending sets survive the exec, as they do in POSIX. */
+/* execve: caught signals return to SIG_DFL, ignored ones stay ignored, and there
+ * is no alternate stack. The blocked and pending sets survive the exec, as they do in POSIX. */
 void signal_exec_reset(struct task *t);
 
 #endif /* SIGNALS_H */

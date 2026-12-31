@@ -24,12 +24,22 @@
 
 ### Signals and Pipes
 
+- Signals belong to the process. Threads share handlers, a signal is delivered once, and a stop or `^Z` stops every thread.
+- Parents get `SIGCHLD` when a child ends, stops or continues. A parent that ignores it has no zombies.
+- `^C` ends a program that waits for a mutex, a condition variable or a thread.
+- `sigaction` has `sa_sigaction`, and `sigqueue` also passes its value with standard signals.
 - `SA_RESTART` works: `wait4`, `waitid`, and reads and writes of the terminal, pipes and eventfds go on after the handler. `signal()` sets it.
 - Stopping and continuing a program no longer makes the call it was waiting in fail with `EINTR`.
 - Writing to a pipe without a reader raises `SIGPIPE` and fails with `EPIPE`, also when the pipe has room.
 - Writes to a pipe of up to 4096 bytes are never split.
 - Signals, `SIGKILL` included, reach a program that is waiting for a pipe.
 - A large non-blocking read from a pipe returns the bytes that are there. It used to lose them and fail with `EAGAIN`.
+
+### Processes
+
+- A process ends with its last thread, not with its main one, and `execve` ends the other threads.
+- A thread can wait for a child that another thread created, and `wait` no longer returns threads.
+- `_exit` ends the whole process, and `abort` raises `SIGABRT`.
 
 ### Kernel Fixes
 

@@ -7,6 +7,7 @@
  * strtol family handles bases 2..36, auto-detect (0), sign, and overflow with ERANGE.
  * system returns -1/ENOSYS; it does not fake execution.
  */
+#include <signal.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -79,10 +80,16 @@ void _Exit(int status)
 
 void abort(void)
 {
-    /* In a real system, this would raise SIGABRT. There is no signal
-     * delivery here, so the honest equivalent is to terminate immediately
-     * with the abort status and skip the atexit handlers and the stdio
-     * flush, which is what abort() is specified not to do. */
+    /* No atexit handlers and no stdio flush. If the program blocks SIGABRT or
+     * its handler returns, the default action ends it all the same. */
+    sigset_t set;
+
+    raise(SIGABRT);
+    signal(SIGABRT, SIG_DFL);
+    sigemptyset(&set);
+    sigaddset(&set, SIGABRT);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(SIGABRT);
     sys_exit_group(EXIT_FAILURE);
 }
 

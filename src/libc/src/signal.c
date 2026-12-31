@@ -1,6 +1,7 @@
 /*
  * signal.c - sigaction, the signal mask, and the set helpers.
  */
+#include <unistd.h>
 #include <signal.h>
 #include <errno.h>
 #include <stddef.h>
@@ -15,7 +16,6 @@ extern int sys_tkill(pid_t tid, int sig);
 extern int sys_sigaltstack(const stack_t *ss, stack_t *oss);
 extern int sys_rt_sigqueueinfo(pid_t pid, int sig, const struct siginfo_t *info);
 extern void __restore_rt(void);
-extern pid_t getpid(void);
 
 static int sig_valid(int sig)
 {
@@ -130,7 +130,7 @@ int tkill(pid_t tid, int sig)
 
 int raise(int sig)
 {
-    return kill(getpid(), sig);
+    return tkill(gettid(), sig);
 }
 
 int sigaltstack(const stack_t *ss, stack_t *oss)

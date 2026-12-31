@@ -54,6 +54,7 @@
 #include <spinlock.h>
 #include <uapi/sysinfo.h>
 #include <uapi/signal.h>
+#include <sigqueue.h>
 
 #include <vmm.h>
 
@@ -262,6 +263,9 @@ STATIC_ASSERT(offsetof(struct fork_regs, rbp) == 64, "fork_regs.rbp offset");
 STATIC_ASSERT(offsetof(struct fork_regs, rdi) == 72, "fork_regs.rdi offset");
 STATIC_ASSERT(offsetof(struct fork_regs, r11) == 128, "fork_regs.r11 offset");
 
+struct sighand;
+struct sig_process;
+
 struct sig_resume {
     bool valid;
     u64 rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11, rip, rflags, rsp;
@@ -386,44 +390,20 @@ struct task {
      * fork/clone. Reported and validated; not enforced yet. */
     struct rlimit rlim[RLIMIT_NLIMITS];
 
-    /* Signal state. Dispositions and the blocked set are inherited by fork;
-     * the pending set is not. */
-    struct kernel_sigaction sig_actions[NSIG];
+    /* Signal state. See signals.h for the two shared parts. Both are there for as
+     * long as the task is. The mask is inherited, the queue is not. */
+    struct sighand *sighand;
+    struct sig_process *process;
+    struct sig_queue sig_queue;     /* sent to this thread alone */
     u64 sig_mask;
-    u64 sig_pending;
-    /* Last sender identity per signal, for SA_SIGINFO si_pid/si_uid. Zeroed
-     * by task_alloc and not inherited. Guarded like sig_pending (atomic). */
-    u32 sig_sender_pid[NSIG];
-    u32 sig_sender_uid[NSIG];
-    /* Queued real-time signals. Real-time signals (SIGRTMIN..SIGRTMAX) are
-     * queued, unlike standard signals which coalesce to one pending bit; the
-     * entry carries the siginfo (si_value) to deliver. sig_pending still says
-     * "at least one is pending" for wakeup. Bounded FIFO: when full,
-     * rt_sigqueueinfo returns EAGAIN (Linux behaviour). */
-#define SIGRT_QUEUE_MAX 16
-    struct sigrt_entry {
-        int sig;
-        struct siginfo_t info;
-    } sigrt_queue[SIGRT_QUEUE_MAX];
-    u16 sigrt_head;
-    u16 sigrt_tail;
-    u16 sigrt_count;
     /* Alternate signal stack (sigaltstack). Zeroed by task_alloc: the default
      * is "no alternate stack". SS_ONSTACK in ss_flags records that the task is
      * currently executing a handler on it. */
     u64 ss_sp;
     u64 ss_size;
     u32 ss_flags;
-    /* Signal that ended the process, or 0. wait4 reports it as a signal death. */
+    /* Signal that ended this thread, or 0. wait4 reports it as a signal death. */
     int term_signal;
-    /* Stop/continue state for job control. stop_signal is the signal that
-     * stopped the task (wait4's WIFSTOPPED status); stop_reported is set once
-     * wait4(WUNTRACED) has reported the stop, and continue_pending announces
-     * a SIGCONT that WCONTINUED has not yet reported. task_alloc zeroes all
-     * three. */
-    int stop_signal;
-    bool stop_reported;
-    bool continue_pending;
     /* A redirect recorded by signal delivery on an interrupt exit. The exit
      * path copies it into the CPU-saved frame; dispatch never writes the frame. */
     struct sig_resume sig_resume;

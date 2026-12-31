@@ -87,9 +87,7 @@ extern void *sys_mmap(void *addr, size_t length, int prot, int flags, int fd,
 extern int sys_munmap(void *addr, size_t length);
 extern int sys_mprotect(void *addr, size_t len, int prot);
 
-/* sys_exit terminates one task; sys_exit_group the process. _exit(2) is
- * specified to do the first. */
-extern void sys_exit(int status) __attribute__((noreturn));
+extern void sys_exit_group(int status) __attribute__((noreturn));
 
 /* crt1.c owns the process vector. The type here has to match its definition
  * exactly: declaring it as `void *` compiled and linked, and was still a
@@ -364,16 +362,10 @@ int waitid(idtype_t idtype, id_t id, struct siginfo_t *infop, int options)
     return sys_waitid(idtype, id, infop, options);
 }
 
+/* Ends the whole process, as POSIX says. A thread ends with pthread_exit(). */
 void _exit(int status)
 {
-    /*
-     * SYS_exit, not SYS_exit_group: _exit(2) terminates the calling thread
-     * and leaves the rest of the process alone. Reaching for exit_group
-     * here is indistinguishable from exit() in every program that has one
-     * thread -- which is all of them today -- and wrong in the first
-     * program that has two.
-     */
-    sys_exit(status);
+    sys_exit_group(status);
 }
 
 

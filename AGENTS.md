@@ -26,7 +26,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
 
 - `prompt.txt` is the original, aspirational spec. It is not a description of
   current state. Do not edit it.
-- `TODO.md` is the working list of missing features, in priority order (P0, P1,
+- `TODO.md` is the working list of missing features (remove what is done, do not
+  mark it), in priority order (P0, P1,
   P2). It is the source of truth for what to build next.
 - `changelog.md` lists the changes in each version. See "Versions and releases".
 - `docs/src/` holds the design docs (published by `.github/workflows/pages.yml`).
@@ -255,8 +256,10 @@ unchanged.
 **Per-task state.** Lives in `struct task` (`src/kernel/include/task.h`) and is
 zeroed by `task_alloc`. For each field, decide three things: what `task_alloc`
 sets, whether `task_inherit` copies it for fork and clone, and whether `execve`
-resets it. The fd table and fd flags, rlimits and signal dispositions all follow
-this pattern.
+resets it. The fd table and fd flags and rlimits follow this pattern. What the
+threads of a process share about signals and exit is in `struct sig_process`
+(`signals.h`), guarded by `task_all_lock`. The task with `pid == tgid` stands for
+the process, and stays as a zombie until the last thread is gone.
 
 **Image budget.** `KERNEL_MAX_BYTES = 0x1D0000` in `src/kernel/link.ld` is a
 link-time assert, not a guideline. Keep roughly 16 KiB of headroom. Do not add
@@ -313,8 +316,6 @@ offsets, not all of them.
   group exit first: a preempted thread can be torn down while it holds one.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- Signals are per thread. A process has no shared pending set or dispositions, and a
-  group signal reaches every thread. A fatal signal does end the whole process.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
 - The guest's serial output occasionally repeats one character (seen as
   `prrogram`, `exiteed`, `Helllo, World!`). It is intermittent, appears in libc

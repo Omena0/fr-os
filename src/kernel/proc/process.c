@@ -471,100 +471,81 @@ __noreturn void sys_exit(int code)
     __builtin_unreachable();
 }
 
-__noreturn void process_exit_group(int code, int term_signal)
+/*
+ * End every other thread of the calling process. They are taken off the CPU and
+ * out of whatever they wait for, and their children move to the caller.
+ *
+ * This is scoped to the thread group, not to every task that shares the address
+ * space: CLONE_VM without CLONE_THREAD creates a process of its own.
+ *
+ * Marking them happens in one go under task_all_lock. Releasing what they own is
+ * deferred: closing files can wake other tasks, and futex cleanup takes locks too,
+ * so neither belongs under that lock.
+ */
+static void process_end_other_threads(struct task *me, int code, int term_signal)
 {
-    struct task *me = current_task();
-    struct task *init = task_find_by_pid(1);
-    bool wake_init = false;
+    struct task *t;
+    u64 flags = spinlock_irqsave(&task_all_lock);
 
-    if (!me) {
-        if (init)
-            task_put(init);
-        panic("process_exit_group with no current task");
+    list_for_each_entry(t, &task_all_list, all_node) {
+        if (t == me || t->process != me->process || t->detached)
+            continue;
+        t->exit_code = code;
+        t->term_signal = term_signal;
+        __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
+        __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
+        t->group_exit_pending = true;
+        t->process->live--;
+        sched_remove(t);
+        task_reparent_children_locked(t, me);
     }
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
 
-    if (init == me) {
-        task_put(init);
-        init = NULL;
-    }
-
-    /*
-     * exit_group is scoped to a thread group, not every task that happens
-     * to share an address space. CLONE_VM without CLONE_THREAD creates a
-     * separate process and must survive another group's exit_group().
-     *
-     * Mark siblings and remove them from scheduling while the global task
-     * lock serializes the group membership/state transition. Destructive
-     * teardown is deferred: file release can wake other tasks, and futex
-     * cleanup also takes locks, so neither belongs under task_all_lock.
-     */
-    {
-        struct list_head *pos;
-        u64 flags = spinlock_irqsave(&task_all_lock);
-
-        list_for_each(pos, &task_all_list) {
-            struct task *t = list_entry(pos, struct task, all_node);
-
-            if (t == me || t->tgid != me->tgid || t->detached)
-                continue;
-
-            t->exit_code = code;
-            t->term_signal = term_signal;
-            __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
-            __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
-            t->group_exit_pending = true;
-            sched_remove(t);
-            wake_init |= task_reparent_children_locked(t, init);
-
-            /* The process that waits for the group waits for its leader,
-             * which is one of these when another thread ends the group. */
-            if (t->parent && t->parent != t &&
-                __atomic_load_n(&t->parent->state, __ATOMIC_ACQUIRE) ==
-                    TASK_BLOCKED)
-                sched_wake(t->parent);
-        }
-        spinlock_unlock_irqrestore(&task_all_lock, flags);
-    }
-
-    if (init && wake_init && init->state == TASK_BLOCKED)
-        sched_wake(init);
-
-    /*
-     * Each marked sibling still owns its original live reference. Claim a
-     * temporary reference under task_all_lock, then clean it up with no
-     * global task-list lock held. Drop both the live reference and our
-     * temporary pin after resources are released; a concurrent wait4 may
-     * independently drop the parent/child-list reference.
-     */
     for (;;) {
         struct task *pending = NULL;
-        struct list_head *pos;
-        u64 flags = spinlock_irqsave(&task_all_lock);
+        bool listed = false;
 
-        list_for_each(pos, &task_all_list) {
-            struct task *t = list_entry(pos, struct task, all_node);
-
-            if (!t->group_exit_pending)
+        flags = spinlock_irqsave(&task_all_lock);
+        list_for_each_entry(t, &task_all_list, all_node) {
+            if (t->process != me->process || !t->group_exit_pending)
                 continue;
             t->group_exit_pending = false;
             task_get(t);
             pending = t;
+            /* Nobody is left to join it. The parent still waits for the main
+             * thread, which stands for the process. */
+            if (t->pid != t->tgid && !list_empty(&t->sibling)) {
+                list_del_init(&t->sibling);
+                t->reaped = true;
+                listed = true;
+            }
             break;
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
-
         if (!pending)
-            break;
+            return;
 
         futex_cancel_task(pending);
         futex_clear_child_tid(pending);
         task_release_resources(pending);
-        task_put(pending); /* task's live reference */
-        task_put(pending); /* temporary reference */
+        if (listed)
+            task_put(pending);  /* the child list's reference */
+        task_put(pending);      /* the task's own */
+        task_put(pending);      /* the one taken above */
     }
+}
 
-    if (init)
-        task_put(init);
+__noreturn void process_exit_group(int code, int term_signal)
+{
+    struct task *me = current_task();
+
+    if (!me)
+        panic("process_exit_group with no current task");
+
+    me->process->exit_code = code;
+    me->process->term_signal = term_signal;
+    me->process->group_exit = true;
+    process_end_other_threads(me, code, term_signal);
 
     me->term_signal = term_signal;
     task_exit_current(code);
@@ -592,9 +573,14 @@ struct wait_event {
     bool consumed;          /* the event will not be reported again */
 };
 
+/* A thread can be waited for by its id, as pthread_join() does. Otherwise it is
+ * not a child of its own process; it is one of init, which inherits it when its
+ * process ends. */
 static bool wait_selects(const struct wait_selector *sel,
-                         const struct task *child)
+                         const struct task *me, const struct task *child)
 {
+    if (child->pid != child->tgid && child->tgid == me->tgid)
+        return sel->idtype == P_PID && (s64)child->pid == sel->id;
     switch (sel->idtype) {
     case P_PID:  return (s64)child->pid == sel->id;
     case P_PGID: return (s64)child->pgid == sel->id;
@@ -602,72 +588,94 @@ static bool wait_selects(const struct wait_selector *sel,
     }
 }
 
+/* Whether a child has ended. The main thread stands for the process, which goes
+ * on until its last thread has exited. */
+static bool wait_child_ended(const struct task *c)
+{
+    return c->state == TASK_ZOMBIE &&
+           (c->pid != c->tgid || c->process->live == 0);
+}
+
 /* The event `c` has to report, or 0. Called with task_all_lock held. */
 static int wait_child_event(const struct task *c, u32 options, int *status)
 {
-    if (c->state == TASK_ZOMBIE) {
+    const struct sig_process *p = c->process;
+    bool is_process = c->pid == c->tgid;
+
+    if (wait_child_ended(c)) {
+        bool whole = is_process && p->group_exit;
+        int sig = whole ? p->term_signal : c->term_signal;
+
         if (!(options & WEXITED))
             return 0;
-        *status = c->term_signal ? (int)(c->term_signal & 0x7f)
-                                 : (c->exit_code & 0xff);
-        return c->term_signal ? CLD_KILLED : CLD_EXITED;
+        *status = sig ? sig : ((whole ? p->exit_code : c->exit_code) & 0xff);
+        return sig ? CLD_KILLED : CLD_EXITED;
     }
-    if (c->state == TASK_STOPPED) {
-        *status = (int)(c->stop_signal & 0x7f);
-        return (options & WSTOPPED) && !c->stop_reported ? CLD_STOPPED : 0;
+    if (is_process && p->stop_unreported && (options & WSTOPPED)) {
+        *status = p->stop_signal;
+        return CLD_STOPPED;
     }
-    *status = SIGCONT;
-    return (options & WCONTINUED) && c->continue_pending ? CLD_CONTINUED : 0;
+    if (is_process && p->continue_unreported && (options & WCONTINUED)) {
+        *status = SIGCONT;
+        return CLD_CONTINUED;
+    }
+    return 0;
+}
+
+static bool is_exit_event(const struct wait_event *ev)
+{
+    return ev->code == CLD_EXITED || ev->code == CLD_KILLED;
 }
 
 /*
- * Look for an event among the caller's children and, unless WNOWAIT is given,
- * consume it: a zombie leaves the child list, a stop or a continue is latched so
- * it is reported once. An exit beats a stop or a continue. Returns -ECHILD when
- * no selected child could ever report one. Called with task_all_lock held.
+ * Look for an event among the children of the process, whichever thread created
+ * them, and unless WNOWAIT is given consume it: a zombie leaves the child list, a
+ * stop or a continue is reported once. An exit beats a stop or a continue.
+ * Returns -ECHILD when no selected child could ever report one. Called with
+ * task_all_lock held.
  */
 static long wait_scan(struct task *me, const struct wait_selector *sel,
                       u32 options, struct wait_event *ev)
 {
-    struct list_head *pos;
+    struct task *parent, *c;
     bool eligible = false;
 
     ev->child = NULL;
-    list_for_each(pos, &me->children) {
-        struct task *c = list_entry(pos, struct task, sibling);
-        int code, status;
+    list_for_each_entry(parent, &task_all_list, all_node) {
+        if (parent->process != me->process)
+            continue;
+        list_for_each_entry(c, &parent->children, sibling) {
+            int code, status;
 
-        if (!wait_selects(sel, c))
-            continue;
-        if (c->state != TASK_ZOMBIE || (options & WEXITED))
-            eligible = true;
-        code = wait_child_event(c, options, &status);
-        if (!code || (ev->child && c->state != TASK_ZOMBIE))
-            continue;
-        ev->child = c;
-        ev->code = code;
-        ev->status = status;
-        if (c->state == TASK_ZOMBIE)
-            break;
+            if (!wait_selects(sel, me, c))
+                continue;
+            if (!wait_child_ended(c) || (options & WEXITED))
+                eligible = true;
+            code = wait_child_event(c, options, &status);
+            if (!code || (ev->child && !wait_child_ended(c)))
+                continue;
+            ev->child = c;
+            ev->code = code;
+            ev->status = status;
+            if (is_exit_event(ev))
+                goto found;
+        }
     }
     if (!ev->child)
         return eligible ? 0 : -ECHILD;
 
+found:
     task_get(ev->child);
     ev->consumed = !(options & WNOWAIT);
     if (!ev->consumed)
         return 0;
-    switch (ev->code) {
-    case CLD_STOPPED:
-        ev->child->stop_reported = true;
-        break;
-    case CLD_CONTINUED:
-        ev->child->continue_pending = false;
-        break;
-    default:
+    if (is_exit_event(ev)) {
         list_del_init(&ev->child->sibling);
         ev->child->reaped = true;
-        break;
+    } else if (ev->code == CLD_STOPPED) {
+        ev->child->process->stop_unreported = false;
+    } else {
+        ev->child->process->continue_unreported = false;
     }
     return 0;
 }
@@ -680,18 +688,19 @@ static long wait_scan(struct task *me, const struct wait_selector *sel,
 static void wait_event_done(struct task *me, struct wait_event *ev,
                             bool delivered)
 {
-    bool exited = ev->code == CLD_EXITED || ev->code == CLD_KILLED;
+    bool exited = is_exit_event(ev);
 
     if (ev->consumed && !delivered) {
         u64 flags = spinlock_irqsave(&task_all_lock);
 
         if (exited) {
             ev->child->reaped = false;
+            ev->child->parent = me;
             list_add_tail(&ev->child->sibling, &me->children);
         } else if (ev->code == CLD_STOPPED) {
-            ev->child->stop_reported = false;
+            ev->child->process->stop_unreported = true;
         } else {
-            ev->child->continue_pending = true;
+            ev->child->process->continue_unreported = true;
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
     }
@@ -736,9 +745,9 @@ static long wait_for_event(struct task *me, const struct wait_selector *sel,
             continue;
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
+        /* Look at the children first when woken: SIGCHLD comes with the event
+         * that this call waits for, and must not interrupt it. */
         schedule();
-        if (signal_interrupted())
-            return -ERESTARTSYS;
     }
 }
 
@@ -1054,7 +1063,7 @@ long sys_fork(const struct fork_regs *fr)
     }
 
     task_inherit(child, me);
-    child->ppid = me->pid;
+    child->ppid = me->tgid;
     child->pgid = me->pgid;
     child->sid = me->sid;
     child->parent = me;
@@ -1082,6 +1091,7 @@ long sys_fork(const struct fork_regs *fr)
     child->thread_fn = fork_child_start;
     child->thread_arg = child;
 
+    signal_inherit(child, me, false, false);
     u64 flags = spinlock_irqsave(&task_all_lock);
 
     list_add_tail(&child->sibling, &me->children);
@@ -1235,6 +1245,8 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
 
     child->thread_fn = fork_child_start;
     child->thread_arg = child;
+    signal_inherit(child, me, (flags & CLONE_SIGHAND) != 0,
+                   (flags & CLONE_THREAD) != 0);
     u64 child_flags = spinlock_irqsave(&task_all_lock);
     list_add_tail(&child->sibling, &me->children);
     refcount_inc(&child->refs);
@@ -2228,6 +2240,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
      * resolving its pointers in the new address space. See exec_enter_image()
      * for the measurement that pinned it.
      */
+    process_end_other_threads(t, 0, 0);
     fd_close_on_exec(t);
     signal_exec_reset(t);
     exec_enter_image(t, old_mm);

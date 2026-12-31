@@ -40,17 +40,19 @@ struct sigframe {
 
 The thread begins executing the handler with `RSP` pointing to the `sigframe`. When the handler calls `sigreturn()`, the kernel restores the saved `ucontext_t` and returns to the original execution point.
 
-## Pending Signal Bitmap
+## Shared and Private State
 
-```c
-struct task {
-    uint64_t sig_pending;       // bitmap of pending signals (signals 1–64)
-    uint64_t sig_mask;          // currently blocked signals
-    struct sigaction sig_actions[64]; // per-signal disposition
-};
-```
+A process can have several threads, and each part of the signal state belongs to one of them or to all:
 
-A signal is pending if its bit is set in `sig_pending` and not set in `sig_mask`.
+| State | Where | Belongs to |
+|---|---|---|
+| Dispositions | `struct sighand` | Every task created with `CLONE_SIGHAND`, so all threads of a process |
+| Signals sent to the process | `struct sig_process`, a `struct sig_queue` | All threads of the process |
+| Signals sent to one thread | `struct task`, a `struct sig_queue` | The thread |
+| Mask and alternate stack | `struct task` | The thread |
+| Being stopped, and how the process ended | `struct sig_process` | All threads of the process |
+
+A `struct sig_queue` (`src/kernel/include/sigqueue.h`) holds a bitmap of pending signals and a `siginfo_t` for each. A thread can take a signal that is pending in its own queue or in that of the process, and that its mask does not block.
 
 ## Sending Signals
 
@@ -60,7 +62,7 @@ int sys_tkill(tid_t tid, int sig);        // send to specific thread
 int sys_rt_sigqueueinfo(pid_t pid, int sig, siginfo_t *info);  // with info
 ```
 
-Sending a signal sets the corresponding bit in the target process/thread's `sig_pending`.
+`kill` and `rt_sigqueueinfo` make the signal pending for the process, and one thread that does not block it takes it. `tkill` makes it pending for one thread.
 
 ## Real-Time Signals
 
@@ -86,13 +88,18 @@ Signal handlers have restricted access to functions. Only **async-signal-safe** 
 What exists today, measured against the sections above:
 
 - **Dispositions and masks.** `rt_sigaction`, `rt_sigprocmask` and
-  `rt_sigpending` store per-task state. SIGKILL and SIGSTOP cannot be caught,
+  `rt_sigpending`. Dispositions are shared by the
+  threads of a process; the mask is per thread. SIGKILL and SIGSTOP cannot be caught,
   ignored or blocked. execve resets caught signals to default, and fork inherits
-  dispositions and the mask but not the pending set.
-- **Sending.** `kill` marks the signal pending on the named process, on a process
-  group (`pid == 0`, `pid < -1`), or on every process except init and the caller
+  dispositions and the mask but not the pending set. Setting a signal to be
+  ignored drops one that is pending.
+- **Sending.** `kill` sends to the named process, to every process in a process
+  group (`pid == 0`, `pid < -1`), or to every process except init and the caller
   (`pid == -1`). `sig == 0` checks existence and permission only. A sender may
-  signal a process with the same uid, or any process when it is root.
+  signal a process with the same uid, or any process when it is root. Each process
+  gets the signal once. The main thread is preferred; if it blocks the signal,
+  another thread takes it, and if all do, the first to unblock it. A real-time
+  queue holds 32 signals, and `sigqueue` fails with `EAGAIN` when it is full.
 - **Delivery points.** Pending signals are delivered on return from a syscall and
   on return from an interrupt to ring 3. Fault signals (SIGSEGV, SIGFPE, SIGILL,
   SIGTRAP) are raised by the exception layer and take the same path.
@@ -102,25 +109,31 @@ What exists today, measured against the sections above:
   SIGCHLD, SIGURG, SIGWINCH. The stop signals (SIGSTOP, SIGTSTP, SIGTTIN,
   SIGTTOU) default to stopping the task; SIGCONT resumes a stopped task and,
   for a running task, is a no-op discard.
-- **Stop and continue.** A stop-default signal (SIGSTOP, or a caught-able stop
-  with the default disposition) parks the task off the CPU in `TASK_STOPPED`;
-  the task reports the stop through `wait4` with `WUNTRACED` (status
-  `WIFSTOPPED`/`WSTOPSIG`) and stays stopped until a SIGCONT. SIGCONT wakes it,
-  `wait4(... WCONTINUED)` reports the resume, and continue drops any pending
-  stop signals. SIGKILL wakes a stopped task so it can be terminated.
+- **Stop and continue.** A signal that stops, stops every thread, also one that is
+  blocked in a system call. When the last has stopped, the parent can see it with
+  `WUNTRACED`. SIGCONT lets all of them go on, whether it is blocked, caught or
+  neither, and `WCONTINUED` reports it. It drops pending stop signals, and a stop
+  signal drops a pending SIGCONT. SIGKILL also works on a stopped process.
+- **SIGCHLD.** The parent gets it when a process ends, stops or continues, with
+  `si_code`, `si_pid` and `si_status` as in `waitid`. `SA_NOCLDSTOP` limits it to
+  the end. If the parent ignores SIGCHLD or sets `SA_NOCLDWAIT`, its children leave
+  no zombies. SIGCHLD does not interrupt a wait that has a child to report.
+- **End of a process.** A process ends with its last thread, not with its main
+  thread. `exit_group`, `execve` and a fatal signal end the other threads.
 - **Handlers.** A handler is entered with its return address set to the libc
   restorer, which issues `rt_sigreturn`. The handler's signal is blocked during
   the call unless `SA_NODEFER`; `sa_mask` is added to the mask; `SA_RESETHAND`
   restores the default disposition on entry.
 - **SA_SIGINFO.** With `SA_SIGINFO` the handler receives three arguments —
   the signal number, a pointer to a `siginfo_t` (with `si_signo`, `si_code`
-  (`SI_USER` for `kill`/`raise`/`tkill`), and `si_pid`/`si_uid` naming the
+  (`SI_USER` for `kill`, `SI_TKILL` for `tkill`
+  and `raise`, `SI_QUEUE` for `sigqueue`), and `si_pid`/`si_uid` naming the
   sender), and a pointer to an opaque context. A fault records the
   faulting task as the sender, and the terminal's signal characters record 0.
 - **Interruption of blocking calls.** Only a signal that runs a handler or ends
   the process interrupts a call. A stop happens inside the call, which goes on
   waiting after SIGCONT, and ignored signals have no effect. With `SA_RESTART`
-  the kernel runs `wait4`, `waitid`, and reads and writes of the terminal, a pipe or
+  the kernel runs `wait4`, `waitid`, a futex wait, and reads and writes of the terminal, a pipe or
   an eventfd again after the handler; without it they return `EINTR`.
   `nanosleep` and the `poll` family always return `EINTR`, and `nanosleep` writes the
   remaining interval. libc's `signal()` sets `SA_RESTART`.
@@ -142,7 +155,3 @@ Not implemented yet, so the sections above are not yet true for these:
   context. It has no `sigframe.sa`, `ucontext_t` fields or guard word.
 - **Controlling terminals.** Every session uses the one console. No session owns
   it, and nothing is sent when a session leader exits.
-- **Process-directed signals.** `kill` with a positive pid signals one thread of the
-  process, and a group signal reaches every thread of every process in the group.
-  There is no pending set shared by a process. Dispositions belong to a thread
-  too: `sigaction` in one thread does not affect the others that already exist.

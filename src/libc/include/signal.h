@@ -21,8 +21,14 @@ typedef void (*sighandler_t)(int);
 #define SIG_IGN ((sighandler_t)1)
 #define SIG_ERR ((sighandler_t)-1)
 
+/* The standard name; the kernel ABI only has the struct tag. */
+typedef struct siginfo_t siginfo_t;
+
 struct sigaction {
-    sighandler_t sa_handler;
+    union {
+        sighandler_t sa_handler;
+        void (*sa_sigaction)(int, struct siginfo_t *, void *); /* SA_SIGINFO */
+    };
     unsigned long sa_flags;
     void (*sa_restorer)(void);
     sigset_t sa_mask;
