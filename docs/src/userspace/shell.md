@@ -4,6 +4,23 @@
 
 The shell is a command-line interpreter that reads commands from a terminal (or a script file), parses them, and executes them. It is a normal userspace application — it does not require any special kernel privileges.
 
+## Implementation Status
+
+The shell is `src/userspace/init/`: `init.c` reads and runs commands, `jobs.c` does job control. It is also PID 1. The rest of this document is the design.
+
+Implemented:
+
+- A line editor, quoting with `"` and `\`, and programs from `PATH`.
+- `cd` and `exit`.
+- Job control: `^C` ends the running program, `^Z` stops it, `command &` runs it in the background. `jobs` lists the jobs, and `fg [n]` and `bg [n]` continue one. Without a number they take the newest.
+- `&` also separates commands: `sleep 5 & ls`.
+
+Every program runs in a process group of its own and starts in canonical mode with echo and signal characters. When it ends or stops, the shell takes the terminal back and restores its own mode. A stopped program gets its mode back with `fg`. The end of a background job is reported before the next prompt.
+
+Not implemented: pipelines, redirection, `;`, variables, globbing and scripts. There can be 16 jobs.
+
+`make shell-smoke` types at a real prompt over the serial port and checks all of the job control.
+
 ## Features
 
 - Interactive REPL: display prompt, read a line, execute, repeat.

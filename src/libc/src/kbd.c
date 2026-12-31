@@ -28,3 +28,15 @@ int kbd_typematic(int value)
     }
     return (int)ret;
 }
+
+int kbd_poll_mode(struct termios *saved)
+{
+    struct termios t;
+
+    if (tcgetattr(0, saved) < 0)
+        return -1;
+    t = *saved;
+    cfmakeraw(&t);
+    t.c_cc[VMIN] = 0;
+    return tcsetattr(0, TCSANOW, &t);
+}

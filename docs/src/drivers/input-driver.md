@@ -76,7 +76,9 @@ With `O_NONBLOCK`, a read that would wait returns `EAGAIN`. `poll(2)` reports th
 
 `TIOCSTI` puts one byte into the input ring, as if it had been typed. The runtime tests use it as their keyboard.
 
-Known limit: there is one set of attributes for the whole console, and nothing restores them when a program exits.
+A program outside the foreground process group is stopped when it reads the terminal or changes its settings. See [ipc/signals.md](../ipc/signals.md), "TTY job control".
+
+There is one set of attributes for the whole console, and the kernel does not restore them when a program exits. The shell does, after every program.
 
 ## Userspace Input Driver
 

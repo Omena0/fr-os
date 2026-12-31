@@ -2,31 +2,29 @@
  * init.c - Fr Init, PID 1, the system bring-up and a small shell.
  *
  * Fr Init is the first process. It announces the system, then reads command
- * lines from stdin and runs them. There are no builtins beyond "cd" and
- * "exit": echo, ls, cat and the rest are ordinary programs in /bin, so
- * installing a file there is all it takes to add a command. The line editor
- * lives in lineedit.c and recalls previous commands with Up/Down.
+ * lines from stdin and runs them. The builtins are the commands that act on the
+ * shell itself: "cd", "exit", "jobs", "fg" and "bg". Everything else is an
+ * ordinary program in /bin, so installing a file there is all it takes to add a
+ * command. The line editor lives in lineedit.c, job control in jobs.c.
  *
  * The parser is deliberately small: whitespace separates words, single and
- * double quotes group them, and a backslash quotes the next character. That is
- * enough for the commands this system has; expansion, globbing and pipelines
- * are not implemented yet.
+ * double quotes group them, and a backslash quotes the next character. An
+ * unquoted & ends a command and runs it in the background. Expansion, globbing,
+ * redirection and pipelines are not implemented yet.
  */
 #include <errno.h>
-#include <fcntl.h>
-#include <kbd.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <version.h>
+#include "jobs.h"
 #include "lineedit.h"
 
 /* Internal libc syscall wrapper */
 extern int sys_shutdown(int fn);
 extern ssize_t sys_get_init_cmd(char *buf, size_t len);
-
-extern char **environ;
 
 #define TAG FR_INIT_NAME ": "
 #define PROMPT FR_INIT_NAME "> "
@@ -50,14 +48,19 @@ static void say(const char *fmt, ...)
  * next character. A quote that is never closed ends the word at the end of the
  * line rather than being an error, which is what a shell prompt does when the
  * user is still typing.
+ *
+ * An unquoted & ends the command and sets *background. *rest is where the next
+ * command starts, or the end of the line.
  */
-static int split_words(char *line, char **argv, int max)
+static int split_words(char *line, char **argv, int max, bool *background,
+                       char **rest)
 {
     int argc = 0;
     char *out = line;
     char *p = line;
 
-    while (*p && argc < max - 1) {
+    *background = false;
+    while (*p && !*background && argc < max - 1) {
         char quote = 0;
         char *word;
 
@@ -65,11 +68,20 @@ static int split_words(char *line, char **argv, int max)
             p++;
         if (!*p)
             break;
+        if (*p == '&') {
+            *background = true;
+            p++;
+            break;
+        }
 
         word = out;
         while (*p) {
             if (!quote && (*p == ' ' || *p == '\t'))
                 break;
+            if (!quote && *p == '&') {
+                *background = true;
+                break;
+            }
             if (!quote && (*p == '\'' || *p == '"')) {
                 quote = *p++;
                 continue;
@@ -96,44 +108,12 @@ static int split_words(char *line, char **argv, int max)
         argv[argc++] = word;
     }
     argv[argc] = NULL;
+    *rest = p;
     return argc;
 }
 
-/*
- * Run an external command. The child executes; the parent waits and then
- * restores the console state a program may have changed (non-blocking stdin,
- * a faster keyboard repeat rate).
- */
-static void run_command(int argc, char **argv)
-{
-    pid_t pid;
-    int status;
-
-    (void)argc;
-    pid = fork();
-    if (pid < 0) {
-        say("%s: %s", argv[0], strerror(errno));
-        return;
-    }
-    if (pid == 0) {
-        execvp(argv[0], argv);
-        fprintf(stderr, "%s%s: %s\n", TAG, argv[0], strerror(errno));
-        _exit(127);
-    }
-
-    waitpid(pid, &status, 0);
-
-    {
-        int fl = fcntl(0, F_GETFL, 0);
-
-        if (fl >= 0)
-            fcntl(0, F_SETFL, fl & ~O_NONBLOCK);
-    }
-    kbd_typematic(KBD_TYPEMATIC_DEFAULT);
-}
-
 /* Returns nonzero when the shell should exit. */
-static int dispatch(int argc, char **argv)
+static int dispatch(int argc, char **argv, bool background)
 {
     if (argc == 0)
         return 0;
@@ -156,37 +136,45 @@ static int dispatch(int argc, char **argv)
         return 0;
     }
 
-    run_command(argc, argv);
+    if (strcmp(argv[0], "jobs") == 0)
+        jobs_list();
+    else if (strcmp(argv[0], "fg") == 0)
+        job_foreground(argv[1]);
+    else if (strcmp(argv[0], "bg") == 0)
+        job_background(argv[1]);
+    else
+        job_run(argv, background);
     return 0;
 }
 
-/*
- * Run the startup command from the kernel command line (init=CMD).
- * Returns 1 if a command was executed, 0 otherwise.
- */
-static int run_autorun(void)
+/* Run every command on a line. Returns nonzero when the shell should exit. */
+static int run_line(char *line)
+{
+    while (*line) {
+        char *argv[MAX_WORDS];
+        bool background;
+        int argc = split_words(line, argv, MAX_WORDS, &background, &line);
+
+        if (dispatch(argc, argv, background))
+            return 1;
+    }
+    return 0;
+}
+
+/* Run the startup command from the kernel command line (init=CMD), if any. */
+static void run_autorun(void)
 {
     char line[512];
-    char *argv[MAX_WORDS];
-    int argc;
-    ssize_t n;
 
-    n = sys_get_init_cmd(line, sizeof(line));
-    if (n > 0) {
+    if (sys_get_init_cmd(line, sizeof(line)) > 0) {
         say("autorun: %s", line);
-        argc = split_words(line, argv, MAX_WORDS);
-        if (argc > 0)
-            dispatch(argc, argv);
-        return 1;
+        run_line(line);
     }
-
-    return 0;
 }
 
 int main(void)
 {
     char line[512];
-    char *argv[MAX_WORDS];
 
     printf("%s%s %s (build %s, rev %s)\n", TAG, FR_INIT_NAME,
            KERNEL_VERSION, KERNEL_BUILD_STAMP, KERNEL_GIT_REV);
@@ -204,19 +192,14 @@ int main(void)
      */
     setenv("PATH", "/bin:/usr/bin", 0);
 
-    /* Run autorun command if present */
+    jobs_init();
     run_autorun();
 
-    for (;;) {
-        int argc;
-
+    do {
+        jobs_reap();
         if (line_edit(PROMPT, line, sizeof(line)) < 0)
             break;
-
-        argc = split_words(line, argv, MAX_WORDS);
-        if (dispatch(argc, argv))
-            break;
-    }
+    } while (!run_line(line));
 
     fflush(stdout);
     printf("%sstdin closed, init exiting\n", TAG);

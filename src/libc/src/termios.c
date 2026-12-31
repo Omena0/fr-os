@@ -32,6 +32,14 @@ int tcsetattr(int fd, int optional_actions, const struct termios *t)
     return sys_ioctl(fd, request, (struct termios *)t);
 }
 
+void cfmakeraw(struct termios *t)
+{
+    t->c_iflag &= ~ICRNL;
+    t->c_lflag &= ~(ICANON | ISIG | IEXTEN | ECHO | ECHOE | ECHOK);
+    t->c_cc[VMIN] = 1;
+    t->c_cc[VTIME] = 0;
+}
+
 int tcgetpgrp(int fd)
 {
     int pgrp;

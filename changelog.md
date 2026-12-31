@@ -3,6 +3,13 @@
 
 ## Unreleased
 
+### Shell
+
+- `^C` ends the running program and `^Z` stops it. `jobs` lists the jobs, `fg` and `bg` continue one, and `command &` runs a program in the background.
+- The shell restores the terminal after every program, so one that crashes no longer leaves the prompt without echo.
+- Programs start with the usual line-at-a-time terminal mode. A program that needs single keys has to ask for them, for example with `cfmakeraw` or `kbd_poll_mode`.
+- `^C` quits `snake`.
+
 ### Terminal
 
 - A program in the background is stopped when it reads the terminal or changes its settings.

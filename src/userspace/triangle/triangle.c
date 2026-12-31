@@ -46,14 +46,10 @@ int main(void)
     static const char done[] = "triangle: frame presented\n";
     (void)write(STDOUT_FILENO, done, sizeof(done) - 1);
 
-    /* Wait for Ctrl+C before returning to the shell. */
-    {
-        char c;
-        while (read(STDIN_FILENO, &c, 1) > 0) {
-            if (c == 0x03)  /* Ctrl+C */
-                break;
-        }
-    }
+    /* Keep the picture up until ^C, or the end of the input. */
+    char c;
+    while (read(STDIN_FILENO, &c, 1) > 0)
+        ;
 
     gfx_close(&canvas);
     return 0;

@@ -20,6 +20,11 @@ extern "C" {
 
 int tcgetattr(int fd, struct termios *t);
 int tcsetattr(int fd, int optional_actions, const struct termios *t);
+
+/* Turn off line editing, echo, signal characters and newline mapping in `t`.
+ * A read then waits for one byte. */
+void cfmakeraw(struct termios *t);
+
 int tcgetpgrp(int fd);
 int tcsetpgrp(int fd, int pgrp);
 

@@ -442,7 +442,8 @@ static int test_termios_get_default(void) {
     struct termios t;
     TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TCGETS, (long)&t), 0, "TCGETS on the console should succeed");
     TEST_ASSERT((t.c_oflag & ONLCR) != 0, "the console reports newline translation");
-    TEST_ASSERT((t.c_lflag & ICANON) == 0, "the console is raw by default");
+    TEST_ASSERT((t.c_lflag & (ICANON | ISIG | ECHO)) == (ICANON | ISIG | ECHO),
+                "the shell starts programs in the usual line mode");
     TEST_ASSERT(t.c_cc[VMIN] == 1, "VMIN defaults to 1");
     return TEST_PASS;
 }
@@ -476,10 +477,9 @@ static int test_termios_bad_pointer(void) {
 static int test_termios_fg_pgrp_roundtrip(void) {
     int before, set;
 
-    /* TIOCGPGRP reports the configured foreground group (0 = none yet). */
     TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCGPGRP, (long)&before), 0,
                    "TIOCGPGRP should succeed");
-    TEST_ASSERT_EQ(before, 0, "no foreground group is configured yet");
+    TEST_ASSERT_EQ(before, getpgrp(), "the shell put this program in the foreground");
 
     /* A 0 pgrp is invalid; TIOCSPGRP must reject it. */
     {
@@ -489,8 +489,13 @@ static int test_termios_fg_pgrp_roundtrip(void) {
                        "TIOCSPGRP with pgrp 0 should return EINVAL");
     }
 
+    /* A group without members cannot be in the foreground. */
+    set = 12345;
+    TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCSPGRP, (long)&set), -ESRCH,
+                   "TIOCSPGRP with an unused pgrp should return ESRCH");
+
     /* Set a group and read it back. */
-    set = 42;
+    set = getpgrp();
     TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCSPGRP, (long)&set), 0,
                    "TIOCSPGRP should succeed");
     {
@@ -498,7 +503,7 @@ static int test_termios_fg_pgrp_roundtrip(void) {
 
         TEST_ASSERT_EQ(syscall3(SYS_ioctl, 1, TIOCGPGRP, (long)&now), 0,
                        "TIOCGPGRP should succeed after setting");
-        TEST_ASSERT_EQ(now, 42, "the stored foreground group should read back");
+        TEST_ASSERT_EQ(now, set, "the stored foreground group should read back");
     }
 
     /* Restore: clear back to 0. */

@@ -18,7 +18,7 @@
  */
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
+#include <kbd.h>
 #include <getopt.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -150,7 +150,7 @@ static void keys_fill(struct keys *k)
             continue;
         }
 
-        if (tolower(c) == 'q') {
+        if (tolower(c) == 'q' || c == 0x03) {
             k->quit = 1;
         } else {
             int d = char_dir(c);
@@ -447,11 +447,8 @@ int main(int argc, char **argv)
         n_apples++;
     }
 
-    /* Animate while polling. fd 0 is shared with the REPL, so restore its
-     * flags before returning or the prompt would spin on empty reads. */
-    int old_flags = fcntl(0, F_GETFL, 0);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags | O_NONBLOCK);
+    struct termios saved_term;
+    bool keys_ready = kbd_poll_mode(&saved_term) == 0;
 
     fputs("\033[2J\033[?25l", stdout);
 
@@ -537,8 +534,8 @@ int main(int argc, char **argv)
     else
         printf("\n\033[0mbye (length %d/%d)", len, board_w * board_h);
 
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags);
+    if (keys_ready)
+        tcsetattr(0, TCSANOW, &saved_term);
     fputs("\033[0m\033[?25h\n", stdout);
     fflush(stdout);
     free(body);

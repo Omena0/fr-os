@@ -15,7 +15,7 @@
  */
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
+#include <kbd.h>
 #include <mouse.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -157,7 +157,8 @@ static void redraw_all(void)
 int main(void)
 {
     struct mouse_state m;
-    int old_flags;
+    struct termios saved_term;
+    bool keys_ready;
     int button_prev = 0;
     int dirty_colour = 0;
 
@@ -184,9 +185,7 @@ int main(void)
         return 1;
     }
 
-    old_flags = fcntl(0, F_GETFL, 0);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags | O_NONBLOCK);
+    keys_ready = kbd_poll_mode(&saved_term) == 0;
 
     fputs("\033[?25l", stdout);
     redraw_all();
@@ -269,8 +268,8 @@ int main(void)
     }
 
     fputs("\033[0m\033[?25h\n", stdout);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags);
+    if (keys_ready)
+        tcsetattr(0, TCSANOW, &saved_term);
     printf("paint: bye\n");
     free(cells);
     free(shown);

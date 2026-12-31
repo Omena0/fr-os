@@ -422,6 +422,13 @@ boot-smoke: $(DISK) $(FS_IMAGE)
 	 fi; \
 	 exit $$rc
 
+# Types at the shell prompt: ^C, ^Z, jobs, fg, bg and &. Runs under
+# emulation where there is no KVM, and skips only when there is no QEMU.
+.PHONY: shell-smoke
+shell-smoke: $(DISK) $(FS_IMAGE)
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-shell.img
+	@FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
+
 .PHONY: gfx-sound-smoke
 gfx-sound-smoke: $(DISK) $(FS_BIN)
 	@python3 tests/gfx_sound_smoke.py $(DISK) $(FS_DIR)
@@ -527,7 +534,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -639,6 +646,7 @@ help:
 	@echo "make check      the full gate: every test below except the frscript and gfx ones"
 	@echo "make dist       build build/fr-os-<version>.tar.xz, the release archive"
 	@echo "make boot-smoke boot the image and assert the kernel reached init"
+	@echo "make shell-smoke type at the shell prompt and check job control"
 	@echo "make clean      remove build/"
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"

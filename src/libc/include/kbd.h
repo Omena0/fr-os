@@ -1,5 +1,5 @@
 /*
- * kbd.h — keyboard repeat (typematic) control.
+ * kbd.h — reading keys in games, and keyboard repeat (typematic) control.
  *
  * The PS/2 keyboard repeats a held key by itself. The delay before the first
  * repeat and the rate afterwards are one byte: bits 6-5 select the delay
@@ -20,6 +20,7 @@
 #define KBD_H
 
 #include <stdint.h>
+#include <termios.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,6 +46,14 @@ int kbd_typematic(int value);
  * period are all below 64.
  */
 int kbd_state(uint64_t *mask);
+
+/*
+ * Switch the terminal to key polling: read(0, ...) returns the keys that were
+ * pressed since the last call, or 0 at once if there were none. Nothing is
+ * echoed, and ^C is the byte 0x03. The previous mode goes to `saved`; put it
+ * back with tcsetattr(0, TCSANOW, &saved). Returns 0, or -1 with errno.
+ */
+int kbd_poll_mode(struct termios *saved);
 
 /* Scancodes of the keys games tend to hold. Set 1, US/Finnish physical keys. */
 #define KBD_SC_A     0x1E

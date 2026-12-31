@@ -935,7 +935,8 @@ static long now_ms(void)
 
 int main(void)
 {
-    int old_flags;
+    struct termios saved_term;
+    bool keys_ready;
     long last = now_ms();
 
     if (gfx_open(&canvas) < 0) {
@@ -967,9 +968,7 @@ int main(void)
 
     rng_state ^= (uint32_t)now_ms();
 
-    old_flags = fcntl(0, F_GETFL, 0);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags | O_NONBLOCK);
+    keys_ready = kbd_poll_mode(&saved_term) == 0;
 
     memset(board, 0, sizeof(board));
     refill_next();
@@ -1216,8 +1215,8 @@ frame_done:
     tetris_sound_shutdown();
     gfx_claim_screen_release();
     gfx_close(&canvas);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags);
+    if (keys_ready)
+        tcsetattr(0, TCSANOW, &saved_term);
     printf("tetris: score %d, lines %d, level %d\n", score, lines, level);
     return 0;
 }

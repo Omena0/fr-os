@@ -94,8 +94,8 @@ fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
 file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
-`make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `test-harnesses`
-and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`,
+`test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -116,6 +116,8 @@ you claim a kernel change works, run it and read the output.
   runs `tools/fsck_frfs.py` on the copy, so leaked blocks or wrong link counts
   fail it even when every case passes. `python3 tools/fsck_frfs.py IMAGE` checks
   any image.
+- `make shell-smoke` types at the shell prompt over the serial port and checks job
+  control. `tests/shell_smoke.py` is the place for tests that need the real shell.
 - `python3 tests/boot_smoke.py --self-test` tests the boot-log classifier.
 - `make frscript-smoke` builds `examples/fr-os/hello.fr` with the frscript
   compiler (a separate checkout, `FRSCRIPT_DIR`, default `../frscript`), checks
@@ -219,6 +221,8 @@ List of rules explicitly specified by the user:
   the existing systems are ready for it.
 - Don't be lazy in general. This is a big project, I know. It won't finish itself.
 - Take pride in writing beautiful code.
+- Broad hardware compatibility is not a priority. It has to work on the user's
+  machines, an AMD desktop and an Intel laptop.
 
 ## Kernel conventions
 

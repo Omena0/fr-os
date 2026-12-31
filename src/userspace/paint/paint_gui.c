@@ -15,6 +15,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <kbd.h>
 #include <gfx.h>
 #include <mouse.h>
 #include <stdbool.h>
@@ -142,7 +143,8 @@ static int poll_keys(void)
 int main(void)
 {
     struct mouse_state m;
-    int old_flags;
+    struct termios saved_term;
+    bool keys_ready;
     int button_prev = 0;
     int running = 1;
 
@@ -174,9 +176,7 @@ int main(void)
     printf("paint_gui: %ux%u canvas, pointer %d,%d\n",
            canvas.width, canvas.height, m.x, m.y);
 
-    old_flags = fcntl(0, F_GETFL, 0);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags | O_NONBLOCK);
+    keys_ready = kbd_poll_mode(&saved_term) == 0;
 
     while (running) {
         if (mouse_get(&m) < 0)
@@ -236,8 +236,8 @@ int main(void)
 
     gfx_claim_screen_release();
     gfx_close(&canvas);
-    if (old_flags >= 0)
-        fcntl(0, F_SETFL, old_flags);
+    if (keys_ready)
+        tcsetattr(0, TCSANOW, &saved_term);
     printf("paint_gui: bye\n");
     return 0;
 }
