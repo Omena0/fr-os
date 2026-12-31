@@ -305,6 +305,21 @@ int sys_ftruncate(int fd, long length)
     return (int)check0(__syscall2(SYS_ftruncate, fd, length));
 }
 
+int sys_fsync(int fd)
+{
+    return (int)check0(__syscall1(SYS_fsync, fd));
+}
+
+int sys_fdatasync(int fd)
+{
+    return (int)check0(__syscall1(SYS_fdatasync, fd));
+}
+
+void sys_sync(void)
+{
+    __syscall0(SYS_sync);
+}
+
 int sys_poll(struct pollfd *fds, unsigned long nfds, int timeout)
 {
     return (int)check0(__syscall3(SYS_poll, (long)fds, (long)nfds, timeout));

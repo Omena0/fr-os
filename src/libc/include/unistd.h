@@ -44,6 +44,7 @@ extern int    creat(const char *pathname, mode_t mode);
 extern off_t  lseek(int fd, off_t offset, int whence);
 extern int    fsync(int fd);
 extern int    fdatasync(int fd);
+extern void   sync(void);
 extern int    ftruncate(int fd, off_t length);
 extern int    isatty(int fd);
 extern int    unlink(const char *pathname);

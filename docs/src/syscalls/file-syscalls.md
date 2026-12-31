@@ -29,7 +29,9 @@
 | 86 | `sys_chown` | `int sys_chown(const char *path, uid_t uid, gid_t gid)` | Change file owner |
 | 87 | `sys_fcntl` | `int sys_fcntl(int fd, int cmd, ...)` | File control operations |
 | 88 | `sys_ioctl` | `long sys_ioctl(int fd, unsigned int cmd, unsigned long arg)` | Device control |
-| 89 | `sys_fsync` | `int sys_fsync(int fd)` | Flush file data and metadata to disk |
+| 111 | `sys_fsync` | `int sys_fsync(int fd)` | Flush file data and metadata to disk; `EINVAL` if `fd` is not a file |
+| 112 | `sys_fdatasync` | `int sys_fdatasync(int fd)` | As `sys_fsync`; may leave out metadata that reading the data does not need |
+| 113 | `sys_sync` | `void sys_sync(void)` | Flush every mounted filesystem |
 | 90 | `sys_truncate` | `int sys_truncate(const char *path, off_t length)` | Truncate file to `length` |
 | 91 | `sys_mount` | `int sys_mount(const char *src, const char *tgt, const char *type, uint64_t flags, const void *data)` | Mount filesystem |
 

@@ -359,6 +359,33 @@ static int test_path_edges(void)
     return TEST_PASS;
 }
 
+static int test_sync(void)
+{
+    long fd, tmp;
+    int p[2];
+
+    TEST_ASSERT_EQ(put_file("/frfs_sync", "x"), 0, "create");
+    fd = sc_open("/frfs_sync", O_RDONLY);
+    TEST_ASSERT_EQ(fsync((int)fd), 0, "fsync, even through a read-only fd");
+    TEST_ASSERT_EQ(fdatasync((int)fd), 0, "fdatasync");
+    sc_close(fd);
+    TEST_ASSERT_EQ(call(SYS_fsync, fd, 0, 0), -EBADF, "a closed descriptor");
+    fd = sc_open("/", O_RDONLY | O_DIRECTORY);
+    TEST_ASSERT_EQ(call(SYS_fsync, fd, 0, 0), 0, "a directory");
+    sc_close(fd);
+    tmp = sc_open("/tmp/frfs_sync", O_CREAT | O_WRONLY);
+    TEST_ASSERT_EQ(call(SYS_fsync, tmp, 0, 0), 0, "a ramfs file");
+    sc_close(tmp);
+    TEST_ASSERT_EQ(sc_unlink("/tmp/frfs_sync"), 0, "unlink");
+    TEST_ASSERT_EQ(pipe(p), 0, "pipe");
+    TEST_ASSERT_EQ(call(SYS_fsync, p[1], 0, 0), -EINVAL, "a pipe has no storage");
+    close(p[0]);
+    close(p[1]);
+    TEST_ASSERT_EQ(call(SYS_sync, 0, 0, 0), 0, "sync");
+    TEST_ASSERT_EQ(sc_unlink("/frfs_sync"), 0, "unlink");
+    return TEST_PASS;
+}
+
 /* Processes changing one directory at once must not lose or mix up entries. */
 static int test_concurrent_writers(void)
 {
@@ -421,7 +448,8 @@ struct test_suite test_frfs = {
         { "frfs_links", test_links, false },
         { "frfs_append_and_attributes", test_append_and_attributes, false },
         { "frfs_path_edges", test_path_edges, false },
+        { "frfs_sync", test_sync, false },
         { "frfs_concurrent_writers", test_concurrent_writers, false },
     },
-    .num_cases = 9,
+    .num_cases = 10,
 };

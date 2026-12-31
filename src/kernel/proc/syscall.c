@@ -1447,6 +1447,27 @@ static long sc_ftruncate(struct syscall_regs *r)
     return rc;
 }
 
+/* fsync(2) and fdatasync(2). FrFS writes through to the drive, so both come down
+ * to flushing the drive's cache and there is no metadata to leave out. */
+static long sc_fsync(struct syscall_regs *r)
+{
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
+    long rc;
+
+    if (!f)
+        return -EBADF;
+    rc = vfs_file_is_fs(f) ? vfs_fsync_inode(vfs_file_inode(f)) : -EINVAL;
+    file_put(f);
+    return rc;
+}
+
+static long sc_sync(struct syscall_regs *r)
+{
+    (void)r;
+    vfs_sync();
+    return 0;
+}
+
 /* fchmod(2)/fchown(2): setattr on an open descriptor's inode. The (u32)-1
  * sentinel means "leave unchanged", matching vfs_setattr_path. */
 static long sc_fchmod(struct syscall_regs *r)
@@ -3515,6 +3536,9 @@ void syscall_init(void)
     syscall_table[SYS_chown] = sc_chown;
     syscall_table[SYS_truncate] = sc_truncate;
     syscall_table[SYS_ftruncate] = sc_ftruncate;
+    syscall_table[SYS_fsync] = sc_fsync;
+    syscall_table[SYS_fdatasync] = sc_fsync;
+    syscall_table[SYS_sync] = sc_sync;
     syscall_table[SYS_fchmod] = sc_fchmod;
     syscall_table[SYS_fchown] = sc_fchown;
     syscall_table[SYS_fchdir] = sc_fchdir;

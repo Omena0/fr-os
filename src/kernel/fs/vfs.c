@@ -1149,6 +1149,36 @@ out:
     return rc;
 }
 
+/* A driver without fsync has no storage behind it, so there is nothing to do. */
+int vfs_fsync_inode(struct vfs_inode *in)
+{
+    int rc;
+
+    if (!in->i_ops->fsync)
+        return 0;
+    vfs_lock();
+    rc = in->i_ops->fsync(in);
+    vfs_unlock();
+    return rc;
+}
+
+/* sync(2): flush every mounted filesystem. It has no way to report an error to
+ * its caller, so a failure is logged. */
+void vfs_sync(void)
+{
+    struct vfs_mount *m;
+
+    vfs_lock();
+    list_for_each_entry(m, &vfs_mounts_global, mnt_global) {
+        int rc = vfs_fsync_inode(m->mnt_sb->s_root_inode);
+
+        if (rc < 0)
+            klog_emit(KLOG_ERROR, "vfs", "sync of %s failed: %d",
+                      m->mnt_sb->s_name, rc);
+    }
+    vfs_unlock();
+}
+
 int vfs_truncate_inode(struct vfs_inode *in, u64 size)
 {
     int rc = vfs_may_write(in);

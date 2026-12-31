@@ -211,6 +211,8 @@ int vfs_rename_base(struct vfs_dentry *obase, struct vfs_dentry *nbase,
 int vfs_symlink(const char *target, const char *linkpath);
 int vfs_link(const char *oldpath, const char *newpath);
 int vfs_readlink(const char *path, char *buf, size_t size);
+int vfs_fsync_inode(struct vfs_inode *in);
+void vfs_sync(void);
 int vfs_truncate_inode(struct vfs_inode *in, u64 size);
 int vfs_truncate_path(const char *path, u64 size);
 int vfs_setattr_inode(struct vfs_inode *in, u32 mode, u32 uid, u32 gid);

@@ -17,8 +17,6 @@
  * execve calls sys_execve (declared extern, defined in syscall.c).
  * sleep/usleep via sys_nanosleep with EINTR retry. pause is one nanosleep on
  * an effectively infinite request (documented simplification).
- * getcwd, unlink, rmdir, access, chdir, truncate, ftruncate return -1/ENOSYS
- * (honest absences): there is no filesystem and no writable file behind an fd.
  */
 #include <unistd.h>
 #include <stdint.h>
@@ -60,6 +58,9 @@ extern int sys_pipe(int pipefd[2]);
 extern void sys_exit_group(int status);
 extern int sys_fstat(int fd, void *st);  /* for isatty */
 extern int sys_ftruncate(int fd, long length);
+extern int sys_fsync(int fd);
+extern int sys_fdatasync(int fd);
+extern void sys_sync(void);
 extern int sys_dup(int oldfd);
 extern int sys_dup2(int oldfd, int newfd);
 extern int sys_dup3(int oldfd, int newfd, int flags);
@@ -179,14 +180,17 @@ off_t lseek(int fd, off_t offset, int whence)
 
 int fsync(int fd)
 {
-    (void)fd;
-    /* No persistent storage; treat as success */
-    return 0;
+    return sys_fsync(fd);
 }
 
 int fdatasync(int fd)
 {
-    return fsync(fd);
+    return sys_fdatasync(fd);
+}
+
+void sync(void)
+{
+    sys_sync();
 }
 
 int ftruncate(int fd, off_t length)

@@ -154,6 +154,9 @@
 #define SYS_renameat     108u
 #define SYS_preadv       109u
 #define SYS_pwritev      110u
+#define SYS_fsync        111u
+#define SYS_fdatasync    112u
+#define SYS_sync         113u
 
 /* access(2) mode bits. */
 #define F_OK    0
