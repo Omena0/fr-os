@@ -1,7 +1,7 @@
 
 # Changelog
 
-## Unreleased
+## 0A
 
 First alpha version: a 64-bit kernel that boots under QEMU, runs programs from a writable disk, and has a shell, a set of command-line tools and a few games.
 
