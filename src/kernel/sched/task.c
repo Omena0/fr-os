@@ -443,6 +443,11 @@ void task_release_resources(struct task *t)
         tty_screen_release();
     }
 
+    /* Dropped at exit, not at the final task_put(): it may be the last use of a
+     * removed directory, and freeing that does disk I/O. */
+    vfs_dentry_put(t->cwd_dentry);
+    t->cwd_dentry = NULL;
+
     /*
      * The kernel stack is deliberately NOT freed here. A task that has
      * exited is still running on its own stack — task_exit_current() calls
@@ -486,8 +491,6 @@ void task_put(struct task *t)
         kstack_free(t->kernel_stack);
         t->kernel_stack = NULL;
     }
-    if (t->cwd_dentry)
-        vfs_dentry_put(t->cwd_dentry);
     kfree(t, sizeof(*t));
 }
 

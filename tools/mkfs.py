@@ -5,7 +5,7 @@ mkfs.py - build a FrFS image from a directory tree.
 FrFS is this kernel's on-disk filesystem: 4 KiB blocks, a superblock in block 0,
 inode and block bitmaps, a fixed inode table and then data blocks. It is
 deliberately small enough to read and write from the kernel without a page
-cache, and it is the first filesystem a real VFS is built on. The ext4 subset
+cache (src/kernel/fs/frfs.c; tools/fsck_frfs.py checks an image it has written), and it is the first filesystem a real VFS is built on. The ext4 subset
 described in docs/src/filesystem is the eventual target; the block layer and
 VFS interfaces here are shared with it.
 
@@ -21,8 +21,7 @@ Layout:
     data_block_start.. file and directory data
 
 Inode 1 is the root directory. Files larger than 12 blocks use one single
-indirect block (1024 block pointers, so 4 MiB). Directories use direct blocks
-only.
+indirect block (1024 block pointers, so 4 MiB); directories may too.
 """
 
 import argparse
@@ -87,66 +86,48 @@ def assign_inodes(node, next_ino):
     return next_ino
 
 
-def dirent(ino, name, typ):
-    raw = name.encode("utf-8")
-    if len(raw) > 255:
-        raise SystemExit(f"mkfs: name too long: {name}")
-    rec_len = align_up(4 + 2 + 1 + 1 + len(raw), 4)
-    return struct.pack("<IHBB", ino, rec_len, len(raw), typ) + raw
+def build_dir_bytes(node, parent_ino):
+    """Directory records tiling whole blocks.
 
-
-def build_dir_bytes(node):
-    """Directory entries, with a record split across a block boundary padded."""
-    raw_entries = [(node.ino, DIRENT_TYPE_DIR, b"."),
-                   (node.ino, DIRENT_TYPE_DIR, b"..")]
+    The last record of each block is stretched to the block's end, so walking by
+    rec_len covers the block exactly; the kernel relies on that and finds the
+    free space inside those stretched records.
+    """
+    entries = [(node.ino, DIRENT_TYPE_DIR, b"."),
+               (parent_ino, DIRENT_TYPE_DIR, b"..")]
     for child in node.children:
-        typ = DIRENT_TYPE_DIR if child.is_dir else DIRENT_TYPE_REG
-        raw_entries.append((child.ino, typ, child.name.encode("utf-8")))
+        raw = child.name.encode("utf-8")
+        if len(raw) > 255:
+            raise SystemExit(f"mkfs: name too long: {child.name}")
+        entries.append((child.ino,
+                        DIRENT_TYPE_DIR if child.is_dir else DIRENT_TYPE_REG,
+                        raw))
 
     out = bytearray()
-    for ino, typ, name in raw_entries:
-        need = align_up(8 + len(name), 4)
-        remaining = BLOCK_SIZE - (len(out) % BLOCK_SIZE)
-        if need > remaining:
-            # Extend the previous record to the end of this block.
-            prev = out.rfind(struct.pack("<H", 0))  # not reliable; recompute
-            # Instead: pad with an empty record that fills the block.
-            out += struct.pack("<IHBB", 0, remaining, 0, 0)
-        rec_len = align_up(8 + len(name), 4)
-        out += struct.pack("<IHBB", ino, rec_len, len(name), typ) + name
-        out += b"\0" * (rec_len - 8 - len(name))
+    last = 0                      # offset of the most recent record
 
-    # The last record in the final block may absorb the trailing space.
-    if out:
-        last_block_start = (len(out) - 1) // BLOCK_SIZE * BLOCK_SIZE
-        rec_off = out.rfind(struct.pack("<H", 0))  # unused
-        # Find the last record start by walking the final block.
-        pos = last_block_start
-        last_start = pos
-        while pos < len(out):
-            ino, rec_len, name_len, typ = struct.unpack_from("<IHBB", out, pos)
-            if rec_len == 0:
-                break
-            last_start = pos
-            pos += rec_len
-        ino, rec_len, name_len, typ = struct.unpack_from("<IHBB", out, last_start)
-        fill = last_block_start + BLOCK_SIZE - last_start
-        struct.pack_into("<H", out, last_start + 4, fill)
+    def stretch_last():
+        end = align_up(len(out), BLOCK_SIZE)
+        struct.pack_into("<H", out, last + 4, end - last)
+        out.extend(b"\0" * (end - len(out)))
+
+    for ino, typ, raw in entries:
+        rec_len = align_up(8 + len(raw), 4)
+        if len(out) % BLOCK_SIZE + rec_len > BLOCK_SIZE:
+            stretch_last()
+        last = len(out)
+        out += struct.pack("<IHBB", ino, rec_len, len(raw), typ) + raw
+        out += b"\0" * (rec_len - 8 - len(raw))
+    stretch_last()
     return bytes(out)
 
 
-def set_parent_entries(node, parent_ino):
+def fill_directories(node, parent_ino):
     if not node.is_dir:
         return
-    node.dir_bytes = build_dir_bytes(node)
-    # fix ".." inode in every block where it appears (first record of block 0)
-    if parent_ino:
-        raw = bytearray(node.dir_bytes)
-        first_rec = struct.unpack_from("<H", raw, 4)[0]
-        raw[first_rec:first_rec + 4] = struct.pack("<I", parent_ino)
-        node.dir_bytes = bytes(raw)
+    node.dir_bytes = build_dir_bytes(node, parent_ino)
     for child in node.children:
-        set_parent_entries(child, node.ino)
+        fill_directories(child, node.ino)
 
 
 def main():
@@ -166,13 +147,15 @@ def main():
         raise SystemExit(f"mkfs: {next_ino - 1} inodes needed, table holds {inode_count}")
 
     total_blocks = args.size_mb * 1024 * 1024 // BLOCK_SIZE
+    if total_blocks > BLOCK_SIZE * 8:
+        raise SystemExit("mkfs: one block of bitmap covers 128 MiB at most")
     inode_table_blocks = align_up(inode_count * INODE_SIZE, BLOCK_SIZE) // BLOCK_SIZE
     inode_bitmap_block = 1
     block_bitmap_block = 2
     inode_table_block = 3
     data_start = inode_table_block + inode_table_blocks
 
-    set_parent_entries(root, ROOT_INO)
+    fill_directories(root, ROOT_INO)
 
     nodes = []
 
@@ -189,6 +172,9 @@ def main():
             count = max(1, align_up(len(n.dir_bytes), BLOCK_SIZE) // BLOCK_SIZE)
             n.blocks = list(range(next_block, next_block + count))
             next_block += count
+            if count > 12:
+                n.indirect = next_block
+                next_block += 1
         elif n.size:
             count = align_up(n.size, BLOCK_SIZE) // BLOCK_SIZE
             if count > MAX_FILE_BLOCKS:
@@ -249,10 +235,9 @@ def main():
                 raise SystemExit(f"mkfs: {n.path} changed size while packing")
             for i, b in enumerate(n.blocks):
                 put_block(b, data[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE])
-            if n.indirect:
-                ptrs = struct.pack("<%dI" % len(n.blocks[12:]),
-                                   *n.blocks[12:])
-                put_block(n.indirect, ptrs)
+        if n.indirect:
+            ptrs = struct.pack("<%dI" % len(n.blocks[12:]), *n.blocks[12:])
+            put_block(n.indirect, ptrs)
 
     # Inode table.
     for n in nodes:
@@ -260,10 +245,12 @@ def main():
         direct += [0] * (12 - len(direct))
         mode = (S_IFDIR if n.is_dir else S_IFREG) | (0o755 if n.is_dir else 0o644)
         size = len(n.dir_bytes) if n.is_dir else n.size
+        # A directory is named by its parent, its own "." and each child's "..".
+        nlink = 2 + sum(c.is_dir for c in n.children) if n.is_dir else 1
         blocks512 = (len(n.blocks) + (1 if n.indirect else 0)) * (BLOCK_SIZE // 512)
         inode = struct.pack(
             "<HHIIQQII12II10I",
-            mode, 2 if n.is_dir else 1, 0, 0, size, blocks512,
+            mode, nlink, 0, 0, size, blocks512,
             0, 0, *direct, n.indirect, *([0] * 10))
         off = inode_table_block * BLOCK_SIZE + (n.ino - 1) * INODE_SIZE
         image[off:off + INODE_SIZE] = inode

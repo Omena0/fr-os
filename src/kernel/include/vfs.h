@@ -15,6 +15,9 @@
  * The dentry tree is the cache: names resolved by inode_ops.lookup are hung
  * under the parent dentry's d_subdirs and reused. Symlinks are followed during
  * lookup up to VFS_SYMLINK_MAX hops.
+ *
+ * Locking: vfs_lock() covers the dentry tree, the inode lists and every driver
+ * operation. The functions below take it themselves; it nests.
  */
 #ifndef VFS_H
 #define VFS_H
@@ -43,9 +46,21 @@ struct vfs_mount;
 struct vfs_super;
 
 /*
- * Inode operations. lookup/create/mkdir/symlink may return a fresh inode
- * (refcount 1, i_sb set); the VFS installs it into the dcache and takes
- * ownership of that reference. Names are single components, never paths.
+ * Inode operations, always called under vfs_lock().
+ *
+ * lookup and create return a referenced inode (i_sb set); the VFS installs it
+ * into the dcache. Names are single components, never empty, "." or "..".
+ *
+ * The VFS checks these before calling, so a driver need not:
+ *   - unlink gets a name that exists and is not a directory, rmdir one that is;
+ *   - link gets a target on the same superblock that is not a directory;
+ *   - rename gets two directories on the same superblock, a source that exists,
+ *     and a target that is either absent or a different inode of the same kind
+ *     (directory or not). It must replace such a target.
+ * Whether a directory is empty is the driver's to check (-ENOTEMPTY).
+ *
+ * A driver keeps nlink current: unlinking the last name sets it to 0, and iput,
+ * called when the last reference goes, then frees the storage.
  */
 struct inode_ops {
     int (*lookup)(struct vfs_inode *dir, const char *name,
@@ -70,6 +85,7 @@ struct inode_ops {
     int (*getattr)(struct vfs_inode *in, struct kstat *st);
     int (*readdir)(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
                    size_t cap);
+    int (*fsync)(struct vfs_inode *in);   /* make past writes durable */
     void (*iput)(struct vfs_inode *in);   /* free driver-private state */
 };
 
@@ -88,14 +104,12 @@ struct vfs_inode {
     const struct file_ops *i_fops;
     void *i_private;           /* driver-private data */
     refcount_t i_refs;
-    spinlock_t i_lock;
     struct list_head i_sb_list;   /* on the superblock's inode list */
-    struct vfs_dentry *i_dentry;  /* first alias (the cache keeps it) */
 };
 
 struct vfs_dentry {
     char d_name[VFS_NAME_MAX + 1];
-    struct vfs_dentry *d_parent;  /* NULL for a mount root */
+    struct vfs_dentry *d_parent;  /* referenced; NULL for a mount root */
     struct vfs_inode *d_inode;
     struct vfs_super *d_sb;
     struct list_head d_child;     /* sibling link in parent->d_subdirs */
@@ -122,7 +136,6 @@ struct vfs_super {
     u32 s_blocksize;
     struct vfs_inode *s_root_inode;
     struct list_head s_inodes;
-    spinlock_t s_lock;
     void *s_private;      /* driver-private superblock state */
     const char *s_name;
 };
@@ -144,13 +157,16 @@ void vfs_init_ramfs(void);
 /* ------------------------------------------------------------ VFS API ----- */
 
 struct vfs_mount *vfs_root_mount(void);
-struct vfs_mount *vfs_tmp_mount(void);
 
 int vfs_register_type(struct fs_type *fs);
 int vfs_mount(const char *fstype, const char *devname, const char *target,
               u32 flags);
 int vfs_mount_root(void);   /* FrFS at /, RAM fs at /tmp */
 bool vfs_mounted(void);
+
+/* Nests on the owning CPU. Not for interrupt handlers. */
+void vfs_lock(void);
+void vfs_unlock(void);
 
 /* Walk `path` from the task cwd (or `base`, which is ref'd by the caller).
  * Returns a new-referenced dentry or an errno. */
@@ -159,11 +175,6 @@ int vfs_path_lookup(const char *path, struct vfs_dentry *base,
 int vfs_path_lookup_nofollow(const char *path, struct vfs_dentry *base,
                              struct vfs_dentry **out);
 int vfs_dirfd_base(int dirfd, struct vfs_dentry **base);
-/* Split `path`: resolve everything before the last '/', return the parent
- * (ref'd) and a leaf dentry named for the last component (ref'd, may have a
- * NULL d_inode). The leaf is not in the dcache and is freed by the caller. */
-int vfs_path_lookup_parent(const char *path, struct vfs_dentry **parent,
-                           struct vfs_dentry **d);
 int vfs_d_path(const struct vfs_dentry *d, char *buf, size_t size);
 
 struct vfs_dentry *vfs_cwd(void);
@@ -177,8 +188,6 @@ void vfs_inode_put(struct vfs_inode *in);
 struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d);
 void vfs_dentry_put(struct vfs_dentry *d);
 
-struct file *vfs_open_path(const char *path, u32 flags);
-struct file *vfs_open_inode(struct vfs_inode *in, u32 flags);
 struct file *vfs_open_dentry(struct vfs_dentry *d, u32 flags);
 bool vfs_file_is_fs(const struct file *f);
 struct vfs_inode *vfs_file_inode(const struct file *f);
@@ -202,10 +211,11 @@ int vfs_rename_base(struct vfs_dentry *obase, struct vfs_dentry *nbase,
 int vfs_symlink(const char *target, const char *linkpath);
 int vfs_link(const char *oldpath, const char *newpath);
 int vfs_readlink(const char *path, char *buf, size_t size);
+int vfs_truncate_inode(struct vfs_inode *in, u64 size);
 int vfs_truncate_path(const char *path, u64 size);
+int vfs_setattr_inode(struct vfs_inode *in, u32 mode, u32 uid, u32 gid);
 int vfs_setattr_path(const char *path, u32 mode, u32 uid, u32 gid);
 int vfs_read_all_path(const char *path, void **buf, size_t *size);
-int vfs_creat(const char *path, u32 mode);
 int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode);
 
 #endif /* VFS_H */

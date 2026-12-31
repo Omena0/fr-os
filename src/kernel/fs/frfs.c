@@ -1,35 +1,52 @@
 /*
- * frfs.c - the FrFS on-disk filesystem.
+ * frfs.c - the FrFS on-disk filesystem, a read-write VFS driver.
  *
- * Layout (tools/mkfs.py writes it):
+ * Layout (tools/mkfs.py writes it, tools/fsck_frfs.py checks it):
  *   block 0            superblock
- *   block 1            inode bitmap
- *   block 2            block bitmap
- *   block 3..          inode table, 128 bytes per inode
+ *   block 1            inode bitmap  (bit n = inode n; inode 0 is never used)
+ *   block 2            block bitmap  (bit n = block n)
+ *   block 3..          inode table, 128 bytes per inode, inode 1 first
  *   data_block_start.. data blocks, 12 direct per inode plus one single
  *                      indirect block
  *
- * This file is both the volume scanner (fs_mount_root, which identifies a
- * device carrying an FrFS superblock) and the VFS driver (vfs_init_frfs +
- * frfs_mount), which publishes the same tree as vfs_inodes. The mount is
- * read-only: the inode op table has no create/mkdir/write, so write(2) and
- * open-for-write return EROFS. The VFS layer (vfs.h) is what the syscalls talk
- * to; this driver is how FrFS fills it in. An ext4 driver or a page cache
- * plugs into the same interface and none of them has to know this layout.
+ * A directory is a sequence of blocks fully tiled by records: every record's
+ * rec_len reaches the next one and the last reaches the end of the block. A
+ * record with ino 0 is free space. Names never cross a block.
+ *
+ * The VFS calls every operation here under vfs_lock(), which is what makes the
+ * volume's caches and bitmaps safe without a lock of their own. The VFS has
+ * also already checked names, types and mount boundaries (see struct inode_ops).
+ *
+ * An inode exists once in memory (frfs_iget), so every name and descriptor sees
+ * the same size and block pointers. Its storage is released when the last
+ * reference goes and nlink is 0, so an unlinked file stays usable while open.
+ *
+ * There is no journal. Every operation writes through to the drive, ordered so
+ * that a kernel crash can leak space but never leaves two owners for a block or
+ * a name without an inode: a bitmap bit is set on disk before anything points
+ * at what it covers, and cleared only after the last pointer is gone. Unlinked
+ * inodes a crash left behind are reclaimed at mount. Only fsync flushes the
+ * drive's own cache, so a power failure can still lose or reorder recent writes.
  */
 #include <block.h>
-#include <fs.h>
 #include <vfs.h>
 #include <klog.h>
 #include <kstring.h>
-#include <sched.h>
+#include <ktime.h>
 #include <process.h>
 #include <uapi/errno.h>
 #include <uapi/syscall.h>
 
-#define FRFS_MAGIC 0x53465246u
+KLOG_SUBSYSTEM("frfs");
 
-#define FRFS_ALIGN_UP(n, m) (((n) + (m) - 1) & ~((m) - 1))
+#define FRFS_MAGIC       0x53465246u
+#define FRFS_VERSION     1u
+#define FRFS_BLOCK_SIZE  4096u
+#define FRFS_SECTORS     (FRFS_BLOCK_SIZE / BLOCK_SECTOR_SIZE)
+#define FRFS_NDIRECT     12u
+#define FRFS_NINDIRECT   (FRFS_BLOCK_SIZE / sizeof(u32))
+#define FRFS_MAX_SIZE    ((u64)(FRFS_NDIRECT + FRFS_NINDIRECT) * FRFS_BLOCK_SIZE)
+#define FRFS_BITMAP_BITS (FRFS_BLOCK_SIZE * 8u)
 
 struct frfs_superblock {
     u32 magic;
@@ -53,13 +70,17 @@ struct frfs_disk_inode {
     u32 uid;
     u32 gid;
     u64 size;
-    u64 blocks;
+    u64 blocks;          /* 512-byte units, indirect block included */
     u32 mtime;
     u32 flags;
-    u32 direct[12];
+    u32 direct[FRFS_NDIRECT];
     u32 indirect;
     u32 reserved[10];
 } __attribute__((packed));
+
+_Static_assert(sizeof(struct frfs_disk_inode) == 128, "FrFS inode is 128 bytes");
+
+#define FRFS_INODES_PER_BLOCK (FRFS_BLOCK_SIZE / sizeof(struct frfs_disk_inode))
 
 struct frfs_dirent {
     u32 ino;
@@ -69,1349 +90,1339 @@ struct frfs_dirent {
     char name[];
 } __attribute__((packed));
 
-static struct fs_super frfs;
-static bool frfs_mounted;
-
-static int frfs_write_block(u32 block, const void *buf)
-{
-    if (!frfs.dev || block >= frfs.total_blocks)
-        return -EIO;
-    return block_write(frfs.dev,
-                       (u64)block * (frfs.block_size / BLOCK_SECTOR_SIZE),
-                       frfs.block_size / BLOCK_SECTOR_SIZE, buf) < 0 ? -EIO : 0;
-}
-
-static int frfs_read_block(u32 block, void *buf)
-{
-    if (!frfs.dev || block >= frfs.total_blocks)
-        return -EIO;
-    return block_read(frfs.dev,
-                      (u64)block * (frfs.block_size / BLOCK_SECTOR_SIZE),
-                      frfs.block_size / BLOCK_SECTOR_SIZE, buf) < 0 ? -EIO : 0;
-}
-
-/* Serialise an inode back to the on-disk inode table (mkfs layout: 128-byte
- * records, 12 direct + one indirect block pointer). */
-static int frfs_write_inode(u32 ino, const struct fs_inode *in)
-{
-    u8 block[4096];
-    u64 byte_off;
-    u32 blk;
-    size_t within;
-    struct frfs_disk_inode di;
-    int r;
-
-    if (!frfs_mounted)
-        return -EIO;
-    if (ino == 0 || ino > frfs.inode_count)
-        return -EINVAL;
-
-    byte_off = (u64)(ino - 1) * frfs.inode_size;
-    blk = frfs.inode_table_block + (u32)(byte_off / frfs.block_size);
-    within = (size_t)(byte_off % frfs.block_size);
-    if (within + sizeof(di) > frfs.block_size)
-        return -EIO;
-
-    r = frfs_read_block(blk, block);
-    if (r < 0)
-        return r;
-
-    di.mode = in->mode;
-    di.nlink = in->nlink;
-    di.uid = 0;
-    di.gid = 0;
-    di.size = in->size;
-    di.blocks = in->blocks;
-    di.mtime = 0;
-    di.flags = 0;
-    memcpy(di.direct, in->direct, sizeof(di.direct));
-    di.indirect = in->indirect;
-    memset(di.reserved, 0, sizeof(di.reserved));
-
-    memcpy(block + within, &di, sizeof(di));
-    return frfs_write_block(blk, block);
-}
-
-/* ---- allocation bitmaps ---- */
-
-enum frfs_bitmap {
-    FRFS_BM_INODE,
-    FRFS_BM_BLOCK,
+/* frfs_dirent.type */
+enum {
+    FRFS_FT_REG = 1,
+    FRFS_FT_DIR = 2,
+    FRFS_FT_LNK = 3,
 };
 
-static int frfs_bitmap_block(enum frfs_bitmap which)
+/*
+ * One write-through cached block per kind of access. A block has one role for
+ * as long as it is allocated, so two entries never alias; freeing a block drops
+ * it from every entry. A pointer into an entry is valid until the next fetch
+ * for the same role.
+ */
+enum frfs_role {
+    FRFS_ITABLE,
+    FRFS_INDIRECT,
+    FRFS_DIR,
+    FRFS_DATA,
+    FRFS_ROLES,
+};
+
+struct frfs_cached {
+    u32 block;           /* 0 = empty; block 0 is the superblock */
+    u8 *data;
+};
+
+struct frfs_bitmap {
+    u32 block;           /* where it lives on disk */
+    u32 first;           /* lowest index that may be allocated */
+    u32 limit;           /* one past the highest */
+    u32 hint;            /* where the next search starts */
+    bool dirty;
+    u8 *bits;
+};
+
+struct frfs_volume {
+    struct block_device *dev;
+    u32 total_blocks;
+    u32 inode_count;
+    u32 inode_table_block;
+    u32 data_block_start;
+    u32 root_ino;
+    struct frfs_bitmap inodes;
+    struct frfs_bitmap blocks;
+    struct frfs_cached cache[FRFS_ROLES];
+};
+
+/* The part of an inode the generic vfs_inode has no field for. */
+struct frfs_inode {
+    u32 flags;
+    u32 direct[FRFS_NDIRECT];
+    u32 indirect;
+};
+
+static const struct inode_ops frfs_inode_ops;
+
+static struct frfs_volume *frfs_vol(const struct vfs_inode *in)
 {
-    return which == FRFS_BM_INODE ? frfs.inode_bitmap_block
-                                  : frfs.block_bitmap_block;
+    return in->i_sb->s_private;
 }
 
-static u32 frfs_bitmap_max(enum frfs_bitmap which)
+static struct frfs_inode *frfs_i(const struct vfs_inode *in)
 {
-    /* Inodes are 1..inode_count-1 (0 never used); blocks are 0..total-1. */
-    return which == FRFS_BM_INODE ? frfs.inode_count : frfs.total_blocks;
+    return in->i_private;
 }
 
-/* Find a free entry in `which` bitmap and mark it used. `start` is the first
- * index to consider (0 for inodes, data_block_start for blocks). */
-static int frfs_alloc_from_bitmap(enum frfs_bitmap which, u32 start, u32 *out)
+static bool frfs_is_dir(const struct vfs_inode *in)
 {
-    u8 bm[4096];
-    u32 max = frfs_bitmap_max(which);
-    u32 bblk = frfs_bitmap_block(which);
-    int r;
+    return (in->mode & VFS_IFMT) == VFS_IFDIR;
+}
 
-    if (start >= max)
-        return -ENOSPC;
-    r = frfs_read_block(bblk, bm);
-    if (r < 0)
-        return r;
-    for (u32 i = start; i < max; i++) {
-        if (!(bm[i / 8] & (1u << (i % 8)))) {
-            bm[i / 8] |= (u8)(1u << (i % 8));
-            r = frfs_write_block(bblk, bm);
-            if (r < 0)
-                return r;
-            *out = i;
-            return 0;
-        }
+static void frfs_touch(struct vfs_inode *in)
+{
+    in->mtime = ktime_realtime_ns() / 1000000000ULL;
+}
+
+/* ----------------------------------------------------------------- blocks -- */
+
+static int frfs_read_raw(struct frfs_volume *vol, u32 block, void *buf)
+{
+    if (block >= vol->total_blocks)
+        return -EIO;
+    return block_read(vol->dev, (u64)block * FRFS_SECTORS, FRFS_SECTORS,
+                      buf) < 0 ? -EIO : 0;
+}
+
+static int frfs_write_raw(struct frfs_volume *vol, u32 block, const void *buf)
+{
+    if (block >= vol->total_blocks)
+        return -EIO;
+    return block_write(vol->dev, (u64)block * FRFS_SECTORS, FRFS_SECTORS,
+                       buf) < 0 ? -EIO : 0;
+}
+
+/* Bring `block` into the cache entry for `role`. */
+static int frfs_fetch(struct frfs_volume *vol, enum frfs_role role, u32 block,
+                      u8 **data)
+{
+    struct frfs_cached *c = &vol->cache[role];
+
+    if (c->block != block) {
+        int rc;
+
+        c->block = 0;
+        rc = frfs_read_raw(vol, block, c->data);
+        if (rc < 0)
+            return rc;
+        c->block = block;
+    }
+    *data = c->data;
+    return 0;
+}
+
+/* Take over the entry for a block about to be written in full: zeroed, and
+ * without reading what is on disk. */
+static u8 *frfs_fetch_zeroed(struct frfs_volume *vol, enum frfs_role role,
+                             u32 block)
+{
+    struct frfs_cached *c = &vol->cache[role];
+
+    memset(c->data, 0, FRFS_BLOCK_SIZE);
+    c->block = block;
+    return c->data;
+}
+
+/* Write the block cached for `role` back to disk. */
+static int frfs_store(struct frfs_volume *vol, enum frfs_role role)
+{
+    struct frfs_cached *c = &vol->cache[role];
+    int rc = frfs_write_raw(vol, c->block, c->data);
+
+    if (rc < 0)
+        c->block = 0;        /* memory and disk may differ: read it again */
+    return rc;
+}
+
+/* ---------------------------------------------------------------- bitmaps -- */
+
+static bool frfs_bitmap_test(const struct frfs_bitmap *bm, u32 i)
+{
+    return bm->bits[i / 8] & (1u << (i % 8));
+}
+
+static int frfs_bitmap_alloc(struct frfs_bitmap *bm, u32 *out)
+{
+    u32 i = bm->hint;
+
+    for (u32 n = bm->first; n < bm->limit; n++, i++) {
+        if (i >= bm->limit)
+            i = bm->first;
+        if (frfs_bitmap_test(bm, i))
+            continue;
+        bm->bits[i / 8] |= (u8)(1u << (i % 8));
+        bm->dirty = true;
+        bm->hint = i + 1;
+        *out = i;
+        return 0;
     }
     return -ENOSPC;
 }
 
-static int frfs_clear_bitmap(enum frfs_bitmap which, u32 idx)
+static void frfs_bitmap_free(struct frfs_bitmap *bm, u32 i)
 {
-    u8 bm[4096];
-    u32 bblk = frfs_bitmap_block(which);
-    int r;
-
-    r = frfs_read_block(bblk, bm);
-    if (r < 0)
-        return r;
-    bm[idx / 8] &= (u8)~(1u << (idx % 8));
-    return frfs_write_block(bblk, bm);
+    if (i < bm->first || i >= bm->limit || !frfs_bitmap_test(bm, i)) {
+        klog(KLOG_ERROR, "corrupt volume: freeing %u, which is not allocated "
+             "in the bitmap at block %u", i, bm->block);
+        return;
+    }
+    bm->bits[i / 8] &= (u8)~(1u << (i % 8));
+    bm->dirty = true;
+    if (i < bm->hint)
+        bm->hint = i;
 }
 
-/* Set data block `index` of `in` to `blk`. If index >= 12 the single indirect
- * block is allocated on first use. Handles the on-disk fs_inode only; caller
- * picks up `blk` and persists the inode itself. */
-static int frfs_set_data_block(struct fs_inode *in, u32 index, u32 blk)
+static int frfs_bitmap_store(struct frfs_volume *vol, struct frfs_bitmap *bm)
 {
-    u8 scratch[4096];
-    u32 *ptrs;
-    int r;
+    int rc;
 
-    if (index < 12) {
-        in->direct[index] = blk;
+    if (!bm->dirty)
         return 0;
-    }
-    index -= 12;
-    if (index >= 4096 / sizeof(u32))
-        return -EFBIG;
-
-    if (!in->indirect) {
-        u32 ib;
-
-        r = frfs_alloc_from_bitmap(FRFS_BM_BLOCK, frfs.data_block_start, &ib);
-        if (r < 0)
-            return r;
-        memset(scratch, 0, sizeof(scratch));
-        r = frfs_write_block(ib, scratch);
-        if (r < 0) {
-            frfs_clear_bitmap(FRFS_BM_BLOCK, ib);
-            return r;
-        }
-        in->indirect = ib;
-    }
-    r = frfs_read_block(in->indirect, scratch);
-    if (r < 0)
-        return r;
-    ptrs = (u32 *)scratch;
-    ptrs[index] = blk;
-    return frfs_write_block(in->indirect, scratch);
+    rc = frfs_write_raw(vol, bm->block, bm->bits);
+    if (rc == 0)
+        bm->dirty = false;
+    return rc;
 }
 
-static u32 frfs_nblocks_for(const struct fs_inode *in)
+/* End a mutating operation: publish freed bits, now that nothing on disk points
+ * at what they covered. */
+static int frfs_commit(struct frfs_volume *vol)
 {
-    /* mkfs counts data blocks plus (if present) the indirect block, each in
-     * 512-byte units (4096/512 = 8 per FrFS block). */
-    u32 nb = 0;
+    int rc = frfs_bitmap_store(vol, &vol->blocks);
+    int irc = frfs_bitmap_store(vol, &vol->inodes);
 
-    for (u32 i = 0; i < 12; i++)
-        if (in->direct[i])
-            nb++;
-    if (in->indirect) {
-        nb += 1;   /* the indirect block itself, already scaled below */
-        /* count the indirect pointers actually in use */
-        u8 scratch[4096];
-        u32 *ptrs;
-
-        if (frfs_read_block(in->indirect, scratch) == 0) {
-            ptrs = (u32 *)scratch;
-            for (u32 i = 0; i < 4096 / sizeof(u32); i++)
-                if (ptrs[i])
-                    nb++;
-        }
-    }
-    return nb * (frfs.block_size / 512);
+    return rc < 0 ? rc : irc;
 }
 
-static u32 inode_block_at(const struct fs_inode *in, u32 index, u8 *scratch)
+static void frfs_free_block(struct vfs_inode *in, u32 block)
 {
-    u32 *ptrs;
+    struct frfs_volume *vol = frfs_vol(in);
 
-    if (index < 12)
-        return in->direct[index];
-
-    if (!in->indirect)
-        return 0;
-    if (frfs_read_block(in->indirect, scratch) < 0)
-        return 0;
-
-    ptrs = (u32 *)scratch;
-    index -= 12;
-    if (index >= 4096 / sizeof(u32))
-        return 0;
-    return ptrs[index];
+    for (int role = 0; role < FRFS_ROLES; role++)
+        if (vol->cache[role].block == block)
+            vol->cache[role].block = 0;
+    frfs_bitmap_free(&vol->blocks, block);
+    in->blocks -= FRFS_SECTORS;
 }
 
-/* Write `len` bytes of `buf` at `off` in the on-disk inode, allocating data
- * blocks (direct, then the single indirect block) as needed, and persist the
- * inode. The in-memory `in` is updated (size/blocks/direct/indirect) so the
- * caller's copy stays authoritative. Returns bytes written or -errno. */static ssize_t fs_write_inode_data(struct fs_inode *in, u64 off,
-                                   const void *buf, size_t len)
+/* Allocate a block for `in`, with its bitmap bit already on disk. */
+static int frfs_alloc_block(struct vfs_inode *in, u32 *out)
 {
-    u8 block[4096];
-    size_t done = 0;
+    struct frfs_volume *vol = frfs_vol(in);
+    int rc = frfs_bitmap_alloc(&vol->blocks, out);
 
-    if (!in || !(in->mode & FS_IFREG))
-        return -EISDIR;
-
-    while (done < len) {
-        u64 pos = off + done;
-        u32 index = (u32)(pos / frfs.block_size);
-        size_t within = (size_t)(pos % frfs.block_size);
-        size_t n = frfs.block_size - within;
-        u32 b;
-        int r;
-
-        if (n > len - done)
-            n = len - done;
-
-        b = inode_block_at(in, index, block);
-        if (b == 0) {
-            u32 blk;
-
-            r = frfs_alloc_from_bitmap(FRFS_BM_BLOCK, frfs.data_block_start,
-                                       &blk);
-            if (r < 0)
-                return done ? (ssize_t)done : r;
-            memset(block, 0, sizeof(block));
-            r = frfs_set_data_block(in, index, blk);
-            if (r < 0) {
-                frfs_clear_bitmap(FRFS_BM_BLOCK, blk);
-                return done ? (ssize_t)done : r;
-            }
-            b = blk;
-        }
-        r = frfs_read_block(b, block);
-        if (r < 0)
-            return done ? (ssize_t)done : r;
-        memcpy(block + within, (const u8 *)buf + done, n);
-        r = frfs_write_block(b, block);
-        if (r < 0)
-            return done ? (ssize_t)done : r;
-        done += n;
-    }
-    if (len && off + len > in->size)
-        in->size = off + len;
-    in->blocks = frfs_nblocks_for(in);
-    frfs_write_inode(in->ino, in);
-    return (ssize_t)len;
+    if (rc < 0)
+        return rc;
+    in->blocks += FRFS_SECTORS;
+    rc = frfs_bitmap_store(vol, &vol->blocks);
+    if (rc < 0)
+        frfs_free_block(in, *out);
+    return rc;
 }
 
-/* Truncate the on-disk inode to `size`: free trailing data blocks (and the
- * indirect block when no longer needed), zero the remainder of the last kept
- * block, and persist. */
-static int frfs_truncate(struct fs_inode *in, u64 size)
+/* ----------------------------------------------------------------- inodes -- */
+
+static int frfs_fetch_inode(struct frfs_volume *vol, u32 ino,
+                            struct frfs_disk_inode **out)
 {
-    u8 block[4096];
-    u32 kept, nblocks;
-    int r;
+    u32 index = ino - 1;
+    u8 *data;
+    int rc;
 
-    if (!in || !(in->mode & FS_IFREG))
-        return -EISDIR;
-    if (size > in->size)
-        return fs_write_inode_data(in, in->size, NULL,
-                                   0) < 0 ? -EIO : (int)(size == in->size ? 0 : -EINVAL);
-
-    nblocks = (u32)((in->size + frfs.block_size - 1) / frfs.block_size);
-    kept = (u32)((size + frfs.block_size - 1) / frfs.block_size);
-
-    /* Free blocks from the end of the extent list. */
-    for (u32 i = kept; i < nblocks; i++) {
-        u32 b = inode_block_at(in, i, block);
-
-        if (b)
-            frfs_clear_bitmap(FRFS_BM_BLOCK, b);
-    }
-    /* Rewrite the pointer list without the trailing blocks. */
-    if (kept <= 12) {
-        memset(in->direct + kept, 0,
-               (12 - kept) * sizeof(in->direct[0]));
-    } else {
-        /* keep the direct pointers; the indirect block stays (still needed). */
-    }
-    if (kept <= 12 && in->indirect) {
-        frfs_clear_bitmap(FRFS_BM_BLOCK, in->indirect);
-        in->indirect = 0;
-    } else if (kept > 12 && nblocks <= 12) {
-        frfs_clear_bitmap(FRFS_BM_BLOCK, in->indirect);
-        in->indirect = 0;
-    }
-
-    /* Zero the tail of the last kept block so a short read sees zeroes. */
-    if (kept && size % frfs.block_size) {
-        u32 b = inode_block_at(in, kept - 1, block);
-
-        if (b) {
-            size_t tail = (size_t)(size % frfs.block_size);
-
-            r = frfs_read_block(b, block);
-            if (r < 0)
-                return r;
-            memset(block + tail, 0, frfs.block_size - tail);
-            r = frfs_write_block(b, block);
-            if (r < 0)
-                return r;
-        }
-    }
-
-    in->size = size;
-    in->blocks = frfs_nblocks_for(in);
-    return frfs_write_inode(in->ino, in);
-}
-
-static int frfs_read_inode(u32 ino, struct fs_inode *out)
-{
-    u8 block[4096];
-    u64 byte_off;
-    u32 blk;
-    size_t within;
-    struct frfs_disk_inode di;
-    int r;
-
-    if (!frfs_mounted)
+    if (ino == 0 || ino > vol->inode_count)
         return -EIO;
-    if (ino == 0 || ino > frfs.inode_count)
-        return -EINVAL;
-
-    byte_off = (u64)(ino - 1) * frfs.inode_size;
-    blk = frfs.inode_table_block + (u32)(byte_off / frfs.block_size);
-    within = (size_t)(byte_off % frfs.block_size);
-    if (within + sizeof(di) > frfs.block_size)
-        return -EIO;
-
-    r = frfs_read_block(blk, block);
-    if (r < 0)
-        return r;
-    memcpy(&di, block + within, sizeof(di));
-
-    out->ino = ino;
-    out->mode = di.mode;
-    out->nlink = di.nlink;
-    out->size = di.size;
-    out->blocks = di.blocks;
-    memcpy(out->direct, di.direct, sizeof(out->direct));
-    out->indirect = di.indirect;
+    rc = frfs_fetch(vol, FRFS_ITABLE,
+                    vol->inode_table_block + index / FRFS_INODES_PER_BLOCK,
+                    &data);
+    if (rc < 0)
+        return rc;
+    *out = (struct frfs_disk_inode *)data + index % FRFS_INODES_PER_BLOCK;
     return 0;
 }
 
-ssize_t fs_read_inode_data(const struct fs_inode *in, u64 off, void *buf,
-                           size_t len)
+static int frfs_store_inode(struct vfs_inode *in)
 {
-    u8 block[4096];
-    u8 indirect[4096];
+    struct frfs_inode *fi = frfs_i(in);
+    struct frfs_disk_inode *di;
+    int rc = frfs_fetch_inode(frfs_vol(in), in->ino, &di);
+
+    if (rc < 0)
+        return rc;
+    memset(di, 0, sizeof(*di));
+    di->mode = (u16)in->mode;
+    di->nlink = (u16)in->nlink;
+    di->uid = in->uid;
+    di->gid = in->gid;
+    di->size = in->size;
+    di->blocks = in->blocks;
+    di->mtime = (u32)in->mtime;
+    di->flags = fi->flags;
+    memcpy(di->direct, fi->direct, sizeof(fi->direct));
+    di->indirect = fi->indirect;
+    return frfs_store(frfs_vol(in), FRFS_ITABLE);
+}
+
+static struct vfs_inode *frfs_new_vfs_inode(struct vfs_super *sb, u32 ino)
+{
+    struct frfs_inode *fi = kmalloc_zeroed(sizeof(*fi));
+    struct vfs_inode *in;
+
+    if (!fi)
+        return NULL;
+    in = vfs_inode_create(sb);
+    if (!in) {
+        kfree(fi, sizeof(*fi));
+        return NULL;
+    }
+    in->ino = ino;
+    in->i_private = fi;
+    in->i_ops = &frfs_inode_ops;
+    in->i_fops = &vfs_file_ops;
+    return in;
+}
+
+/* The one in-memory inode for `ino`, read from disk on first use. Returns a new
+ * reference in *out. */
+static int frfs_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out)
+{
+    struct frfs_disk_inode *di;
+    struct frfs_inode *fi;
+    struct vfs_inode *in;
+    int rc;
+
+    list_for_each_entry(in, &sb->s_inodes, i_sb_list) {
+        if (in->ino == ino) {
+            *out = vfs_inode_get(in);
+            return 0;
+        }
+    }
+
+    rc = frfs_fetch_inode(sb->s_private, ino, &di);
+    if (rc < 0)
+        return rc;
+    in = frfs_new_vfs_inode(sb, ino);
+    if (!in)
+        return -ENOMEM;
+    in->mode = di->mode;
+    in->nlink = di->nlink;
+    in->uid = di->uid;
+    in->gid = di->gid;
+    in->size = di->size;
+    in->blocks = di->blocks;
+    in->mtime = di->mtime;
+    fi = frfs_i(in);
+    fi->flags = di->flags;
+    memcpy(fi->direct, di->direct, sizeof(fi->direct));
+    fi->indirect = di->indirect;
+    *out = in;
+    return 0;
+}
+
+/*
+ * Allocate an inode. It starts with nlink 0 and is not on disk yet: the caller
+ * sets nlink and stores it. Until then, dropping the reference undoes the
+ * allocation, so that is all an error path has to do.
+ */
+static int frfs_alloc_inode(struct vfs_super *sb, u32 mode,
+                            struct vfs_inode **out)
+{
+    struct frfs_volume *vol = sb->s_private;
+    struct vfs_inode *in;
+    u32 ino;
+    int rc = frfs_bitmap_alloc(&vol->inodes, &ino);
+
+    if (rc < 0)
+        return rc;
+    in = frfs_new_vfs_inode(sb, ino);
+    if (!in) {
+        frfs_bitmap_free(&vol->inodes, ino);
+        return -ENOMEM;
+    }
+    in->mode = mode;
+    frfs_touch(in);
+    rc = frfs_bitmap_store(vol, &vol->inodes);
+    if (rc < 0) {
+        vfs_inode_put(in);
+        return rc;
+    }
+    *out = in;
+    return 0;
+}
+
+/* ------------------------------------------------------------- file blocks -- */
+
+/*
+ * Map file block `index` to a disk block. A hole gives *block = 0, unless
+ * `fresh` is non-NULL: then a block is allocated, *fresh is set and the caller
+ * must write the whole block and store the inode.
+ */
+static int frfs_bmap(struct vfs_inode *in, u32 index, u32 *block, bool *fresh)
+{
+    struct frfs_volume *vol = frfs_vol(in);
+    struct frfs_inode *fi = frfs_i(in);
+    bool indirect = index >= FRFS_NDIRECT;
+    u32 *slot;
+    int rc;
+
+    *block = 0;
+    if (fresh)
+        *fresh = false;
+
+    if (!indirect) {
+        slot = &fi->direct[index];
+    } else {
+        u8 *data;
+
+        index -= FRFS_NDIRECT;
+        if (index >= FRFS_NINDIRECT)
+            return -EFBIG;
+        if (!fi->indirect) {
+            u32 b;
+
+            if (!fresh)
+                return 0;
+            rc = frfs_alloc_block(in, &b);
+            if (rc < 0)
+                return rc;
+            frfs_fetch_zeroed(vol, FRFS_INDIRECT, b);
+            rc = frfs_store(vol, FRFS_INDIRECT);
+            if (rc < 0) {
+                frfs_free_block(in, b);
+                return rc;
+            }
+            fi->indirect = b;
+        }
+        rc = frfs_fetch(vol, FRFS_INDIRECT, fi->indirect, &data);
+        if (rc < 0)
+            return rc;
+        slot = (u32 *)data + index;
+    }
+
+    if (!*slot && fresh) {
+        u32 b;
+
+        rc = frfs_alloc_block(in, &b);
+        if (rc < 0)
+            return rc;
+        *slot = b;
+        if (indirect) {
+            rc = frfs_store(vol, FRFS_INDIRECT);
+            if (rc < 0) {
+                frfs_free_block(in, b);
+                return rc;
+            }
+        }
+        *fresh = true;
+        *block = b;
+        return 0;
+    }
+    if (*slot && (*slot < vol->data_block_start || *slot >= vol->total_blocks)) {
+        klog(KLOG_ERROR, "corrupt volume: inode %u maps to block %u",
+             in->ino, *slot);
+        return -EIO;
+    }
+    *block = *slot;
+    return 0;
+}
+
+/* Release every block from file block `keep` on. The caller stores the inode
+ * and then commits, in that order. */
+static int frfs_free_blocks_from(struct vfs_inode *in, u32 keep)
+{
+    struct frfs_volume *vol = frfs_vol(in);
+    struct frfs_inode *fi = frfs_i(in);
+    u32 first = keep > FRFS_NDIRECT ? keep - FRFS_NDIRECT : 0;
+    bool changed = false;
+    u32 *ptrs;
+    u8 *data;
+    int rc;
+
+    for (u32 i = keep; i < FRFS_NDIRECT; i++) {
+        if (fi->direct[i])
+            frfs_free_block(in, fi->direct[i]);
+        fi->direct[i] = 0;
+    }
+
+    if (!fi->indirect)
+        return 0;
+    rc = frfs_fetch(vol, FRFS_INDIRECT, fi->indirect, &data);
+    if (rc < 0)
+        return rc;
+    ptrs = (u32 *)data;
+    for (u32 i = first; i < FRFS_NINDIRECT; i++) {
+        if (!ptrs[i])
+            continue;
+        frfs_free_block(in, ptrs[i]);
+        ptrs[i] = 0;
+        changed = true;
+    }
+    if (first == 0) {
+        frfs_free_block(in, fi->indirect);
+        fi->indirect = 0;
+        return 0;
+    }
+    return changed ? frfs_store(vol, FRFS_INDIRECT) : 0;
+}
+
+static ssize_t frfs_read_data(struct vfs_inode *in, u64 off, void *buf,
+                              size_t len)
+{
     size_t done = 0;
 
-    if (!in || off >= in->size)
+    if (off >= in->size)
         return 0;
     if (len > in->size - off)
         len = (size_t)(in->size - off);
 
     while (done < len) {
         u64 pos = off + done;
-        u32 index = (u32)(pos / frfs.block_size);
-        size_t within = (size_t)(pos % frfs.block_size);
-        size_t n = frfs.block_size - within;
-        u32 b;
+        size_t within = (size_t)(pos % FRFS_BLOCK_SIZE);
+        size_t n = FRFS_BLOCK_SIZE - within;
+        u8 *data = NULL;
+        u32 block;
+        int rc;
 
         if (n > len - done)
             n = len - done;
-
-        b = inode_block_at(in, index, indirect);
-        if (b == 0) {
-            /* A hole reads as zeroes, the same as an unwritten tail. */
-            memset((u8 *)buf + done, 0, n);
-            done += n;
-            continue;
-        }
-        if (frfs_read_block(b, block) < 0)
-            return done ? (ssize_t)done : -EIO;
-        memcpy((u8 *)buf + done, block + within, n);
+        rc = frfs_bmap(in, (u32)(pos / FRFS_BLOCK_SIZE), &block, NULL);
+        if (rc == 0 && block)
+            rc = frfs_fetch(frfs_vol(in), FRFS_DATA, block, &data);
+        if (rc < 0)
+            return done ? (ssize_t)done : rc;
+        if (data)
+            memcpy((u8 *)buf + done, data + within, n);
+        else
+            memset((u8 *)buf + done, 0, n);      /* a hole reads as zeroes */
         done += n;
     }
     return (ssize_t)done;
 }
 
-int fs_read_all(const struct fs_inode *in, void **buf, size_t *size)
+/* Write file data, allocating blocks as needed, and store the inode. A failure
+ * part-way reports the bytes that made it. */
+static ssize_t frfs_write_data(struct vfs_inode *in, u64 off, const void *buf,
+                               size_t len)
 {
-    void *p;
-    size_t bytes;
-    ssize_t n;
+    struct frfs_volume *vol = frfs_vol(in);
+    size_t done = 0;
+    int rc = 0, src;
 
-    if (!in)
-        return -EINVAL;
-    if (!(in->mode & FS_IFREG))
+    if (off >= FRFS_MAX_SIZE)
+        return -EFBIG;
+    if (len > FRFS_MAX_SIZE - off)
+        len = (size_t)(FRFS_MAX_SIZE - off);
+
+    while (done < len) {
+        u64 pos = off + done;
+        size_t within = (size_t)(pos % FRFS_BLOCK_SIZE);
+        size_t n = FRFS_BLOCK_SIZE - within;
+        bool fresh;
+        u32 block;
+        u8 *data;
+
+        if (n > len - done)
+            n = len - done;
+        rc = frfs_bmap(in, (u32)(pos / FRFS_BLOCK_SIZE), &block, &fresh);
+        if (rc < 0)
+            break;
+        if (fresh || n == FRFS_BLOCK_SIZE)
+            data = frfs_fetch_zeroed(vol, FRFS_DATA, block);
+        else if ((rc = frfs_fetch(vol, FRFS_DATA, block, &data)) < 0)
+            break;
+        memcpy(data + within, (const u8 *)buf + done, n);
+        rc = frfs_store(vol, FRFS_DATA);
+        if (rc < 0)
+            break;
+        done += n;
+    }
+
+    if (off + done > in->size && done)
+        in->size = off + done;
+    frfs_touch(in);
+    src = frfs_store_inode(in);
+    if (src < 0)
+        return src;
+    return done ? (ssize_t)done : rc;
+}
+
+/* ------------------------------------------------------------- directories -- */
+
+/* Where a directory record is. `de` points into the FRFS_DIR cache entry. */
+struct frfs_slot {
+    struct frfs_dirent *de;
+    struct frfs_dirent *prev;    /* the record before it in the block, or NULL */
+};
+
+static u32 frfs_reclen(size_t name_len)
+{
+    return (u32)((sizeof(struct frfs_dirent) + name_len + 3) & ~(size_t)3);
+}
+
+static u32 frfs_dir_blocks(const struct vfs_inode *dir)
+{
+    return (u32)((dir->size + FRFS_BLOCK_SIZE - 1) / FRFS_BLOCK_SIZE);
+}
+
+static int frfs_dir_block(struct vfs_inode *dir, u32 index, u8 **data)
+{
+    u32 block;
+    int rc = frfs_bmap(dir, index, &block, NULL);
+
+    if (rc < 0)
+        return rc;
+    if (!block)
+        return -EIO;             /* directories have no holes */
+    return frfs_fetch(frfs_vol(dir), FRFS_DIR, block, data);
+}
+
+/* The record at `off` in a directory block, or NULL if it is malformed. */
+static struct frfs_dirent *frfs_dirent_at(u8 *data, u32 off)
+{
+    struct frfs_dirent *de = (struct frfs_dirent *)(data + off);
+    u32 room = FRFS_BLOCK_SIZE - off;
+
+    if (room < sizeof(*de) || de->rec_len < sizeof(*de) ||
+        de->rec_len > room || de->rec_len % 4 ||
+        de->name_len > de->rec_len - sizeof(*de))
+        return NULL;
+    return de;
+}
+
+static int frfs_dir_find(struct vfs_inode *dir, const char *name,
+                         struct frfs_slot *slot)
+{
+    size_t len = strlen(name);
+
+    for (u32 index = 0; index < frfs_dir_blocks(dir); index++) {
+        struct frfs_dirent *prev = NULL;
+        u8 *data;
+        int rc = frfs_dir_block(dir, index, &data);
+
+        if (rc < 0)
+            return rc;
+        for (u32 off = 0; off < FRFS_BLOCK_SIZE;) {
+            struct frfs_dirent *de = frfs_dirent_at(data, off);
+
+            if (!de)
+                return -EIO;
+            if (de->ino && de->name_len == len && !memcmp(de->name, name, len)) {
+                slot->de = de;
+                slot->prev = prev;
+                return 0;
+            }
+            prev = de;
+            off += de->rec_len;
+        }
+    }
+    return -ENOENT;
+}
+
+static void frfs_dirent_fill(struct frfs_dirent *de, const char *name, u32 ino,
+                             u8 type)
+{
+    size_t len = strlen(name);
+
+    de->ino = ino;
+    de->name_len = (u8)len;
+    de->type = type;
+    memcpy(de->name, name, len);
+}
+
+/* Add a record, in the slack of an existing one or in a new block. */
+static int frfs_dir_add(struct vfs_inode *dir, const char *name, u32 ino,
+                        u8 type)
+{
+    struct frfs_volume *vol = frfs_vol(dir);
+    u32 need = frfs_reclen(strlen(name));
+    u32 blocks = frfs_dir_blocks(dir);
+    struct frfs_dirent *de;
+    u32 block;
+    bool fresh;
+    int rc;
+
+    frfs_touch(dir);
+    for (u32 index = 0; index < blocks; index++) {
+        u8 *data;
+
+        rc = frfs_dir_block(dir, index, &data);
+        if (rc < 0)
+            return rc;
+        for (u32 off = 0; off < FRFS_BLOCK_SIZE; off += de->rec_len) {
+            u32 used, room;
+
+            de = frfs_dirent_at(data, off);
+            if (!de)
+                return -EIO;
+            used = de->ino ? frfs_reclen(de->name_len) : 0;
+            if (de->rec_len < used + need)
+                continue;
+            room = de->rec_len - used;
+            if (used) {
+                de->rec_len = (u16)used;
+                de = (struct frfs_dirent *)((u8 *)de + used);
+                de->rec_len = (u16)room;
+            }
+            frfs_dirent_fill(de, name, ino, type);
+            rc = frfs_store(vol, FRFS_DIR);
+            return rc < 0 ? rc : frfs_store_inode(dir);
+        }
+    }
+
+    rc = frfs_bmap(dir, blocks, &block, &fresh);
+    if (rc < 0)
+        return rc;
+    de = (struct frfs_dirent *)frfs_fetch_zeroed(vol, FRFS_DIR, block);
+    de->rec_len = FRFS_BLOCK_SIZE;
+    frfs_dirent_fill(de, name, ino, type);
+    rc = frfs_store(vol, FRFS_DIR);
+    if (rc < 0) {
+        frfs_free_blocks_from(dir, blocks);
+        return rc;
+    }
+    dir->size = (u64)(blocks + 1) * FRFS_BLOCK_SIZE;
+    return frfs_store_inode(dir);
+}
+
+/* Remove a record by folding it into the one before it. */
+static int frfs_dir_remove(struct vfs_inode *dir, const char *name)
+{
+    struct frfs_slot slot;
+    int rc = frfs_dir_find(dir, name, &slot);
+
+    if (rc < 0)
+        return rc;
+    if (slot.prev)
+        slot.prev->rec_len = (u16)(slot.prev->rec_len + slot.de->rec_len);
+    else
+        slot.de->ino = 0;
+    rc = frfs_store(frfs_vol(dir), FRFS_DIR);
+    if (rc < 0)
+        return rc;
+    frfs_touch(dir);
+    return frfs_store_inode(dir);
+}
+
+/* Point an existing record at another inode. */
+static int frfs_dir_replace(struct vfs_inode *dir, const char *name, u32 ino,
+                            u8 type)
+{
+    struct frfs_slot slot;
+    int rc = frfs_dir_find(dir, name, &slot);
+
+    if (rc < 0)
+        return rc;
+    slot.de->ino = ino;
+    slot.de->type = type;
+    return frfs_store(frfs_vol(dir), FRFS_DIR);
+}
+
+/* 1 if the directory holds only "." and "..", 0 if not, or -errno. */
+static int frfs_dir_empty(struct vfs_inode *dir)
+{
+    for (u32 index = 0; index < frfs_dir_blocks(dir); index++) {
+        u8 *data;
+        int rc = frfs_dir_block(dir, index, &data);
+
+        if (rc < 0)
+            return rc;
+        for (u32 off = 0; off < FRFS_BLOCK_SIZE;) {
+            struct frfs_dirent *de = frfs_dirent_at(data, off);
+
+            if (!de)
+                return -EIO;
+            if (de->ino &&
+                !(de->name_len == 1 && de->name[0] == '.') &&
+                !(de->name_len == 2 && de->name[0] == '.' &&
+                  de->name[1] == '.'))
+                return 0;
+            off += de->rec_len;
+        }
+    }
+    return 1;
+}
+
+static u8 frfs_type_of(const struct vfs_inode *in)
+{
+    switch (in->mode & VFS_IFMT) {
+    case VFS_IFDIR: return FRFS_FT_DIR;
+    case VFS_IFLNK: return FRFS_FT_LNK;
+    default:        return FRFS_FT_REG;
+    }
+}
+
+/* A subdirectory's ".." is a link to its parent. The floor of 2 (its own name
+ * and ".") keeps a wrong count on disk from ever freeing a live directory. */
+static int frfs_drop_subdir(struct vfs_inode *dir)
+{
+    if (dir->nlink > 2)
+        dir->nlink--;
+    return frfs_store_inode(dir);
+}
+
+/* Take one name away from `in`, whose record is already gone. Its storage goes
+ * with the last reference (frfs_iput). */
+static int frfs_drop_name(struct vfs_inode *dir, struct vfs_inode *in)
+{
+    int rc = 0;
+
+    if (frfs_is_dir(in)) {
+        in->nlink = 0;
+        rc = frfs_drop_subdir(dir);
+    } else if (in->nlink) {
+        in->nlink--;
+    }
+    return rc < 0 ? rc : frfs_store_inode(in);
+}
+
+/* --------------------------------------------------------------- inode ops -- */
+
+static int frfs_lookup(struct vfs_inode *dir, const char *name,
+                       struct vfs_inode **out)
+{
+    struct frfs_slot slot;
+    int rc = frfs_dir_find(dir, name, &slot);
+
+    return rc < 0 ? rc : frfs_iget(dir->i_sb, slot.de->ino, out);
+}
+
+/* Give a new inode its first name. Consumes the reference on failure, which
+ * releases the inode and any blocks it got. */
+static int frfs_link_new(struct vfs_inode *dir, const char *name,
+                         struct vfs_inode *in, u32 nlink)
+{
+    int rc;
+
+    in->nlink = nlink;
+    rc = frfs_store_inode(in);
+    if (rc == 0)
+        rc = frfs_dir_add(dir, name, in->ino, frfs_type_of(in));
+    if (rc < 0) {
+        in->nlink = 0;
+        vfs_inode_put(in);
+        return rc;
+    }
+    return 0;
+}
+
+static int frfs_create(struct vfs_inode *dir, const char *name, u32 mode,
+                       struct vfs_inode **out)
+{
+    struct vfs_inode *in;
+    int rc = frfs_alloc_inode(dir->i_sb, VFS_IFREG | (mode & 07777), &in);
+
+    if (rc < 0)
+        return rc;
+    rc = frfs_link_new(dir, name, in, 1);
+    if (rc < 0)
+        return rc;
+    *out = in;
+    return frfs_commit(frfs_vol(dir));
+}
+
+static int frfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
+{
+    struct frfs_volume *vol = frfs_vol(dir);
+    struct vfs_inode *in;
+    int rc = frfs_alloc_inode(dir->i_sb, VFS_IFDIR | (mode & 07777), &in);
+
+    if (rc < 0)
+        return rc;
+    rc = frfs_dir_add(in, ".", in->ino, FRFS_FT_DIR);
+    if (rc == 0)
+        rc = frfs_dir_add(in, "..", dir->ino, FRFS_FT_DIR);
+    if (rc < 0) {
+        vfs_inode_put(in);
+        return rc;
+    }
+    rc = frfs_link_new(dir, name, in, 2);
+    if (rc < 0)
+        return rc;
+    vfs_inode_put(in);
+    dir->nlink++;
+    rc = frfs_store_inode(dir);
+    return rc < 0 ? rc : frfs_commit(vol);
+}
+
+static int frfs_symlink(struct vfs_inode *dir, const char *name,
+                        const char *target)
+{
+    size_t len = strlen(target);
+    struct vfs_inode *in;
+    ssize_t n;
+    int rc = frfs_alloc_inode(dir->i_sb, VFS_IFLNK | 0777, &in);
+
+    if (rc < 0)
+        return rc;
+    n = frfs_write_data(in, 0, target, len);
+    if (n != (ssize_t)len) {
+        vfs_inode_put(in);
+        return n < 0 ? (int)n : -ENOSPC;
+    }
+    rc = frfs_link_new(dir, name, in, 1);
+    if (rc < 0)
+        return rc;
+    vfs_inode_put(in);
+    return frfs_commit(frfs_vol(dir));
+}
+
+static int frfs_link(struct vfs_inode *dir, const char *name,
+                     struct vfs_inode *target)
+{
+    int rc;
+
+    if (target->nlink >= 0xffff)
+        return -EMLINK;
+    target->nlink++;
+    rc = frfs_store_inode(target);
+    if (rc == 0)
+        rc = frfs_dir_add(dir, name, target->ino, frfs_type_of(target));
+    if (rc < 0) {
+        target->nlink--;
+        frfs_store_inode(target);
+        return rc;
+    }
+    return frfs_commit(frfs_vol(dir));
+}
+
+static int frfs_unlink(struct vfs_inode *dir, const char *name)
+{
+    struct vfs_inode *in;
+    int rc = frfs_lookup(dir, name, &in);
+
+    if (rc < 0)
+        return rc;
+    rc = frfs_dir_remove(dir, name);
+    if (rc == 0)
+        rc = frfs_drop_name(dir, in);
+    if (rc == 0)
+        rc = frfs_commit(frfs_vol(dir));
+    vfs_inode_put(in);
+    return rc;
+}
+
+static int frfs_rmdir(struct vfs_inode *dir, const char *name)
+{
+    struct vfs_inode *in;
+    int rc = frfs_lookup(dir, name, &in);
+
+    if (rc < 0)
+        return rc;
+    rc = frfs_dir_empty(in);
+    vfs_inode_put(in);
+    if (rc < 0)
+        return rc;
+    return rc ? frfs_unlink(dir, name) : -ENOTEMPTY;
+}
+
+/* The new name is in place before the old one goes, so a crash in between
+ * leaves the file with two names rather than none. */
+static int frfs_rename(struct vfs_inode *odir, const char *oname,
+                       struct vfs_inode *ndir, const char *nname)
+{
+    struct vfs_inode *in, *victim = NULL;
+    int rc = frfs_lookup(odir, oname, &in);
+
+    if (rc < 0)
+        return rc;
+    rc = frfs_lookup(ndir, nname, &victim);
+    if (rc == 0) {
+        if (frfs_is_dir(victim)) {
+            rc = frfs_dir_empty(victim);
+            if (rc <= 0) {
+                rc = rc < 0 ? rc : -ENOTEMPTY;
+                goto out;
+            }
+        }
+        rc = frfs_dir_replace(ndir, nname, in->ino, frfs_type_of(in));
+        if (rc == 0)
+            rc = frfs_drop_name(ndir, victim);
+    } else if (rc == -ENOENT) {
+        rc = frfs_dir_add(ndir, nname, in->ino, frfs_type_of(in));
+    }
+    if (rc < 0)
+        goto out;
+
+    if (frfs_is_dir(in) && odir != ndir) {
+        ndir->nlink++;
+        rc = frfs_store_inode(ndir);
+        if (rc == 0)
+            rc = frfs_dir_replace(in, "..", ndir->ino, FRFS_FT_DIR);
+        if (rc == 0)
+            rc = frfs_drop_subdir(odir);
+        if (rc < 0)
+            goto out;
+    }
+    rc = frfs_dir_remove(odir, oname);
+    if (rc == 0)
+        rc = frfs_commit(frfs_vol(odir));
+out:
+    vfs_inode_put(victim);
+    vfs_inode_put(in);
+    return rc;
+}
+
+static ssize_t frfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
+{
+    return frfs_read_data(in, 0, buf, cap);
+}
+
+static ssize_t frfs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
+{
+    if ((in->mode & VFS_IFMT) != VFS_IFREG)
         return -EISDIR;
-    if (in->size > (u64)SIZE_MAX)
+    return frfs_read_data(in, off, buf, len);
+}
+
+static ssize_t frfs_write(struct vfs_inode *in, u64 off, const void *buf,
+                          size_t len)
+{
+    if ((in->mode & VFS_IFMT) != VFS_IFREG)
+        return -EISDIR;
+    return frfs_write_data(in, off, buf, len);
+}
+
+static int frfs_truncate(struct vfs_inode *in, u64 size)
+{
+    size_t tail = (size_t)(size % FRFS_BLOCK_SIZE);
+    int rc;
+
+    if ((in->mode & VFS_IFMT) != VFS_IFREG)
+        return -EISDIR;
+    if (size > FRFS_MAX_SIZE)
         return -EFBIG;
 
-    bytes = (size_t)in->size;
-    p = kmalloc(bytes ? bytes : 1);
-    if (!p)
-        return -ENOMEM;
-    n = bytes ? fs_read_inode_data(in, 0, p, bytes) : 0;
-    if (n < 0) {
-        kfree(p, bytes ? bytes : 1);
-        return (int)n;
-    }
-    *buf = p;
-    *size = (size_t)n;
-    return 0;
-}
+    if (size < in->size) {
+        /* Growing the file again must not bring the old bytes back. */
+        if (tail) {
+            u32 block;
+            u8 *data;
 
-/* Look up one name in a directory inode. */
-static int frfs_lookup(const struct fs_inode *dir, const char *name,
-                       size_t name_len, struct fs_inode *out)
-{
-    u8 block[4096];
-    u8 indirect[4096];
-    u64 pos = 0;
-
-    while (pos < dir->size) {
-        u32 index = (u32)(pos / frfs.block_size);
-        size_t within = (size_t)(pos % frfs.block_size);
-        u32 b = inode_block_at(dir, index, indirect);
-        struct frfs_dirent *de;
-        int r;
-
-        if (b == 0) {
-            pos = (u64)(index + 1) * frfs.block_size;
-            continue;
-        }
-        r = frfs_read_block(b, block);
-        if (r < 0)
-            return r;
-        if (within > frfs.block_size - sizeof(*de))
-            return -EIO;
-        de = (struct frfs_dirent *)(block + within);
-        if (de->rec_len < sizeof(*de) ||
-            de->rec_len > frfs.block_size - within ||
-            de->name_len > de->rec_len - sizeof(*de))
-            return -EIO;
-        if (de->ino && de->name_len == name_len &&
-            memcmp(de->name, name, name_len) == 0)
-            return frfs_read_inode(de->ino, out);
-        pos += de->rec_len;
-    }
-    return -ENOENT;
-}
-
-/* Add an entry (name -> ino, with dirent type) to directory `dir`, growing a
- * data block as needed and persisting both.
- *
- * On-disk directories use mkfs's convention: every record within a block is
- * aligned to 4 bytes, and the FINAL record of the last used block extends
- * (absorbs) to the block's end. Appending therefore first shrinks that final
- * record back to its natural size, parks the new record in the freed space if
- * it fits, and re-absorbs the block tail onto the new record. If it does not
- * fit, a fresh block is allocated and the new record absorbs the whole of it.
- * dir->size is always a block boundary. */
-static int frfs_add_entry(struct fs_inode *dir, const char *name,
-                          size_t name_len, u32 ino, u8 type)
-{
-    u8 block[4096];
-    u8 indirect[4096];
-    struct frfs_dirent *de;
-    u32 need, index, b;
-    u64 pos;
-    int r;
-
-    if (name_len > 255)
-        return -ENAMETOOLONG;
-    need = FRFS_ALIGN_UP(8u + (u32)name_len, 4u);
-
-    /* Find the last block and the offset immediately after its last record;
-     * that record usually absorbs the rest of the block. */
-    index = 0;
-    b = 0;
-    pos = 0;
-    {
-        u64 p = 0;
-
-        while (p < dir->size) {
-            u32 i = (u32)(p / frfs.block_size);
-            size_t within = (size_t)(p % frfs.block_size);
-            u32 cur = inode_block_at(dir, i, indirect);
-
-            if (cur == 0) {
-                p = (u64)(i + 1) * frfs.block_size;
-                continue;
-            }
-            r = frfs_read_block(cur, block);
-            if (r < 0)
-                return r;
-            index = i;
-            b = cur;
-            pos = (u64)i * frfs.block_size + (u64)within;
-            while (within < frfs.block_size) {
-                if (within > frfs.block_size - sizeof(*de))
-                    return -EIO;
-                de = (struct frfs_dirent *)(block + within);
-                if (de->rec_len < sizeof(*de) ||
-                    de->rec_len > frfs.block_size - within ||
-                    de->name_len > de->rec_len - sizeof(*de))
-                    return -EIO;
-                within += de->rec_len;
-                pos = (u64)i * frfs.block_size + (u64)within;
-            }
-            p = pos;
-        }
-    }
-
-    if (b == 0) {
-        /* Empty directory: allocate its first data block. */
-        r = frfs_alloc_from_bitmap(FRFS_BM_BLOCK, frfs.data_block_start, &b);
-        if (r < 0)
-            return r;
-        memset(block, 0, sizeof(block));
-        r = frfs_set_data_block(dir, (u32)pos / frfs.block_size, b);
-        if (r < 0) {
-            frfs_clear_bitmap(FRFS_BM_BLOCK, b);
-            return r;
-        }
-        index = (u32)pos / frfs.block_size;
-    } else {
-        /* Shrink the absorbing final record back to its natural size. */
-        size_t within = (size_t)(pos % frfs.block_size);
-        size_t start = 0, last_start = 0;
-        size_t natural;
-
-        (void)within;
-        /* Walk to the last record through the block head. */
-        {
-            size_t w = 0;
-
-            while (w < frfs.block_size) {
-                de = (struct frfs_dirent *)(block + w);
-                if (de->rec_len == 0 || de->rec_len > frfs.block_size - w)
-                    break;
-                last_start = w;
-                w += de->rec_len;
+            rc = frfs_bmap(in, (u32)(size / FRFS_BLOCK_SIZE), &block, NULL);
+            if (rc < 0)
+                return rc;
+            if (block) {
+                rc = frfs_fetch(frfs_vol(in), FRFS_DATA, block, &data);
+                if (rc < 0)
+                    return rc;
+                memset(data + tail, 0, FRFS_BLOCK_SIZE - tail);
+                rc = frfs_store(frfs_vol(in), FRFS_DATA);
+                if (rc < 0)
+                    return rc;
             }
         }
-        if (last_start + sizeof(*de) > frfs.block_size)
-            return -EIO;
-        de = (struct frfs_dirent *)(block + last_start);
-        natural = FRFS_ALIGN_UP(8u + (u32)de->name_len, 4u);
-        if (natural != de->rec_len) {
-            /* reclaim the absorbed tail before placing anything */
-            de->rec_len = (u16)natural;
-            r = frfs_write_block(b, block);
-            if (r < 0)
-                return r;
-        }
-        pos = (u64)index * frfs.block_size + (u64)(last_start + natural);
-        start = last_start;
-        (void)start;
+        rc = frfs_free_blocks_from(in, (u32)((size + FRFS_BLOCK_SIZE - 1) /
+                                             FRFS_BLOCK_SIZE));
+        if (rc < 0)
+            return rc;
     }
-
-    /* If the shrunk tail cannot hold the new record, allocate a fresh block. */
-    if (pos % frfs.block_size + need > frfs.block_size) {
-        u32 nb;
-
-        r = frfs_alloc_from_bitmap(FRFS_BM_BLOCK, frfs.data_block_start, &nb);
-        if (r < 0)
-            return r;
-        memset(block, 0, sizeof(block));
-        r = frfs_set_data_block(dir, (u32)(pos / frfs.block_size), nb);
-        if (r < 0) {
-            frfs_clear_bitmap(FRFS_BM_BLOCK, nb);
-            return r;
-        }
-        index = (u32)(pos / frfs.block_size);
-        b = nb;
-        pos = (u64)index * frfs.block_size;
-    } else if (pos % frfs.block_size != 0) {
-        r = frfs_read_block(b, block);
-        if (r < 0)
-            return r;
-    }
-
-    /* Place the new record and absorb the rest of the block onto it. */
-    de = (struct frfs_dirent *)(block + (size_t)(pos % frfs.block_size));
-    de->ino = ino;
-    de->name_len = (u8)name_len;
-    de->type = type;
-    memcpy(de->name, name, name_len);
-    {
-        size_t rest = frfs.block_size - (size_t)(pos % frfs.block_size);
-
-        de->rec_len = (u16)rest;
-        if (rest > need)
-            memset((u8 *)de + need, 0, rest - need);
-    }
-
-    r = frfs_write_block(b, block);
-    if (r < 0)
-        return r;
-
-    pos = (u64)(index + 1) * frfs.block_size;
-    if (pos > dir->size) {
-        dir->size = pos;
-        dir->blocks = frfs_nblocks_for(dir);
-    }
-    return frfs_write_inode(dir->ino, dir);
+    in->size = size;
+    frfs_touch(in);
+    rc = frfs_store_inode(in);
+    return rc < 0 ? rc : frfs_commit(frfs_vol(in));
 }
 
-/* Remove one entry from `dir`, returning its ino. Marking a record ino=0 lets
- * the readers (which skip ino==0) treat it as a hole. */
-static int frfs_remove_entry(struct fs_inode *dir, const char *name,
-                            size_t name_len, u32 *out_ino)
+static int frfs_setattr(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
 {
-    u8 block[4096];
-    u8 indirect[4096];
-    u64 pos = 0;
+    int rc;
 
-    while (pos < dir->size) {
-        u32 index = (u32)(pos / frfs.block_size);
-        size_t within = (size_t)(pos % frfs.block_size);
-        u32 b = inode_block_at(dir, index, indirect);
-        struct frfs_dirent *de;
-        int r;
-
-        if (b == 0) {
-            pos = (u64)(index + 1) * frfs.block_size;
-            continue;
-        }
-        r = frfs_read_block(b, block);
-        if (r < 0)
-            return r;
-        if (within > frfs.block_size - sizeof(*de))
-            return -EIO;
-        de = (struct frfs_dirent *)(block + within);
-        if (de->rec_len < sizeof(*de) ||
-            de->rec_len > frfs.block_size - within ||
-            de->name_len > de->rec_len - sizeof(*de))
-            return -EIO;
-        if (de->ino && de->name_len == name_len &&
-            memcmp(de->name, name, name_len) == 0) {
-            *out_ino = de->ino;
-            de->ino = 0;
-            r = frfs_write_block(b, block);
-            if (r < 0)
-                return r;
-            return 0;
-        }
-        pos += de->rec_len;
-    }
-    return -ENOENT;
+    if (mode != (u32)-1)
+        in->mode = (in->mode & VFS_IFMT) | (mode & 07777);
+    if (uid != (u32)-1)
+        in->uid = uid;
+    if (gid != (u32)-1)
+        in->gid = gid;
+    rc = frfs_store_inode(in);
+    return rc < 0 ? rc : frfs_commit(frfs_vol(in));
 }
 
-/* Allocate a brand-new on-disk inode number and initialise its inode-table
- * record. Returns the ino, or -errno. */
-static int frfs_alloc_inode(u32 *ino_out)
+static int frfs_getattr(struct vfs_inode *in, struct kstat *st)
 {
-    u32 ino;
-    int r;
-
-    r = frfs_alloc_from_bitmap(FRFS_BM_INODE, 1, &ino);
-    if (r < 0)
-        return r;
-    {
-        struct fs_inode in;
-
-        memset(&in, 0, sizeof(in));
-        in.ino = ino;
-        r = frfs_write_inode(ino, &in);
-        if (r < 0) {
-            frfs_clear_bitmap(FRFS_BM_INODE, ino);
-            return r;
-        }
-    }
-    *ino_out = ino;
-    return 0;
-}
-
-/* Free every data block (direct + indirect) owned by `in`, leaving the inode
- * table record and inode bitmap untouched (caller frees the ino itself). */
-static void frfs_free_inode_blocks(struct fs_inode *in)
-{
-    u8 block[4096], indirect[4096];
-    u32 b;
-
-    for (u32 i = 0; i < 12; i++) {
-        b = inode_block_at(in, i, indirect);
-        if (b)
-            frfs_clear_bitmap(FRFS_BM_BLOCK, b);
-    }
-    if (in->indirect) {
-        frfs_read_block(in->indirect, indirect);
-        u32 *ptrs = (u32 *)indirect;
-
-        for (u32 i = 0; i < 4096 / sizeof(u32); i++)
-            if (ptrs[i])
-                frfs_clear_bitmap(FRFS_BM_BLOCK, ptrs[i]);
-        frfs_clear_bitmap(FRFS_BM_BLOCK, in->indirect);
-    }
-    (void)block;
-}
-
-/* Re-read the on-disk inode into *out so the caller's copy matches disk. */
-static int frfs_read_inode_into(u32 ino, struct fs_inode *out)
-{
-    return frfs_read_inode(ino, out);
-}
-
-int fs_path_lookup(const char *path, struct fs_inode *out)
-{
-    struct fs_inode cur;
-    char name[256];
-    const char *p = path;
-    int r;
-
-    if (!frfs_mounted)
-        return -ENOENT;
-    if (!path || !*path)
-        return -ENOENT;
-
-    r = frfs_read_inode(frfs.root_ino, &cur);
-    if (r < 0)
-        return r;
-
-    while (*p) {
-        size_t len = 0;
-
-        while (*p == '/')
-            p++;
-        if (!*p)
-            break;
-        while (*p && *p != '/') {
-            if (len + 1 >= sizeof(name))
-                return -ENAMETOOLONG;
-            name[len++] = *p++;
-        }
-        name[len] = '\0';
-
-        if (!(cur.mode & FS_IFDIR))
-            return -ENOTDIR;
-        r = frfs_lookup(&cur, name, len, out);
-        if (r < 0)
-            return r;
-        cur = *out;
-    }
-    *out = cur;
-    return 0;
-}
-
-int fs_read_inode(u32 ino, struct fs_inode *out)
-{
-    return frfs_read_inode(ino, out);
-}
-
-bool fs_mounted(void)
-{
-    return frfs_mounted;
-}
-
-/* Scan the block devices for one carrying an FrFS superblock and fill the
- * `frfs` geometry globals. Returns 0 and sets frfs_mounted, or -errno. */
-static int frfs_scan(void)
-{
-    u8 sb[BLOCK_SECTOR_SIZE];
-    struct frfs_superblock s;
-    int count;
-
-    if (frfs_mounted)
-        return 0;
-
-    count = block_init();
-
-    for (int i = 0; i < count; i++) {
-        struct block_device *dev = block_device_at(i);
-
-        if (!dev || block_read(dev, 0, 1, sb) < 0)
-            continue;
-        memcpy(&s, sb, sizeof(s));
-        if (s.magic != FRFS_MAGIC)
-            continue;
-        if (s.version != 1 || s.block_size != 4096 ||
-            s.inode_size != 128 || s.root_inode == 0) {
-            klog_emit(KLOG_WARN, "frfs", "%s: unsupported FrFS image "
-                      "(version %u, block %u, inode %u)",
-                      dev->name, s.version, s.block_size, s.inode_size);
-            continue;
-        }
-        frfs.dev = dev;
-        frfs.block_size = s.block_size;
-        frfs.total_blocks = s.total_blocks;
-        frfs.inode_count = s.inode_count;
-        frfs.inode_size = s.inode_size;
-        frfs.inode_table_block = s.inode_table_block;
-        frfs.inode_bitmap_block = s.inode_bitmap_block;
-        frfs.block_bitmap_block = s.block_bitmap_block;
-        frfs.data_block_start = s.data_block_start;
-        frfs.root_ino = s.root_inode;
-        frfs_mounted = true;
-        klog_emit(KLOG_INFO, "frfs",
-                  "mounted %s: %u blocks of %u bytes, %u inodes, root %u",
-                  dev->name, s.total_blocks, s.block_size,
-                  s.inode_count, s.root_inode);
-        return 0;
-    }
-
-    klog_emit(KLOG_WARN, "frfs", "no FrFS volume found");
-    return -ENOENT;
-}
-
-int fs_mount_root(void)
-{
-    return frfs_scan();
-}
-
-/* Fill a kstat from an inode's metadata (stat, lstat, fstat). */
-int fs_inode_stat(const struct fs_inode *in, struct kstat *st)
-{
-    if (!in)
-        return -EBADF;
     memset(st, 0, sizeof(*st));
     st->size = in->size;
-    st->blksize = frfs.block_size;
+    st->blksize = FRFS_BLOCK_SIZE;
     st->blocks = in->blocks;
     st->ino = in->ino;
     st->mode = in->mode;
     st->nlink = in->nlink;
+    st->uid = in->uid;
+    st->gid = in->gid;
+    /* One timestamp is stored; report it for all three. */
+    st->atime_sec = st->mtime_sec = st->ctime_sec = (s64)in->mtime;
     return 0;
 }
 
-/* =============================================== VFS driver (frfs) ==========
- *
- * The syscalls and exec speak to the VFS (vfs.h); this is that driver. It
- * keeps the block-level reading primitives above and re-publishes each on-disk
- * inode as a vfs_inode whose i_private is a copy of the on-disk metadata.
- * Read-only: the inode op table has no create/mkdir/write, so write attempts
- * fail with EROFS from the shared vfs_file_ops.
- */
-
-static struct vfs_super *frfs_vfs_sb;
-static const struct inode_ops frfs_inode_ops;
-
-/* Build a vfs_inode wrapping on-disk metadata `src` on superblock `sb`.
- * Returns a new-ref inode or NULL. */
-static struct vfs_inode *frfs_vfs_mkinode(struct vfs_super *sb,
-                                          const struct fs_inode *src)
+/* The cookie is a byte offset. Entries can be folded away between two calls,
+ * so walk from the start of the block instead of trusting it to be a record. */
+static int frfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
+                        size_t cap)
 {
-    struct fs_inode *copy = kmalloc(sizeof(*copy));
-    struct vfs_inode *in;
+    u32 index = (u32)(*pos / FRFS_BLOCK_SIZE);
+    u32 from = (u32)(*pos % FRFS_BLOCK_SIZE);
 
-    if (!copy)
-        return NULL;
-    *copy = *src;
-    in = vfs_inode_create(sb);
-    if (!in) {
-        kfree(copy, sizeof(*copy));
-        return NULL;
-    }
-    in->mode = src->mode;
-    in->nlink = src->nlink;
-    in->size = src->size;
-    in->blocks = src->blocks;
-    in->ino = src->ino;
-    in->i_private = copy;
-    in->i_ops = &frfs_inode_ops;
-    in->i_fops = &vfs_file_ops;
-    return in;
-}
+    for (; index < frfs_dir_blocks(dir); index++, from = 0) {
+        u8 *data;
+        int rc = frfs_dir_block(dir, index, &data);
 
-static int frfs_vfs_lookup(struct vfs_inode *dir, const char *name,
-                           struct vfs_inode **out)
-{
-    struct fs_inode child;
+        if (rc < 0)
+            return rc;
+        for (u32 off = 0; off < FRFS_BLOCK_SIZE;) {
+            struct frfs_dirent *de = frfs_dirent_at(data, off);
+            u32 next;
 
-    if (!dir || !(dir->mode & VFS_IFDIR))
-        return -ENOTDIR;
-    if (!dir->i_private)
-        return -ENOENT;
-    if (frfs_lookup(dir->i_private, name, strlen(name), &child) < 0)
-        return -ENOENT;
-    *out = frfs_vfs_mkinode(dir->i_sb, &child);
-    return *out ? 0 : -ENOMEM;
-}
-
-static ssize_t frfs_vfs_read(struct vfs_inode *in, u64 off, void *buf,
-                             size_t len)
-{
-    if (!in || (in->mode & VFS_IFMT) != VFS_IFREG)
-        return -EISDIR;
-    return fs_read_inode_data(in->i_private, off, buf, len);
-}
-
-static int frfs_vfs_getattr(struct vfs_inode *in, struct kstat *st)
-{
-    return fs_inode_stat(in->i_private, st);
-}
-
-static int frfs_vfs_readdir(struct vfs_inode *dir, u64 *pos,
-                            struct kdirent *out, size_t cap)
-{
-    struct fs_inode *in = dir ? dir->i_private : NULL;
-    u8 block[4096];
-    u8 indirect[4096];
-    u64 p = *pos;
-
-    if (!in || !(in->mode & FS_IFDIR))
-        return -ENOTDIR;
-
-    while (p < in->size) {
-        u32 index = (u32)(p / frfs.block_size);
-        size_t within = (size_t)(p % frfs.block_size);
-        u32 b = inode_block_at(in, index, indirect);
-        struct frfs_dirent *de;
-        int r;
-
-        if (b == 0) {
-            p = (u64)(index + 1) * frfs.block_size;
-            continue;
-        }
-        r = frfs_read_block(b, block);
-        if (r < 0)
-            return r;
-        if (within > frfs.block_size - sizeof(*de))
-            return -EIO;
-        de = (struct frfs_dirent *)(block + within);
-        if (de->rec_len < sizeof(*de) ||
-            de->rec_len > frfs.block_size - within ||
-            de->name_len > de->rec_len - sizeof(*de))
-            return -EIO;
-        if (de->ino == 0) {
-            p += de->rec_len;
-            continue;
-        }
-        if (sizeof(*out) + (size_t)de->name_len + 1 > cap)
-            return -EINVAL;
-        out->d_ino = de->ino;
-        out->d_off = (s64)(p + de->rec_len);
-        out->d_reclen = (u16)(sizeof(*out) + de->name_len);
-        out->d_type = de->type == 2 ? 4 : 8;   /* DT_DIR : DT_REG */
-        out->d_namlen = de->name_len;
-        memcpy(out->d_name, de->name, de->name_len);
-        out->d_name[de->name_len] = '\0';
-        *pos = p + de->rec_len;
-        return 1;
-    }
-    return 0;
-}
-
-/* Sync the on-disk inode from the vfs_inode's cached copy. */
-static int frfs_sync_inode(struct vfs_inode *in)
-{
-    if (!in || !in->i_private)
-        return -EINVAL;
-    return frfs_write_inode(in->ino, in->i_private);
-}
-
-static ssize_t frfs_vfs_write(struct vfs_inode *in, u64 off, const void *buf,
-                              size_t len)
-{
-    ssize_t n;
-
-    if (!in || !in->i_private)
-        return -EINVAL;
-    n = fs_write_inode_data(in->i_private, off, buf, len);
-    if (n >= 0) {
-        /* The inode_ops copy carries size/blocks; re-sync this vfs_inode. */
-        in->size = ((struct fs_inode *)in->i_private)->size;
-        in->blocks = ((struct fs_inode *)in->i_private)->blocks;
-    }
-    return n;
-}
-
-static int frfs_vfs_truncate(struct vfs_inode *in, u64 size)
-{
-    int r;
-
-    if (!in || !in->i_private)
-        return -EINVAL;
-    r = frfs_truncate(in->i_private, size);
-    if (r == 0) {
-        in->size = ((struct fs_inode *)in->i_private)->size;
-        in->blocks = ((struct fs_inode *)in->i_private)->blocks;
-    }
-    return r;
-}
-
-static int frfs_vfs_setattr(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
-{
-    struct fs_inode *fi;
-
-    if (!in || !in->i_private)
-        return -EINVAL;
-    fi = in->i_private;
-    if (mode != (u32)-1)
-        fi->mode = (fi->mode & FS_IFMT) | (mode & 07777);
-    (void)uid;
-    (void)gid;
-    in->mode = fi->mode;
-    return frfs_write_inode(fi->ino, fi);
-}
-
-static int frfs_vfs_create(struct vfs_inode *dir, const char *name, u32 mode,
-                           struct vfs_inode **out)
-{
-    struct fs_inode *din = dir ? dir->i_private : NULL;
-    struct fs_inode nin;
-    u32 ino;
-    int r;
-
-    if (!din || !(din->mode & FS_IFDIR))
-        return -ENOTDIR;
-    if (frfs_lookup(din, name, strlen(name), &nin) == 0)
-        return -EEXIST;
-
-    r = frfs_alloc_inode(&ino);
-    if (r < 0)
-        return r;
-    memset(&nin, 0, sizeof(nin));
-    nin.ino = ino;
-    nin.mode = FS_IFREG | (mode & 07777);
-    nin.nlink = 1;
-    r = frfs_write_inode(ino, &nin);
-    if (r < 0) {
-        frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        return r;
-    }
-    r = frfs_add_entry(din, name, strlen(name), ino, 8 /* DT_REG */);
-    if (r < 0) {
-        frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        /* best effort: reclaim any blocks the failed add allocated */
-        frfs_free_inode_blocks(&nin);
-        return r;
-    }
-    dir->size = din->size;
-    dir->blocks = din->blocks;
-
-    if (frfs_read_inode(ino, &nin) < 0)
-        return -EIO;
-    *out = frfs_vfs_mkinode(dir->i_sb, &nin);
-    return *out ? 0 : -ENOMEM;
-}
-
-static int frfs_vfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
-{
-    struct fs_inode *din = dir ? dir->i_private : NULL;
-    struct fs_inode nin;
-    u32 ino;
-    int r;
-
-    if (!din || !(din->mode & FS_IFDIR))
-        return -ENOTDIR;
-    if (frfs_lookup(din, name, strlen(name), &nin) == 0)
-        return -EEXIST;
-
-    r = frfs_alloc_inode(&ino);
-    if (r < 0)
-        return r;
-    memset(&nin, 0, sizeof(nin));
-    nin.ino = ino;
-    nin.mode = FS_IFDIR | (mode & 07777);
-    nin.nlink = 2;
-    r = frfs_write_inode(ino, &nin);
-    if (r < 0) {
-        frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        return r;
-    }
-    r = frfs_add_entry(din, name, strlen(name), ino, 2 /* DT_DIR */);
-    if (r < 0) {
-        frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        return r;
-    }
-    dir->size = din->size;
-    dir->blocks = din->blocks;
-    return 0;
-}
-
-static int frfs_vfs_unlink(struct vfs_inode *dir, const char *name)
-{
-    struct fs_inode *din = dir ? dir->i_private : NULL;
-    struct fs_inode victim;
-    u32 ino;
-    int r;
-
-    if (!din || !(din->mode & FS_IFDIR))
-        return -ENOTDIR;
-    r = frfs_remove_entry(din, name, strlen(name), &ino);
-    if (r < 0)
-        return r;
-    if (frfs_read_inode(ino, &victim) == 0) {
-        victim.nlink--;
-        if (victim.nlink == 0) {
-            frfs_free_inode_blocks(&victim);
-            frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        } else {
-            frfs_write_inode(ino, &victim);
-        }
-    }
-    dir->size = din->size;
-    return 0;
-}
-
-static int frfs_vfs_rmdir(struct vfs_inode *dir, const char *name)
-{
-    struct fs_inode *din = dir ? dir->i_private : NULL;
-    struct fs_inode victim;
-    u32 ino;
-    int r;
-
-    if (!din || !(din->mode & FS_IFDIR))
-        return -ENOTDIR;
-    if (frfs_lookup(din, name, strlen(name), &victim) < 0)
-        return -ENOENT;
-    if (!(victim.mode & FS_IFDIR))
-        return -ENOTDIR;
-    /* count live entries via the raw dirent walk (. and .. don't count) */
-    {
-        u8 block[4096], indirect[4096];
-        u64 pos = 0;
-        int live = 0;
-
-        while (pos < victim.size) {
-            u32 bi = (u32)(pos / frfs.block_size);
-            u32 b = inode_block_at(&victim, bi, indirect);
-
-            if (b) {
-                if (frfs_read_block(b, block) < 0)
-                    return -EIO;
-                size_t within = 0;
-                struct frfs_dirent *de;
-
-                while (within < frfs.block_size) {
-                    de = (struct frfs_dirent *)(block + within);
-                    if (de->rec_len == 0 ||
-                        de->rec_len > frfs.block_size - within)
-                        break;
-                    if (de->ino) {
-                        if (strcmp(de->name, ".") == 0 ||
-                            strcmp(de->name, "..") == 0) {
-                            /* count nothing */
-                        } else
-                            live++;
-                    }
-                    within += de->rec_len;
-                }
+            if (!de)
+                return -EIO;
+            next = off + de->rec_len;
+            if (off < from || !de->ino) {
+                off = next;
+                continue;
             }
-            pos += frfs.block_size;
+            if (sizeof(*out) + (size_t)de->name_len + 1 > cap)
+                return -EINVAL;
+            *pos = (u64)index * FRFS_BLOCK_SIZE + next;
+            out->d_ino = de->ino;
+            out->d_off = (s64)*pos;
+            out->d_reclen = (u16)(sizeof(*out) + de->name_len);
+            out->d_type = de->type == FRFS_FT_DIR ? 4      /* DT_DIR */
+                        : de->type == FRFS_FT_LNK ? 10     /* DT_LNK */
+                        : 8;                               /* DT_REG */
+            out->d_namlen = de->name_len;
+            memcpy(out->d_name, de->name, de->name_len);
+            out->d_name[de->name_len] = '\0';
+            return 1;
         }
-        if (live)
-            return -ENOTEMPTY;
     }
-
-    r = frfs_remove_entry(din, name, strlen(name), &ino);
-    if (r < 0)
-        return r;
-    frfs_free_inode_blocks(&victim);
-    frfs_clear_bitmap(FRFS_BM_INODE, victim.ino);
-    dir->size = din->size;
     return 0;
 }
 
-static int frfs_vfs_rename(struct vfs_inode *odir, const char *oname,
-                           struct vfs_inode *ndir, const char *nname)
+static int frfs_fsync(struct vfs_inode *in)
 {
-    struct fs_inode *odin = odir ? odir->i_private : NULL;
-    struct fs_inode *ndin = ndir ? ndir->i_private : NULL;
-    struct fs_inode moved;
-    u32 ino;
-    int r;
+    struct frfs_volume *vol = frfs_vol(in);
+    int rc = frfs_commit(vol);
 
-    if (!odin || !ndin)
-        return -EINVAL;
-    r = frfs_remove_entry(odin, oname, strlen(oname), &ino);
-    if (r < 0)
-        return r;
-    if (frfs_read_inode(ino, &moved) < 0)
-        return -EIO;
+    if (rc < 0)
+        return rc;
+    return block_flush(vol->dev) < 0 ? -EIO : 0;
+}
 
-    /* If the target exists and is a file, drop it; a directory with entries
-     * is refused. */
-    if (frfs_lookup(ndin, nname, strlen(nname), &moved) == 0) {
-        struct fs_inode tgt;
+/* The last reference is gone. With no name left either, so is the file. */
+static void frfs_iput(struct vfs_inode *in)
+{
+    struct frfs_volume *vol = frfs_vol(in);
 
-        if (frfs_read_inode(moved.ino, &tgt) == 0 &&
-            (tgt.mode & FS_IFDIR)) {
-            frfs_add_entry(odin, oname, strlen(oname), ino,
-                           (moved.mode & FS_IFDIR) ? 2 : 8);
-            return -EISDIR;
+    if (in->nlink == 0) {
+        int rc = frfs_free_blocks_from(in, 0);
+
+        if (rc == 0) {
+            in->mode = 0;
+            in->size = 0;
+            rc = frfs_store_inode(in);
         }
-        frfs_vfs_unlink(ndir, nname);
-    }
-
-    r = frfs_add_entry(ndin, nname, strlen(nname), ino,
-                       (moved.mode & FS_IFDIR) ? 2 : 8);
-    if (r < 0) {
-        /* put the source back so a failed rename is not a lost name */
-        frfs_add_entry(odin, oname, strlen(oname), ino,
-                       (moved.mode & FS_IFDIR) ? 2 : 8);
-        return r;
-    }
-    odir->size = odin->size;
-    odir->blocks = odin->blocks;
-    ndir->size = ndin->size;
-    ndir->blocks = ndin->blocks;
-    return 0;
-}
-
-static int frfs_vfs_symlink(struct vfs_inode *dir, const char *name,
-                            const char *target)
-{
-    struct fs_inode *din = dir ? dir->i_private : NULL;
-    struct fs_inode nin;
-    u32 ino;
-    size_t tlen = strlen(target);
-    int r;
-
-    if (!din || !(din->mode & FS_IFDIR))
-        return -ENOTDIR;
-    if (frfs_lookup(din, name, strlen(name), &nin) == 0)
-        return -EEXIST;
-
-    r = frfs_alloc_inode(&ino);
-    if (r < 0)
-        return r;
-    memset(&nin, 0, sizeof(nin));
-    nin.ino = ino;
-    nin.mode = 0120000 | 0777;
-    nin.nlink = 1;
-    r = frfs_write_inode(ino, &nin);
-    if (r < 0) {
-        frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        return r;
-    }
-    if (tlen) {
-        r = (int)fs_write_inode_data(&nin, 0, target, tlen);
-        if (r < 0) {
-            frfs_free_inode_blocks(&nin);
-            frfs_clear_bitmap(FRFS_BM_INODE, ino);
-            return r;
+        if (rc == 0) {
+            frfs_bitmap_free(&vol->inodes, in->ino);
+            rc = frfs_commit(vol);
         }
+        if (rc < 0)
+            klog(KLOG_ERROR, "could not release inode %u: %d", in->ino, rc);
     }
-    r = frfs_add_entry(din, name, strlen(name), ino, 10 /* DT_LNK */);
-    if (r < 0) {
-        frfs_free_inode_blocks(&nin);
-        frfs_clear_bitmap(FRFS_BM_INODE, ino);
-        return r;
-    }
-    dir->size = din->size;
-    return 0;
-}
-
-static ssize_t frfs_vfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
-{
-    struct fs_inode *fi = in ? in->i_private : NULL;
-
-    if (!fi)
-        return -EINVAL;
-    return fs_read_inode_data(fi, 0, buf, cap);
-}
-
-static void frfs_vfs_iput(struct vfs_inode *in)
-{
-    if (in && in->i_private)
-        kfree(in->i_private, sizeof(struct fs_inode));
+    kfree(in->i_private, sizeof(struct frfs_inode));
     in->i_private = NULL;
 }
 
 static const struct inode_ops frfs_inode_ops = {
-    .lookup  = frfs_vfs_lookup,
-    .create  = frfs_vfs_create,
-    .mkdir   = frfs_vfs_mkdir,
-    .rmdir   = frfs_vfs_rmdir,
-    .unlink  = frfs_vfs_unlink,
-    .rename  = frfs_vfs_rename,
-    .symlink = frfs_vfs_symlink,
-    .readlink = frfs_vfs_readlink,
-    .read    = frfs_vfs_read,
-    .write   = frfs_vfs_write,
-    .truncate = frfs_vfs_truncate,
-    .setattr = frfs_vfs_setattr,
-    .getattr = frfs_vfs_getattr,
-    .readdir = frfs_vfs_readdir,
-    .iput    = frfs_vfs_iput,
+    .lookup   = frfs_lookup,
+    .create   = frfs_create,
+    .mkdir    = frfs_mkdir,
+    .rmdir    = frfs_rmdir,
+    .unlink   = frfs_unlink,
+    .rename   = frfs_rename,
+    .symlink  = frfs_symlink,
+    .link     = frfs_link,
+    .readlink = frfs_readlink,
+    .read     = frfs_read,
+    .write    = frfs_write,
+    .truncate = frfs_truncate,
+    .setattr  = frfs_setattr,
+    .getattr  = frfs_getattr,
+    .readdir  = frfs_readdir,
+    .fsync    = frfs_fsync,
+    .iput     = frfs_iput,
 };
+
+/* ------------------------------------------------------------------- mount -- */
+
+static bool frfs_geometry_ok(const struct frfs_superblock *s,
+                             const struct block_device *dev)
+{
+    u32 table_blocks = (s->inode_count + FRFS_INODES_PER_BLOCK - 1) /
+                       FRFS_INODES_PER_BLOCK;
+
+    return s->version == FRFS_VERSION && s->block_size == FRFS_BLOCK_SIZE &&
+           s->inode_size == sizeof(struct frfs_disk_inode) &&
+           s->total_blocks <= FRFS_BITMAP_BITS &&
+           s->total_blocks <= dev->sectors / FRFS_SECTORS &&
+           s->inode_count <= FRFS_BITMAP_BITS &&
+           s->root_inode && s->root_inode < s->inode_count &&
+           s->inode_bitmap_block && s->block_bitmap_block &&
+           s->inode_table_block && s->data_block_start < s->total_blocks &&
+           s->inode_table_block + table_blocks <= s->data_block_start;
+}
+
+/* Find a block device (named `devname`, unless that is empty) with an FrFS
+ * superblock. */
+static struct block_device *frfs_find_device(const char *devname,
+                                             struct frfs_superblock *s)
+{
+    int count = block_init();
+    u8 sector[BLOCK_SECTOR_SIZE];
+
+    for (int i = 0; i < count; i++) {
+        struct block_device *dev = block_device_at(i);
+
+        if (!dev || (devname && *devname && strcmp(devname, dev->name)))
+            continue;
+        if (block_read(dev, 0, 1, sector) < 0)
+            continue;
+        memcpy(s, sector, sizeof(*s));
+        if (s->magic != FRFS_MAGIC)
+            continue;
+        if (frfs_geometry_ok(s, dev))
+            return dev;
+        klog(KLOG_WARN, "%s: unsupported FrFS image (version %u, block %u, "
+             "inode %u, %u blocks)", dev->name, s->version, s->block_size,
+             s->inode_size, s->total_blocks);
+    }
+    return NULL;
+}
+
+static void frfs_free_volume(struct frfs_volume *vol)
+{
+    if (!vol)
+        return;
+    for (int role = 0; role < FRFS_ROLES; role++)
+        kfree(vol->cache[role].data, FRFS_BLOCK_SIZE);
+    kfree(vol->inodes.bits, FRFS_BLOCK_SIZE);
+    kfree(vol->blocks.bits, FRFS_BLOCK_SIZE);
+    kfree(vol, sizeof(*vol));
+}
+
+static int frfs_load_bitmap(struct frfs_volume *vol, struct frfs_bitmap *bm,
+                            u32 block, u32 first, u32 limit)
+{
+    bm->block = block;
+    bm->first = first;
+    bm->hint = first;
+    bm->limit = limit;
+    bm->bits = kmalloc(FRFS_BLOCK_SIZE);
+    return bm->bits ? frfs_read_raw(vol, block, bm->bits) : -ENOMEM;
+}
+
+static int frfs_open_volume(const char *devname, struct frfs_volume **out)
+{
+    struct frfs_superblock s;
+    struct block_device *dev = frfs_find_device(devname, &s);
+    struct frfs_volume *vol;
+    int rc = 0;
+
+    if (!dev) {
+        klog(KLOG_WARN, "no FrFS volume found");
+        return -ENODEV;
+    }
+    vol = kmalloc_zeroed(sizeof(*vol));
+    if (!vol)
+        return -ENOMEM;
+    vol->dev = dev;
+    vol->total_blocks = s.total_blocks;
+    vol->inode_count = s.inode_count;
+    vol->inode_table_block = s.inode_table_block;
+    vol->data_block_start = s.data_block_start;
+    vol->root_ino = s.root_inode;
+    for (int role = 0; role < FRFS_ROLES && rc == 0; role++) {
+        vol->cache[role].data = kmalloc(FRFS_BLOCK_SIZE);
+        if (!vol->cache[role].data)
+            rc = -ENOMEM;
+    }
+    if (rc == 0)
+        rc = frfs_load_bitmap(vol, &vol->inodes, s.inode_bitmap_block, 1,
+                              s.inode_count);
+    if (rc == 0)
+        rc = frfs_load_bitmap(vol, &vol->blocks, s.block_bitmap_block,
+                              s.data_block_start, s.total_blocks);
+    if (rc < 0) {
+        frfs_free_volume(vol);
+        return rc;
+    }
+    klog(KLOG_INFO, "%s: %u blocks of %u bytes, %u inodes, root %u",
+         dev->name, s.total_blocks, s.block_size, s.inode_count, s.root_inode);
+    *out = vol;
+    return 0;
+}
+
+/* Release files that were unlinked but still open when the system went down. */
+static void frfs_reclaim_orphans(struct vfs_super *sb)
+{
+    struct frfs_volume *vol = sb->s_private;
+    u32 count = 0;
+
+    for (u32 ino = 1; ino < vol->inode_count; ino++) {
+        struct frfs_disk_inode *di;
+        struct vfs_inode *in;
+
+        if (!frfs_bitmap_test(&vol->inodes, ino))
+            continue;
+        if (frfs_fetch_inode(vol, ino, &di) < 0)
+            return;
+        if (di->nlink || frfs_iget(sb, ino, &in) < 0)
+            continue;
+        vfs_inode_put(in);
+        count++;
+    }
+    if (count)
+        klog(KLOG_WARN, "reclaimed %u unlinked inode(s) left by an unclean "
+             "shutdown", count);
+}
 
 static int frfs_mount(struct fs_type *fs, const char *devname,
                       struct vfs_mount **mount_ret)
 {
+    struct frfs_volume *vol = NULL;
     struct vfs_super *sb;
-    struct fs_inode root_disk;
-    struct vfs_inode *root;
-    struct vfs_dentry *rootd;
     struct vfs_mount *mnt;
+    struct vfs_inode *root = NULL;
+    int rc;
 
     (void)fs;
-    (void)devname;
-    if (frfs_scan() < 0)
-        return -ENODEV;
-
     sb = kmalloc_zeroed(sizeof(*sb));
     mnt = kmalloc_zeroed(sizeof(*mnt));
-    if (!sb || !mnt) {
-        kfree(sb, sizeof(*sb));
-        kfree(mnt, sizeof(*mnt));
-        return -ENOMEM;
-    }
+    rc = sb && mnt ? frfs_open_volume(devname, &vol) : -ENOMEM;
+    if (rc < 0)
+        goto fail;
+
     sb->s_magic = FRFS_MAGIC;
-    sb->s_flags = 0;      /* writable: FrFS now supports create/write/... */
-    sb->s_blocksize = frfs.block_size;
+    sb->s_blocksize = FRFS_BLOCK_SIZE;
     sb->s_name = "frfs";
-    spinlock_init(&sb->s_lock);
+    sb->s_private = vol;
     list_init(&sb->s_inodes);
 
-    if (frfs_read_inode(frfs.root_ino, &root_disk) < 0) {
-        kfree(sb, sizeof(*sb));
-        kfree(mnt, sizeof(*mnt));
-        return -EIO;
+    rc = frfs_iget(sb, vol->root_ino, &root);
+    if (rc < 0)
+        goto fail;
+    if (!frfs_is_dir(root) || !root->nlink) {
+        klog(KLOG_ERROR, "corrupt volume: root inode %u is not a directory",
+             vol->root_ino);
+        /* Not through frfs_iput: an nlink of 0 would make it free the inode. */
+        root->nlink = 1;
+        rc = -EIO;
+        goto fail;
     }
-    root = frfs_vfs_mkinode(sb, &root_disk);
-    if (!root) {
-        kfree(sb, sizeof(*sb));
-        kfree(mnt, sizeof(*mnt));
-        return -ENOMEM;
+    mnt->mnt_root = vfs_dentry_create(root, "/", NULL);
+    if (!mnt->mnt_root) {
+        rc = -ENOMEM;
+        goto fail;
     }
-    rootd = vfs_dentry_create(root, "/", NULL);
-    if (!rootd) {
-        vfs_inode_put(root);
-        kfree(sb, sizeof(*sb));
-        kfree(mnt, sizeof(*mnt));
-        return -ENOMEM;
-    }
-    root->i_dentry = rootd;
     sb->s_root_inode = root;
-    frfs_vfs_sb = sb;
-
     mnt->mnt_sb = sb;
-    mnt->mnt_root = rootd;
+    frfs_reclaim_orphans(sb);
     *mount_ret = mnt;
     return 0;
+
+fail:
+    vfs_inode_put(root);
+    frfs_free_volume(vol);
+    kfree(mnt, sizeof(*mnt));
+    kfree(sb, sizeof(*sb));
+    return rc;
 }
 
 static struct fs_type frfs_type = {
@@ -1419,8 +1430,6 @@ static struct fs_type frfs_type = {
     .mount = frfs_mount,
 };
 
-/* Called early in main(); registers the root filesystem driver and mounts the
- * read-only volume. */
 void vfs_init_frfs(void)
 {
     vfs_register_type(&frfs_type);

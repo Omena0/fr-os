@@ -388,14 +388,18 @@ KERNEL_VERSION_DEFS := -DKERNEL_VERSION=\"$(KERNEL_VERSION)\" \
 all: $(DISK) $(FS_IMAGE)
 	@echo "built $(DISK) and $(FS_IMAGE)"
 
+# The root filesystem is writable, so every target that boots for a test boots a
+# scratch copy of it. $(FS_IMAGE) belongs to `make run`, and QEMU locks it.
+
 # Boot smoke test: the only check that starts a CPU. It builds the image it
 # boots, so a stale image cannot be mistaken for a boot bug, and reuses run.sh
 # for QEMU. Exit codes: 0 pass, 77 skipped (no QEMU or /dev/kvm), else fail.
 # A skip is reported loudly rather than counted as a pass.
 .PHONY: boot-smoke
-boot-smoke: $(DISK)
+boot-smoke: $(DISK) $(FS_IMAGE)
 	@rm -f $(BUILD)/.boot-smoke-skipped
-	@python3 tests/boot_smoke.py --image $(DISK) $(BOOT_SMOKE_ARGS); \
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-smoke.img
+	@FS_IMAGE=$(BUILD)/fs-smoke.img python3 tests/boot_smoke.py --image $(DISK) $(BOOT_SMOKE_ARGS); \
 	 rc=$$?; \
 	 if [ $$rc -eq 0 ]; then exit 0; fi; \
 	 if [ $$rc -eq 77 ]; then \
@@ -422,6 +426,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_process_syscalls.c \
 		 tests/runtime/kernel/test_memory_syscalls.c \
 		 tests/runtime/kernel/test_file_syscalls.c \
+		 tests/runtime/kernel/test_frfs.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
 		 tests/runtime/kernel/test_ipc_syscalls.c \
 		 tests/runtime/kernel/test_scheduling_syscalls.c \
@@ -495,7 +500,9 @@ frscript-smoke: $(BUILD)/os-frscript.img
 .PHONY: test-runtime
 test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
 	@echo "=== Booting runtime tests ==="
-	@FR_TMPDIR=$(BUILD) AUDIO=0 FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-test.img
+	@FR_TMPDIR=$(BUILD) AUDIO=0 FS_IMAGE=$(BUILD)/fs-test.img BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
+	@python3 tools/fsck_frfs.py $(BUILD)/fs-test.img
 	@echo "=== Runtime tests complete ==="
 
 .PHONY: check

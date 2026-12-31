@@ -69,7 +69,7 @@ static inline long syscall4(long n, long a1, long a2, long a3, long a4) {
 #define ESPIPE      29
 #define ENOTTY      25
 #define ENOTEMPTY   39
-#define EROFS       30
+#define EXDEV       18
 
 /* ===== open / close ===== */
 
@@ -373,10 +373,8 @@ static int test_fs_chdir_getcwd(void) {
     return TEST_PASS;
 }
 
-static int test_fs_write_is_erofs(void) {
-    /* The root FrFS mount is writable now: creating a fresh file there works
-     * end to end (then unlink returns the image to a clean state, since this
-     * suite shares the disk image). */
+static int test_fs_write_roundtrip(void) {
+    /* Creating, writing and re-reading a file on the root filesystem. */
     const char *payload = "writable root";
     char back[32];
     long fd = syscall3(SYS_open, (long)"/rw_probe", O_CREAT | O_WRONLY, 0644);
@@ -869,8 +867,6 @@ static int test_mkdir_mixed(void) {
     TEST_ASSERT_EQ(rc, 0, "mkdir /tmp/mkd should succeed");
     TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/tmp/mkd", 0755), -EEXIST,
                    "mkdir an existing dir should return EEXIST");
-    /* On the (now writable) root, creation works; clean it up afterwards so
-     * the shared disk image returns to a pristine state. */
     TEST_ASSERT_EQ(syscall2(SYS_mkdir, (long)"/root_new", 0755), 0,
                    "mkdir on the root should succeed");
     TEST_ASSERT_EQ(syscall1(SYS_rmdir, (long)"/root_new"), 0,
@@ -923,7 +919,7 @@ static int test_rmdir_nonempty(void) {
 }
 
 static int test_rename_move_and_replace(void) {
-    /* rename moves a file between names in /tmp and refuses on the root. */
+    /* rename moves a file between names in /tmp, not between filesystems. */
     long fd = syscall3(SYS_open, (long)"/tmp/rn_a", O_CREAT | O_WRONLY, 0644);
     TEST_ASSERT(fd >= 0, "create /tmp/rn_a should succeed");
     if (fd >= 0)
@@ -932,10 +928,26 @@ static int test_rename_move_and_replace(void) {
                    "rename /tmp/rn_a -> /tmp/rn_b should succeed");
     TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_a", (long)"/tmp/rn_c"),
                    -ENOENT, "rename a missing source is ENOENT");
-    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_b", (long)"/x"), 0,
-                   "rename onto the (writable) root should succeed");
-    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/x"), 0,
-                   "unlink the renamed root file");
+    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_b", (long)"/x"),
+                   -EXDEV, "rename onto another filesystem is EXDEV");
+
+    /* An existing target is replaced. */
+    fd = syscall3(SYS_open, (long)"/tmp/rn_c", O_CREAT | O_WRONLY, 0644);
+    TEST_ASSERT(fd >= 0, "create /tmp/rn_c should succeed");
+    if (fd >= 0) {
+        syscall3(SYS_write, fd, (long)"new", 3);
+        syscall1(SYS_close, fd);
+    }
+    TEST_ASSERT_EQ(syscall2(SYS_rename, (long)"/tmp/rn_c", (long)"/tmp/rn_b"),
+                   0, "rename over an existing file should succeed");
+    struct kstat st;
+    TEST_ASSERT_EQ(syscall2(SYS_stat, (long)"/tmp/rn_b", (long)&st), 0,
+                   "the target name still exists");
+    TEST_ASSERT_EQ((long)st.size, 3, "the target is the renamed file");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/rn_b"), 0,
+                   "one unlink removes the target");
+    TEST_ASSERT_EQ(syscall1(SYS_unlink, (long)"/tmp/rn_b"), -ENOENT,
+                   "the replaced file left no second entry");
     return TEST_PASS;
 }
 
@@ -1374,7 +1386,7 @@ struct test_suite test_file_syscalls = {
         { "fs_fstat", test_fs_fstat, false },
         { "fs_stat_access", test_fs_stat_access, false },
         { "fs_chdir_getcwd", test_fs_chdir_getcwd, false },
-        { "fs_write_is_erofs", test_fs_write_is_erofs, false },
+        { "fs_write_roundtrip", test_fs_write_roundtrip, false },
         { "fs_open_missing", test_fs_open_missing, false },
         { "fs_getdents_root", test_fs_getdents_root, false },
         { "fs_open_dir_as_file", test_fs_open_dir_as_file, false },

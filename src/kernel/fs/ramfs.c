@@ -7,9 +7,8 @@
  * syscall (create, mkdir, unlink, rename, symlink, truncate, write).
  *
  * Directory entries are a fixed array embedded in the directory inode; a file
- * inode owns a byte buffer grown on demand. All mutation happens under the
- * directory inode's lock so a rename cannot split a name's entry and its
- * parent.
+ * inode owns a byte buffer grown on demand. The VFS calls every operation under
+ * vfs_lock(), so none of this needs a lock of its own.
  */
 #include <vfs.h>
 #include <klog.h>
@@ -45,6 +44,11 @@ static const struct inode_ops ramfs_inode_ops;
 static struct ramfs_dir *ramfs_dir(struct vfs_inode *in)
 {
     return in ? in->i_private : NULL;
+}
+
+static bool ramfs_is_dir(const struct vfs_inode *in)
+{
+    return (in->mode & VFS_IFMT) == VFS_IFDIR;
 }
 
 static struct ramfs_file *ramfs_file(struct vfs_inode *in)
@@ -96,7 +100,7 @@ static struct vfs_inode *ramfs_mkinode(struct vfs_super *sb, u32 mode,
     in->mode = mode;
     in->uid = 0;
     in->gid = 0;
-    in->nlink = (mode & VFS_IFDIR) ? 2 : 1;
+    in->nlink = ramfs_is_dir(in) ? 1 : 0;    /* "."; a name adds one */
     in->i_private = private;
     in->i_ops = &ramfs_inode_ops;
     in->i_fops = &vfs_file_ops;
@@ -160,6 +164,8 @@ static int ramfs_add_entry(struct vfs_inode *dir, const char *name,
     d->ent[d->count].inode = vfs_inode_get(child);
     d->count++;
     child->nlink++;
+    if (ramfs_is_dir(child))
+        dir->nlink++;                /* the child's ".." */
     return 0;
 }
 
@@ -241,40 +247,48 @@ static int ramfs_symlink(struct vfs_inode *dir, const char *name,
         return -ENOMEM;
     }
     rc = ramfs_add_entry(dir, name, in);
-    if (rc < 0)
-        vfs_inode_put(in);
+    vfs_inode_put(in);           /* the entry, if added, holds its own */
     return rc;
+}
+
+/* Take an entry out of `dir`, undoing ramfs_add_entry(). */
+static void ramfs_del_entry(struct vfs_inode *dir, const char *name)
+{
+    struct ramfs_dir *d = ramfs_dir(dir);
+
+    for (u32 i = 0; i < d->count; i++) {
+        struct vfs_inode *child = d->ent[i].inode;
+
+        if (strcmp(d->ent[i].name, name))
+            continue;
+        for (u32 j = i; j + 1 < d->count; j++)
+            d->ent[j] = d->ent[j + 1];
+        d->count--;
+        child->nlink--;
+        if (ramfs_is_dir(child))
+            dir->nlink--;
+        vfs_inode_put(child);
+        return;
+    }
 }
 
 static int ramfs_remove(struct vfs_inode *dir, const char *name, bool want_dir)
 {
-    struct ramfs_dir *d = ramfs_dir(dir);
-    struct vfs_inode *found;
-    int i;
+    struct vfs_inode *found = ramfs_find(dir, name);
 
-    if (!d)
-        return -EINVAL;
-    found = ramfs_find(dir, name);
     if (!found)
         return -ENOENT;
-    if (want_dir && (found->mode & VFS_IFMT) != VFS_IFDIR)
+    if (want_dir && !ramfs_is_dir(found))
         return -ENOTDIR;
-    if (!want_dir && (found->mode & VFS_IFMT) == VFS_IFDIR)
+    if (!want_dir && ramfs_is_dir(found))
         return -EISDIR;
-    if ((found->mode & VFS_IFMT) == VFS_IFDIR &&
-        ramfs_dir(found)->count != 0)
-        return -ENOTEMPTY;
-
-    for (i = 0; i < (int)d->count; i++) {
-        if (!strcmp(d->ent[i].name, name)) {
-            vfs_inode_put(d->ent[i].inode);
-            for (int j = i; j + 1 < (int)d->count; j++)
-                d->ent[j] = d->ent[j + 1];
-            d->count--;
-            return 0;
-        }
+    if (want_dir) {
+        if (ramfs_dir(found)->count)
+            return -ENOTEMPTY;
+        found->nlink--;              /* its own "."; the name goes below */
     }
-    return -ENOENT;
+    ramfs_del_entry(dir, name);
+    return 0;
 }
 
 static int ramfs_unlink(struct vfs_inode *dir, const char *name)
@@ -287,53 +301,29 @@ static int ramfs_rmdir(struct vfs_inode *dir, const char *name)
     return ramfs_remove(dir, name, true);
 }
 
+/* The VFS has checked that a target, if there is one, is of the same kind. */
 static int ramfs_rename(struct vfs_inode *odir, const char *oname,
                         struct vfs_inode *ndir, const char *nname)
 {
-    struct ramfs_dir *od = ramfs_dir(odir);
-    struct ramfs_dir *nd = ramfs_dir(ndir);
-    struct vfs_inode *child;
-    int i;
+    struct vfs_inode *child = ramfs_find(odir, oname);
+    int rc;
 
-    if (!od || !nd)
-        return -EINVAL;
-    if (od == nd && !strcmp(oname, nname))
-        return 0;
-    child = ramfs_find(odir, oname);
     if (!child)
         return -ENOENT;
-    if (od != nd && ramfs_find(ndir, nname))
-        return -EEXIST;
-
-    for (i = 0; i < (int)od->count; i++) {
-        if (!strcmp(od->ent[i].name, oname)) {
-            /* Remove the old entry (its inode ref moves to nd). */
-            struct vfs_inode *keep = od->ent[i].inode;
-
-            for (int j = i; j + 1 < (int)od->count; j++)
-                od->ent[j] = od->ent[j + 1];
-            od->count--;
-            if (od != nd && ramfs_find(ndir, nname) == NULL) {
-                /* Move: re-add under the new name in nd. */
-                if (nd->count >= RAMFS_MAXENT) {
-                    vfs_inode_put(keep);
-                    return -ENOSPC;
-                }
-                strlcpy(nd->ent[nd->count].name, nname,
-                        sizeof(nd->ent[nd->count].name));
-                nd->ent[nd->count].inode = keep;   /* ref moves, no get */
-                nd->count++;
-            } else if (od == nd) {
-                /* Same directory: re-link the entry. */
-                strlcpy(nd->ent[od->count].name, nname,
-                        sizeof(nd->ent[od->count].name));
-                nd->ent[od->count].inode = keep;
-                nd->count++;
-            }
-            return 0;
-        }
+    /* Make room before touching the source, so a failure changes nothing. */
+    if (ramfs_find(ndir, nname)) {
+        rc = ramfs_remove(ndir, nname, ramfs_is_dir(child));
+        if (rc < 0)
+            return rc;
+    } else if (odir != ndir && ramfs_dir(ndir)->count >= RAMFS_MAXENT) {
+        return -ENOSPC;
     }
-    return -ENOENT;
+
+    vfs_inode_get(child);
+    ramfs_del_entry(odir, oname);
+    rc = ramfs_add_entry(ndir, nname, child);
+    vfs_inode_put(child);
+    return rc;
 }
 
 static ssize_t ramfs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
@@ -539,7 +529,6 @@ static int ramfs_mount(struct fs_type *fs, const char *devname,
     sb->s_blocksize = 4096;
     sb->s_private = rs;
     sb->s_name = "ramfs";
-    spinlock_init(&sb->s_lock);
     list_init(&sb->s_inodes);
     rs->next_ino = 1;
 
@@ -565,7 +554,6 @@ static int ramfs_mount(struct fs_type *fs, const char *devname,
         kfree(mnt, sizeof(*mnt));
         return -ENOMEM;
     }
-    root->i_dentry = rootdentry;
     sb->s_root_inode = root;
 
     mnt->mnt_sb = sb;

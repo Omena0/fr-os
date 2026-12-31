@@ -38,7 +38,7 @@ with shell-style quoting.
 | Variable | Default | Meaning |
 |---|---|---|
 | `IMAGE` | `build/os.img` | Boot disk image |
-| `FS_IMAGE` | `build/fs.img` | Second disk (root filesystem); omitted if the file is missing |
+| `FS_IMAGE` | `build/fs.img` | Second disk (root filesystem); omitted if the file is missing. The guest writes to it, and `make` overwrites it when a program or `filesystem/` changes |
 | `MEM` | `4G` | Guest RAM |
 | `SMP` | `1` | Guest CPUs (1 is required; see `sched_init`) |
 | `MACHINE` | `pc,acpi=off` | QEMU machine type (ACPI off: the kernel has no ACPI support) |

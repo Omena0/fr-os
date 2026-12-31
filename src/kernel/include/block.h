@@ -19,6 +19,7 @@ struct block_device {
     u32 sector_size;
     int (*read)(struct block_device *dev, u64 lba, u32 count, void *buf);
     int (*write)(struct block_device *dev, u64 lba, u32 count, const void *buf);
+    int (*flush)(struct block_device *dev);
     void *private;
 };
 
@@ -32,5 +33,9 @@ u64 block_device_bytes(struct block_device *dev);
 /* Read or write whole sectors. Both return 0 or a negative errno. */
 int block_read(struct block_device *dev, u64 lba, u32 count, void *buf);
 int block_write(struct block_device *dev, u64 lba, u32 count, const void *buf);
+
+/* Make every completed write durable. A write alone only reaches the drive's
+ * cache; reads see it either way. Returns 0 or a negative errno. */
+int block_flush(struct block_device *dev);
 
 #endif

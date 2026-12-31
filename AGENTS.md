@@ -45,7 +45,10 @@ The project has six named parts; the names are macros in `src/include/version.h`
   `ata.c`), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed by `tools/mkfs.py`
-  into `build/fs.img` and attached as the second IDE disk. The build installs
+  into `build/fs.img` and attached as the second IDE disk. The guest writes to
+  that image, and it keeps the changes until `make` repacks it because a program
+  or a file under `filesystem/` changed; put anything worth keeping in
+  `filesystem/`. The build installs
   its programs into `filesystem/bin/`; files added there by hand are packed and
   never deleted.
 - `src/libc/src/*.c` is collected automatically; public headers are in
@@ -108,6 +111,10 @@ you claim a kernel change works, run it and read the output.
   Skips are reported as `check: the boot smoke test was SKIPPED`. A green
   `make check` with a SKIPPED line did not exercise the boot path. Set
   `BOOT_SMOKE_ALLOW_TCG=1` to run under emulation.
+- The test targets boot a scratch copy of `build/fs.img`. `test-runtime` then
+  runs `tools/fsck_frfs.py` on the copy, so leaked blocks or wrong link counts
+  fail it even when every case passes. `python3 tools/fsck_frfs.py IMAGE` checks
+  any image.
 - `python3 tests/boot_smoke.py --self-test` tests the boot-log classifier.
 - `make frscript-smoke` builds `examples/fr-os/hello.fr` with the frscript
   compiler (a separate checkout, `FRSCRIPT_DIR`, default `../frscript`), checks
@@ -253,14 +260,15 @@ offsets, not all of them.
 
 ## Current gaps (verified on this tree)
 
-- The root filesystem is FrFS on the second IDE disk, mounted read-only. `open`,
-  `read`, `lseek`, `fstat`, `getdents` and `execve` work; open for write and
-  `write` return `EROFS`. `stat`, `access`, `mkdir`, `unlink`, `rename`, `chdir`
-  and `getcwd` have no syscall numbers. ext4 and virtio-blk (the spec's target)
-  are not implemented; the storage driver is ATA PIO.
+- The root filesystem is FrFS on the second IDE disk, mounted read-write; `/tmp`
+  is a ramfs. FrFS files are at most 4 MiB, a volume at most 128 MiB and 1023
+  inodes, and there is no journal. ext4 and virtio-blk (the spec's target) are
+  not implemented; the storage driver is ATA PIO.
+- All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
+  off during disk I/O. Do not replace it with a sleeping lock without handling
+  group exit first: a preempted thread can be torn down while it holds one.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- `sc_getdents` always returns `-ENOTDIR`.
 - The console ioctl handler supports `TIOCGWINSZ` and `TCGETS`. `TCGETS`
   returns a fixed struct and there is no `TCSETS`. The tty has no line
   discipline: input is raw bytes, and echo is userspace's job.

@@ -47,7 +47,6 @@
 #include <signals.h>
 #include <futex.h>
 #include <audio.h>
-#include <fs.h>
 #include <version.h>
 #include <drivers/ps2mouse.h>
 #include <drivers/ps2kbd.h>
@@ -559,10 +558,10 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
             vfs_dentry_put(base);
             return -EEXIST;
         }
-    } else if ((flags & O_CREAT)) {
+    } else if (rc == -ENOENT && (flags & O_CREAT)) {
         /* O_CREAT creates the file in its parent when the name is absent.
-         * The create itself runs in the driver (ramfs), whose read-only
-         * status decides, like writing an existing file does below. */
+         * A read-only mount refuses it, like writing an existing file does
+         * below. */
         rc = vfs_creat_base(base, path, (mode & 07777) | VFS_IFREG);
         if (rc == 0)
             rc = vfs_path_lookup(path, base, &d);
@@ -573,7 +572,7 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
         }
     } else {
         vfs_dentry_put(base);
-        return -ENOENT;
+        return rc;
     }
     in = d->d_inode;
     if ((flags & O_DIRECTORY) && !(in->mode & VFS_IFDIR)) {
@@ -581,9 +580,14 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
         vfs_dentry_put(base);
         return -ENOTDIR;
     }
+    if ((in->mode & VFS_IFDIR) &&
+        ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))) {
+        vfs_dentry_put(d);
+        vfs_dentry_put(base);
+        return -EISDIR;
+    }
     /* A read-only mount refuses every write-bearing open here, where the
-     * caller can see why, rather than at the first write. A writable mount
-     * (ramfs at /tmp) proceeds. O_CREAT without a write flag is still a
+     * caller can see why, rather than at the first write. O_CREAT without a write flag is still a
      * write: it mutates the directory. */
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_CREAT))
         if (in->i_sb && (in->i_sb->s_flags & VFS_RDONLY)) {
@@ -591,9 +595,8 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
             vfs_dentry_put(base);
             return -EROFS;
         }
-    if ((flags & O_TRUNC) && !(in->i_sb && (in->i_sb->s_flags & VFS_RDONLY))
-        && in->i_ops && in->i_ops->truncate) {
-        long trc = in->i_ops->truncate(in, 0);
+    if (flags & O_TRUNC) {
+        long trc = vfs_truncate_inode(in, 0);
 
         if (trc < 0) {
             vfs_dentry_put(d);
@@ -774,8 +777,13 @@ static long file_write(struct task *t, int fd, u64 buf, size_t count)
         rc = 0;
     else if (!user_range_ok(t->mm, buf, count))
         rc = -EFAULT;
-    else
+    else if (vfs_file_is_fs(f)) {
+        spinlock_acquire(&f->pos_lock);
         rc = file_io(t, f, buf, count, true);
+        spinlock_release(&f->pos_lock);
+    } else {
+        rc = file_io(t, f, buf, count, true);
+    }
 
     file_put(f);
     return rc;
@@ -1430,11 +1438,11 @@ static long sc_ftruncate(struct syscall_regs *r)
     if (!f)
         return -EBADF;
     in = vfs_file_inode(f);
-    if (!in || (in->mode & VFS_IFMT) != VFS_IFREG ||
-        !in->i_ops || !in->i_ops->truncate)
+    if (!vfs_file_is_fs(f) || (in->mode & VFS_IFMT) != VFS_IFREG ||
+        (f->f_flags & O_ACCMODE) == O_RDONLY)
         rc = -EINVAL;
     else
-        rc = in->i_ops->truncate(in, (u64)len);
+        rc = vfs_truncate_inode(in, (u64)len);
     file_put(f);
     return rc;
 }
@@ -1454,10 +1462,10 @@ static long sc_fchmod(struct syscall_regs *r)
     if (!f)
         return -EBADF;
     in = vfs_file_inode(f);
-    if (!in || !in->i_ops || !in->i_ops->setattr)
+    if (!vfs_file_is_fs(f))
         rc = -EINVAL;
     else
-        rc = in->i_ops->setattr(in, mode & 07777, (u32)-1, (u32)-1);
+        rc = vfs_setattr_inode(in, mode & 07777, (u32)-1, (u32)-1);
     file_put(f);
     return rc;
 }
@@ -1476,10 +1484,10 @@ static long sc_fchown(struct syscall_regs *r)
     if (!f)
         return -EBADF;
     in = vfs_file_inode(f);
-    if (!in || !in->i_ops || !in->i_ops->setattr)
+    if (!vfs_file_is_fs(f))
         rc = -EINVAL;
     else
-        rc = in->i_ops->setattr(in, (u32)-1, uid, gid);
+        rc = vfs_setattr_inode(in, (u32)-1, uid, gid);
     file_put(f);
     return rc;
 }

@@ -34,7 +34,6 @@
 #include <process.h>
 #include <futex.h>
 #include <signals.h>
-#include <fs.h>
 #include <vfs.h>
 #include <uapi/syscall.h>
 #include <uapi/errno.h>

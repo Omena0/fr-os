@@ -92,14 +92,18 @@ The VFS and block interfaces above are the target. What the tree has today:
 - **Root filesystem.** FrFS (`src/kernel/fs/frfs.c`, formatted by
   `tools/mkfs.py`): 4 KiB blocks, 128-byte inodes, 12 direct block pointers plus
   one single-indirect block, directory entries with `rec_len`. It is mounted
-  read-only from the first block device whose superblock carries the FrFS magic.
-- **VFS surface.** One mount, inodes read on demand (no inode or dentry cache),
-  no page cache. `open`, `read`, `lseek`, `fstat`, `getdents` and `execve` go
-  through it; `write` and open-for-write return EROFS.
+  read-write from the first block device whose superblock carries the FrFS magic.
+  There is no journal; writes are ordered so a kernel crash can leak space but
+  not corrupt the tree, and unlinked inodes left behind are reclaimed at mount.
+  `tools/fsck_frfs.py` checks an image.
+- **VFS surface.** Two mounts, both writable: FrFS at `/` and a ramfs at `/tmp`.
+  Dentries and inodes are cached without eviction, so each on-disk inode exists
+  once in memory; there is no page cache. An unlinked file keeps its storage
+  until its last descriptor closes. One lock, `vfs_lock()`, covers all of it.
 - **Boot image.** `filesystem/` is packed into `build/fs.img`, attached as the
   second IDE disk. Programs the build produces are installed in
   `filesystem/bin/`; files added there by hand are packed and left alone.
   `init`'s `run` searches `PATH` (default `/bin:/usr/bin`).
 
-ext4 (journaling, extents, HTree), multiple mounts, caches and write support are
-design targets, not current behaviour.
+ext4 (journaling, extents, HTree), `mount(2)`, the page cache and cache eviction
+are design targets, not current behaviour.
