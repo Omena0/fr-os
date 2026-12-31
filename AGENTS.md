@@ -28,6 +28,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   current state. Do not edit it.
 - `TODO.md` is the working list of missing features, in priority order (P0, P1,
   P2). It is the source of truth for what to build next.
+- `changelog.md` lists the changes in each version. See "Versions and releases".
 - `docs/src/` holds the design docs (published by `.github/workflows/pages.yml`).
   The spec asks for documentation under `docs/`.
 - **Known doc error:** the syscall numbers in `docs/src/syscalls/*.md` do not
@@ -65,7 +66,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   (boots the image and asserts milestones), context-switch harness, TLS harness,
   schedule-resume check.
 - `tools/` - `initrd.py`, `disk.py`, `verify_isa.py` (ISA gate: kernel must be
-  GPR-only), `ownership.py` (file claims), `detect_kbd_layout.sh`, `psf2c.py`,
+  GPR-only), `ownership.py` (file claims), `release.py` (versions and release notes), `detect_kbd_layout.sh`, `psf2c.py`,
   `bin2c.py`.
 - `run.sh` - interactive QEMU launcher.
 - Generated and junk files: `build/` is gitignored. **18 generated or backup
@@ -82,6 +83,7 @@ make kernel     # kernel ELF only
 make run        # boot interactively under QEMU (or ./run.sh)
 make clean      # remove build/
 make check      # the full gate; see below
+make dist       # build/fr-os-<version>.tar.xz, the release archive
 make help       # every target and the boot-smoke environment variables
 make frscript-smoke  # compile frscript's fr-os hello, boot it, run it
 ```
@@ -92,7 +94,7 @@ fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
 file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
-`make check` runs, in order: `verify-isa-test`, `boot-smoke`, `test-harnesses`
+`make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `test-harnesses`
 and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
@@ -163,10 +165,15 @@ you claim a kernel change works, run it and read the output.
   create (for example `.github/workflows/*`).
 - Commit subjects are `subsystem: lowercase imperative summary`, for example
   `fd:`, `sys:`, `signal:`, `syscall:`, `console:`, `tests:`, `input:`. The body
-  says what the change does, how it works, and what was **not** verified.
+  says what the change does, how it works, and what was **not** verified. The one
+  exception is a release commit; see "Versions and releases".
 - **TODO.md moves with the work.** When a commit implements part of a TODO row,
   update that row in the same commit. Remove the row when everything in it is
   done. Do not leave finished items listed.
+- **changelog.md moves with the work too.** A commit that changes what a user or
+  a program can notice adds a bullet under `## Unreleased` in the same commit.
+  Write what changed for them, not how; skip refactors, test-only and docs-only
+  commits.
 - Before you edit a shared file in a multi-agent session, run
   `python3 tools/ownership.py check <file> --agent <name>`. Claim it with `claim`
   and release it with `release` when you finish. Claims expire after 3 hours.
@@ -175,6 +182,28 @@ you claim a kernel change works, run it and read the output.
 - Do not hide failures with defaults that avoid the bug. Find the cause.
 - Say what you verified and what you did not. "Built" and "booted" and "tested"
   are three different claims.
+
+## Versions and releases
+
+Versions are a major number and one uppercase letter, **not semver**: `0A` is the
+first alpha, `1A` the first full version, then `1B`, `1C`, `2A`. The version is
+stored only in `KERNEL_VERSION` in `src/include/version.h`.
+
+- **Pushing a commit whose subject starts with `<version> - ` to `main` publishes
+  a public release** (`.github/workflows/release.yml`), for example
+  `0A - First alpha`. Never use that prefix for anything else, and make such a
+  commit only when the user asks for a release.
+- The workflow fails unless `KERNEL_VERSION` equals the version in the subject.
+  Its notes come from the `## <version>` section of `changelog.md`, or from
+  `## Unreleased` if there is none.
+- **Release commits are empty** (`git commit --allow-empty`), so the message
+  describes the whole version and not one change. Everything else goes in ordinary
+  commits with the usual subject style: before it, one that renames
+  `## Unreleased` to the version (`changelog: prepare 0A`); after it, one that adds
+  a new `## Unreleased` and sets `KERNEL_VERSION` to the next version. Ask the
+  user if it is not clear which version is next.
+- `python3 tools/release.py check <version>` and `make dist` try it locally. The
+  whole procedure is in `docs/src/build/releases.md`.
 
 ## Rules from user
 

@@ -257,6 +257,10 @@
           "Testing"
         ],
         [
+          "build/releases",
+          "Versions and Releases"
+        ],
+        [
           "debugging/overview",
           "Debugging"
         ],

@@ -1,0 +1,90 @@
+# Publishes a release for every pushed commit whose subject starts with
+# "<version> - ". See docs/src/build/releases.md.
+name: Release
+
+on:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  find:
+    name: Find release commits
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.find.outputs.releases }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find release commits
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          released=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          releases=$(python3 tools/release.py find "$GITHUB_EVENT_PATH" --released "$released")
+          echo "$releases"
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Release ${{ matrix.release.version }}
+    needs: find
+    if: needs.find.outputs.releases != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        release: ${{ fromJSON(needs.find.outputs.releases) }}
+    # Commit subjects are untrusted text: they reach the shell only through
+    # these variables, never through an expression inside a script.
+    env:
+      VERSION: ${{ matrix.release.version }}
+      SHA: ${{ matrix.release.sha }}
+      TITLE: ${{ matrix.release.title }}
+      PRERELEASE: ${{ matrix.release.prerelease }}
+    steps:
+      - name: Checkout the release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.release.sha }}
+
+      - name: Check the version, changelog and tag
+        run: |
+          python3 tools/release.py check "$VERSION"
+          python3 tools/release.py notes "$VERSION" | tee "$RUNNER_TEMP/notes.md"
+          tagged=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | tail -n 1 | cut -f 1)
+          if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
+            echo "::error::tag $VERSION already exists at $tagged, not at $SHA"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm qemu-system-x86 python3 xz-utils
+
+      - name: Build and run checks
+        run: make check
+
+      - name: Package
+        run: make dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$VERSION" "build/fr-os-$VERSION.tar.xz" \
+            --target "$SHA" \
+            --title "$TITLE" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --prerelease="$PRERELEASE"

@@ -25,6 +25,14 @@ the bootloader and the firmware are still fine. The kernel's banner and its pani
 path therefore print **Fr Core**, not Fr OS. `KERNEL_VERSION_STRING` is
 `FR_CORE_NAME " " KERNEL_VERSION`.
 
+## Versions
+
+A version is a number and a letter: the number is the major version and the
+letter is the minor or patch version. `0A` is the first alpha and `1A` will be
+the first full version. Changes are listed in [changelog.md](changelog.md), and
+[releases](https://github.com/Omena0/fr-os/releases) contain ready-made disk
+images. See [Versions and Releases](docs/src/build/releases.md).
+
 ## Running your own executables
 
 1. Build the project with `make -j$(nproc)`
