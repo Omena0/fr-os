@@ -271,7 +271,6 @@ struct sig_resume {
     u64 rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11, rip, rflags, rsp;
 };
 
-struct pipe;
 struct vfs_dentry;
 
 struct task {
@@ -379,11 +378,6 @@ struct task {
 
     /* --- files ------------------------------------------------------------ */
     struct fd_table *fdtable;
-    /* One active blocking pipe operation per task. */
-    spinlock_t pipe_wait_lock;
-    struct list_head pipe_wait_node;
-    struct pipe *pipe_wait_pipe;
-    u8 pipe_wait_kind;
     struct cred cred;
     /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
      * fork/clone. Reported and validated; not enforced yet. */
@@ -395,6 +389,10 @@ struct task {
     struct sig_process *process;
     struct sig_queue sig_queue;     /* sent to this thread alone */
     u64 sig_mask;
+    /* While a call such as ppoll waits with a mask of its own: what sig_mask goes
+     * back to. See signal_wait_mask_begin(). */
+    u64 sig_mask_saved;
+    bool sig_mask_temporary;
     /* Alternate signal stack (sigaltstack). Zeroed by task_alloc: the default
      * is "no alternate stack". SS_ONSTACK in ss_flags records that the task is
      * currently executing a handler on it. */

@@ -19,6 +19,7 @@
 #include <interrupt.h>
 #include <signals.h>
 #include <syscall.h>
+#include <waitqueue.h>
 #include <uapi/errno.h>
 #include <uapi/signal.h>
 
@@ -658,7 +659,8 @@ static void sig_setup_frame(struct task *t, int sig,
     s.rip = *r->rip;
     s.rflags = *r->rflags;
     s.rsp = *r->rsp;
-    s.blocked = t->sig_mask;
+    s.blocked = t->sig_mask_temporary ? t->sig_mask_saved : t->sig_mask;
+    t->sig_mask_temporary = false;
 
     /* The handler is entered as if called: its return address (the restorer)
      * sits at entry_sp, and entry_sp + 8 is the saved context. */
@@ -719,6 +721,50 @@ bool signal_interrupted(void)
     }
 }
 
+static void wait_mask_restore(struct task *t)
+{
+    if (t->sig_mask_temporary)
+        t->sig_mask = t->sig_mask_saved;
+    t->sig_mask_temporary = false;
+}
+
+long signal_wait_mask_begin(u64 umask, u64 sigsetsize)
+{
+    struct task *t = current_task();
+    u64 mask;
+
+    if (!umask)
+        return 0;
+    if (sigsetsize != sizeof(mask))
+        return -EINVAL;
+    if (copy_from_user(&mask, umask, sizeof(mask)) < 0)
+        return -EFAULT;
+    t->sig_mask_saved = t->sig_mask;
+    t->sig_mask_temporary = true;
+    t->sig_mask = mask & ~SIG_UNBLOCKABLE;
+    return 0;
+}
+
+long signal_wait_mask_end(long result)
+{
+    if (result != -EINTR)
+        wait_mask_restore(current_task());
+    return result;
+}
+
+long sys_rt_sigsuspend(u64 umask, u64 sigsetsize)
+{
+    struct waiter waiter;
+    long rc = umask ? signal_wait_mask_begin(umask, sigsetsize) : -EFAULT;
+
+    if (rc < 0)
+        return rc;
+    waiter_init(&waiter);
+    while (!signal_interrupted())
+        waiter_sleep(&waiter, WAIT_FOREVER);
+    return signal_wait_mask_end(-EINTR);
+}
+
 bool signal_is_discarded(const struct task *t, int sig)
 {
     return (t->sig_mask & SIG_BIT(sig)) ||
@@ -741,6 +787,11 @@ static bool signal_deliver(struct sig_regs *r)
         if (must_die(t))
             task_exit_current(t->process->exit_code);
         sig = sig_next(t);
+        if (!sig && t->sig_mask_temporary) {
+            /* The wait has ended without a handler. */
+            wait_mask_restore(t);
+            continue;
+        }
         if (!sig) {
             if (r->restart)
                 sig_restart_call(r);

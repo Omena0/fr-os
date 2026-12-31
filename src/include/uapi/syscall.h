@@ -157,6 +157,8 @@
 #define SYS_fsync        111u
 #define SYS_fdatasync    112u
 #define SYS_sync         113u
+#define SYS_epoll_pwait  114u
+#define SYS_pselect      115u
 
 /* access(2) mode bits. */
 #define F_OK    0
@@ -166,9 +168,9 @@
 
 /* poll(2). */
 struct pollfd {
-    int32_t  fd;
-    uint16_t events;
-    uint16_t revents;
+    int   fd;
+    short events;
+    short revents;
 };
 
 #define POLLIN    0x001
@@ -177,6 +179,11 @@ struct pollfd {
 #define POLLERR   0x008
 #define POLLHUP   0x010
 #define POLLNVAL  0x020
+#define POLLRDNORM 0x040
+#define POLLRDBAND 0x080
+#define POLLWRNORM 0x100
+#define POLLWRBAND 0x200
+#define POLLRDHUP  0x2000
 
 /* select(2): a fixed-size fd bitmap (1024 descriptors fits one page in user
  * space and keeps the copy to the kernel to a single page). */
@@ -203,15 +210,37 @@ typedef struct {
 #define EPOLLOUT  POLLOUT
 #define EPOLLERR  POLLERR
 #define EPOLLHUP  POLLHUP
+#define EPOLLRDNORM POLLRDNORM
+#define EPOLLRDBAND POLLRDBAND
+#define EPOLLWRNORM POLLWRNORM
+#define EPOLLWRBAND POLLWRBAND
+#define EPOLLRDHUP  POLLRDHUP
+
+/* How to report, rather than what. EPOLLWAKEUP and EPOLLEXCLUSIVE are hints that are
+ * accepted and have no effect. */
+#define EPOLLEXCLUSIVE (1u << 28)
+#define EPOLLWAKEUP    (1u << 29)
+#define EPOLLONESHOT   (1u << 30)
+#define EPOLLET        (1u << 31)
+
+#define EPOLL_CLOEXEC  O_CLOEXEC
 
 #define EPOLL_CTL_ADD 1
-#define EPOLL_CTL_MOD 2
-#define EPOLL_CTL_DEL 3
+#define EPOLL_CTL_DEL 2
+#define EPOLL_CTL_MOD 3
 
+typedef union epoll_data {
+    void    *ptr;
+    int      fd;
+    uint32_t u32;
+    uint64_t u64;
+} epoll_data_t;
+
+/* Packed as on Linux x86-64. */
 struct epoll_event {
-    uint32_t events;
-    uint64_t data;
-};
+    uint32_t     events;
+    epoll_data_t data;
+} __attribute__((packed));
 
 /* Vectored I/O (readv/writev). */
 struct iovec {
@@ -246,8 +275,9 @@ struct iovec {
 #define SYS_timerfd_settime 137u
 #define SYS_timerfd_gettime 138u
 #define SYS_signalfd4     139u
-/* A process call; its own range (0-31) is full. */
+/* Process calls; their own range (0-31) is full. */
 #define SYS_waitid        140u
+#define SYS_rt_sigsuspend 141u
 
 /* Sockets. */
 #define SYS_socket      160u

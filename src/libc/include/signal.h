@@ -23,6 +23,7 @@ typedef void (*sighandler_t)(int);
 
 /* The standard name; the kernel ABI only has the struct tag. */
 typedef struct siginfo_t siginfo_t;
+typedef int sig_atomic_t;
 
 struct sigaction {
     union {
@@ -37,6 +38,7 @@ struct sigaction {
 int sigaction(int sig, const struct sigaction *act, struct sigaction *oact);
 int sigprocmask(int how, const sigset_t *set, sigset_t *oset);
 int sigpending(sigset_t *set);
+int sigsuspend(const sigset_t *mask);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);

@@ -169,6 +169,10 @@ void sched_wake(struct task *t);
  * rescan before the stop is visible and lose the wakeup). */
 void sched_wake_nopreempt(struct task *t);
 
+/* Give the CPU to a task that outranks the current one, if there is one. For after
+ * a sched_wake() under a spinlock, which cannot switch. */
+void sched_preempt_if_outranked(void);
+
 /* Put a fresh or reparented task on a run queue. */
 void sched_add(struct task *t);
 

@@ -151,10 +151,6 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     list_init(&t->rq_node);
     list_init(&t->sleep_node);
     list_init(&t->futex_node);
-    spinlock_init(&t->pipe_wait_lock);
-    list_init(&t->pipe_wait_node);
-    t->pipe_wait_pipe = NULL;
-    t->pipe_wait_kind = 0;
     list_init(&t->sibling);
     list_init(&t->children);
     list_init(&t->all_node);

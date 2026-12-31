@@ -15,7 +15,9 @@
 #ifndef KTIME_H
 #define KTIME_H
 
+#include <stdbool.h>
 #include <types.h>
+#include <uapi/syscall.h>
 
 /* Capture the RTC and the clocksource origin. Call once, after the timer is
  * running and before user space needs the time. */
@@ -27,5 +29,15 @@ u64 ktime_mono_ns(void);
 /* Seconds since the Unix epoch, with nanosecond resolution. Falls back to
  * uptime if the RTC could not be read. */
 u64 ktime_realtime_ns(void);
+
+/* ktime_mono_ns() plus `ns`, or the highest value if that is too far off. */
+u64 ktime_deadline(u64 ns);
+
+/* Convert a time from a program. False if a field is out of range. A time too long
+ * for the result becomes the highest value. */
+bool timespec_to_ns(const struct timespec *ts, u64 *ns);
+bool timeval_to_ns(const struct timeval *tv, u64 *ns);
+struct timespec ns_to_timespec(u64 ns);
+struct timeval ns_to_timeval(u64 ns);
 
 #endif

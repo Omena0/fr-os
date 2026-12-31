@@ -11,6 +11,7 @@
 extern int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct kernel_sigaction *oact);
 extern int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset);
 extern int sys_rt_sigpending(sigset_t *set);
+extern int sys_rt_sigsuspend(const sigset_t *mask);
 extern int sys_kill(pid_t pid, int sig);
 extern int sys_tkill(pid_t tid, int sig);
 extern int sys_sigaltstack(const stack_t *ss, stack_t *oss);
@@ -63,6 +64,11 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *oset)
 int sigpending(sigset_t *set)
 {
     return sys_rt_sigpending(set);
+}
+
+int sigsuspend(const sigset_t *mask)
+{
+    return sys_rt_sigsuspend(mask);
 }
 
 int sigemptyset(sigset_t *set)

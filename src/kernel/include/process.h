@@ -24,14 +24,16 @@
 
 struct task;
 struct vfs_dentry;
+struct poll_table;
 
 struct file_ops {
     ssize_t (*read)(struct file *f, void *buf, size_t count);
     ssize_t (*write)(struct file *f, const void *buf, size_t count);
     long (*ioctl)(struct file *f, unsigned long request, void *arg);
-    /* Readiness for poll(2): return the requested POLL* bits that are ready
-     * now. NULL means the file is always readable and writable. */
-    u16 (*poll)(struct file *f, u16 events);
+    /* What the file is ready for now, as POLL* bits. Calls poll_wait() (poll.h)
+     * with the queue that is woken when that may change. NULL means the file is
+     * always readable and writable. */
+    u32 (*poll)(struct file *f, struct poll_table *table);
     int (*stat)(struct file *f, struct kstat *st);
     /* One directory entry per call; NULL means ENOTDIR. */
     int (*readdir)(struct file *f, struct kdirent *out, size_t cap);
@@ -47,8 +49,12 @@ struct file {
     void *private;        /* the backing object: console, pipe, inode */
     struct vfs_dentry *dentry;  /* path this file was opened through (VFS) */
     struct list_head all_node;   /* on the global open-file list */
+    struct list_head watchers;   /* epoll instances that watch it (epoll.c) */
     u32 ino;
 };
+
+/* The most that read(2) and write(2) ask of a file at once. */
+#define IO_CHUNK PAGE_SIZE
 
 struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags);
 void file_get(struct file *f);
@@ -64,7 +70,10 @@ struct fd_table *fd_table_create(void);
 void fd_table_get(struct fd_table *table);
 void fd_table_put(struct fd_table *table);
 int fd_table_inherit(struct task *child, struct task *parent, bool share);
-int fd_install(struct task *t, struct file *f);
+int fd_install(struct task *t, struct file *f, u8 fd_flags);
+/* Open a descriptor of the current task on a new file. `flags` are the file's, and
+ * O_CLOEXEC. Takes over `private`: ops->release gets it if this fails. */
+long fd_create(const struct file_ops *ops, void *private, u32 flags);
 struct file *fd_get(struct task *t, int fd);
 int fd_close(struct task *t, int fd);
 int fd_get_flags(struct task *t, int fd, u8 *flags);

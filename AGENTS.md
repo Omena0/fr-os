@@ -41,7 +41,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/include/uapi/` - the userspace ABI, shared by kernel and libc:
   `syscall.h` (numbers and structs), `signal.h`, `sysinfo.h`, `errno.h`, ...
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `proc/` (syscalls, process,
-  fd, signals), `sched/` (scheduler, tasks), `mm/` (pmm, vmm, kmalloc),
+  fd, signals), `ipc/` (pipes, poll, epoll, event descriptors), `sched/`
+  (scheduler, tasks, wait queues, time), `mm/` (pmm, vmm, kmalloc),
   `console/` (tty, console, framebuffer), `fs/` (FrFS), `drivers/` (including
   `ata.c`), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
@@ -265,7 +266,8 @@ the process, and stays as a zombie until the last thread is gone.
 link-time assert, not a guideline. Keep roughly 16 KiB of headroom. Do not add
 large static per-CPU arrays. A 1.27 MiB magazine array was once the cause.
 
-**Sleeping and waking.** Any task may be woken for a reason it did not wait for, for
+**Sleeping and waking.** Wait with a wait queue (`waitqueue.h`, described in
+`docs/src/ipc/waiting.md`), not by sleeping in slices. Any task may be woken for a reason it did not wait for, for
 example by a child that exits. A blocking call has to check its own condition
 again after it wakes, and `signal_interrupted()` without holding a lock: that
 handles a stop on the spot, and is true when a signal has to end the call. Then

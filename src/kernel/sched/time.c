@@ -195,3 +195,45 @@ u64 ktime_realtime_ns(void)
 
     return rtc_valid ? realtime_base_ns + mono : mono;
 }
+
+#define NSEC_PER_SEC 1000000000ull
+
+u64 ktime_deadline(u64 ns)
+{
+    u64 now = ktime_mono_ns();
+
+    return ns > ~0ull - now ? ~0ull : now + ns;
+}
+
+static u64 seconds_to_ns(u64 sec, u64 ns)
+{
+    return sec >= ~0ull / NSEC_PER_SEC ? ~0ull : sec * NSEC_PER_SEC + ns;
+}
+
+bool timespec_to_ns(const struct timespec *ts, u64 *ns)
+{
+    if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000)
+        return false;
+    *ns = seconds_to_ns((u64)ts->tv_sec, (u64)ts->tv_nsec);
+    return true;
+}
+
+bool timeval_to_ns(const struct timeval *tv, u64 *ns)
+{
+    if (tv->tv_sec < 0 || tv->tv_usec < 0 || tv->tv_usec >= 1000000)
+        return false;
+    *ns = seconds_to_ns((u64)tv->tv_sec, (u64)tv->tv_usec * 1000);
+    return true;
+}
+
+struct timespec ns_to_timespec(u64 ns)
+{
+    return (struct timespec){ .tv_sec = (s64)(ns / NSEC_PER_SEC),
+                              .tv_nsec = (s64)(ns % NSEC_PER_SEC) };
+}
+
+struct timeval ns_to_timeval(u64 ns)
+{
+    return (struct timeval){ .tv_sec = (s64)(ns / NSEC_PER_SEC),
+                             .tv_usec = (s64)(ns % NSEC_PER_SEC / 1000) };
+}

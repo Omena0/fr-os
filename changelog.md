@@ -35,6 +35,19 @@
 - Signals, `SIGKILL` included, reach a program that is waiting for a pipe.
 - A large non-blocking read from a pipe returns the bytes that are there. It used to lose them and fail with `EAGAIN`.
 
+### Waiting for Descriptors
+
+- `poll`, `select` and `epoll` wake up as soon as something happens. They used to look again every 5 to 10 ms.
+- `epoll` supports `EPOLLET` and `EPOLLONESHOT`, forgets closed files, and can watch other instances. `struct epoll_event` has the usual layout, with a `data` union.
+- Added `pipe2`, `epoll_create`, `epoll_pwait`, `pselect`, `sigsuspend`, `eventfd`, `eventfd_read` and `eventfd_write`. `pause` works.
+- `ppoll` runs the handler of a signal that only its own mask lets in.
+- `select` counts every set bit, and fails with `EBADF` for a closed descriptor.
+- `poll`, `ppoll` and `select` without descriptors sleep for the given time. They used to return at once.
+- `epoll_wait` with a timeout of 0 reports what is ready. It used to report nothing.
+- `EFD_CLOEXEC` and `EPOLL_CLOEXEC` work.
+- `pread` and `pwrite` on a pipe or the terminal fail with `ESPIPE`.
+- `sleep` and `usleep` return early when a signal arrives, and `sleep` returns the time that was left.
+
 ### Processes
 
 - A process ends with its last thread, not with its main one, and `execve` ends the other threads.

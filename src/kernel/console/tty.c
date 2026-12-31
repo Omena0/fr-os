@@ -265,6 +265,8 @@ u64 tty_write_dropped(void)
  */
 static struct task *tty_waiter;
 
+struct wait_queue tty_input_queue = WAIT_QUEUE_INIT(tty_input_queue);
+
 /*
  * Canonical input state. Bytes are moved from the input ring into canon_buf by
  * the reader, under in_lock. canon_buf holds the editing line followed by
@@ -375,6 +377,7 @@ void tty_in_push(char c)
         sched_wake(wake);
         task_put(wake);
     }
+    wait_queue_wake(&tty_input_queue);
 
     /* No echo here: the line discipline does it when the byte is read, because
      * the console lock cannot be taken from an interrupt handler. */
@@ -927,6 +930,9 @@ void tty_termios_set(const struct termios *t, bool flush_input)
     if (flush_input)
         tty_flush_input();
     spinlock_unlock_irqrestore(&in_lock, flags);
+
+    /* The same input can be readable in one mode and not in the other. */
+    wait_queue_wake(&tty_input_queue);
 }
 
 void tty_init(void)

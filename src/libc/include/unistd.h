@@ -57,7 +57,7 @@ extern int    link(const char *oldpath, const char *newpath);
 extern int    symlink(const char *target, const char *linkpath);
 extern ssize_t readlink(const char *path, char *buf, size_t bufsiz);
 extern int    access(const char *pathname, int mode);
-extern int    sleep(unsigned int seconds);
+extern unsigned int sleep(unsigned int seconds);
 extern int    usleep(useconds_t usec);
 extern int    nanosleep(const struct timespec *req, struct timespec *rem);
 extern unsigned int alarm(unsigned int seconds);
@@ -81,6 +81,7 @@ extern int    dup(int oldfd);
 extern int    dup2(int oldfd, int newfd);
 extern int    dup3(int oldfd, int newfd, int flags);
 extern int    pipe(int pipefd[2]);
+extern int    pipe2(int pipefd[2], int flags);
 
 extern pid_t  fork(void);
 extern int    execve(const char *path, char *const argv[], char *const envp[]);

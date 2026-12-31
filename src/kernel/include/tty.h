@@ -7,6 +7,7 @@
 
 #include <types.h>
 #include <uapi/syscall.h>
+#include <waitqueue.h>
 
 /*
  * Screen ownership. While a process owns the screen, the console skips VGA and
@@ -65,6 +66,9 @@ u64 tty_read_dropped(void);
 
 /* Whether a read() would return right now without waiting. */
 bool tty_readable(void);
+
+/* Woken when that may have changed. */
+extern struct wait_queue tty_input_queue;
 
 /* Push one byte into the tty input ring, as if it had been typed. Callable from
  * interrupt context. */

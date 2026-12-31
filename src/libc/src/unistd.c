@@ -15,10 +15,10 @@
  * fork calls sys_fork (declared extern, kernel-side concurrent) and resets
  * allocator state in the child.
  * execve calls sys_execve (declared extern, defined in syscall.c).
- * sleep/usleep via sys_nanosleep with EINTR retry. pause is one nanosleep on
- * an effectively infinite request (documented simplification).
+ * sleep/usleep via sys_nanosleep; a signal ends them early, as in POSIX.
  */
 #include <unistd.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <errno.h>
@@ -55,6 +55,7 @@ extern int sys_sched_yield(void);
 extern int sys_clock_gettime(clockid_t clk_id, struct timespec *tp);
 extern int sys_nanosleep(const struct timespec *req, struct timespec *rem);
 extern int sys_pipe(int pipefd[2]);
+extern int sys_pipe2(int pipefd[2], int flags);
 extern void sys_exit_group(int status);
 extern int sys_fstat(int fd, void *st);  /* for isatty */
 extern int sys_ftruncate(int fd, long length);
@@ -223,6 +224,11 @@ int pipe(int pipefd[2])
     return sys_pipe(pipefd);
 }
 
+int pipe2(int pipefd[2], int flags)
+{
+    return sys_pipe2(pipefd, flags);
+}
+
 /* --------------------------- process management ---------------------------- */
 
 pid_t getpid(void)
@@ -377,28 +383,23 @@ void _exit(int status)
  * question cannot be answered by reading rem afterwards -- that read an
  * uninitialised stack frame. It is answered by whether nanosleep returned 0.
  */
-int sleep(unsigned int seconds)
+/* Returns the seconds that were left when a signal ended the sleep, rounded up so
+ * that an interrupted sleep does not look like a complete one. */
+unsigned int sleep(unsigned int seconds)
 {
     struct timespec req = { .tv_sec = seconds, .tv_nsec = 0 };
     struct timespec rem = { .tv_sec = 0, .tv_nsec = 0 };
 
-    while (nanosleep(&req, &rem) == -1) {
-        if (__errno != EINTR)
-            break;
-        req = rem;
-    }
-    return (int)rem.tv_sec;
+    if (nanosleep(&req, &rem) == 0)
+        return 0;
+    return (unsigned int)rem.tv_sec + (rem.tv_nsec != 0);
 }
 
 int usleep(useconds_t usec)
 {
     struct timespec req = { .tv_sec = usec / 1000000, .tv_nsec = (usec % 1000000) * 1000 };
-    struct timespec rem = { .tv_sec = 0, .tv_nsec = 0 };
 
-    while (nanosleep(&req, &rem) == -1 && __errno == EINTR) {
-        req = rem;
-    }
-    return 0;
+    return nanosleep(&req, NULL);
 }
 
 unsigned int alarm(unsigned int seconds)
@@ -410,10 +411,11 @@ unsigned int alarm(unsigned int seconds)
 
 int pause(void)
 {
-    /* Simplified: sleep forever. Real implementation would wait for a signal. */
-    struct timespec req = { .tv_sec = 0x7FFFFFFF, .tv_nsec = 0 };
-    nanosleep(&req, NULL);
-    return -1;  /* Never reached unless interrupted */
+    sigset_t mask;
+
+    if (sigprocmask(SIG_SETMASK, NULL, &mask) < 0)
+        return -1;
+    return sigsuspend(&mask);
 }
 
 /* -------------------------------- sysconf ---------------------------------- */

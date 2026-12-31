@@ -9,6 +9,7 @@ The IPC (Inter-Process Communication) subsystem provides mechanisms for processe
 | Mechanism | Description | Document |
 |---|---|---|
 | Anonymous pipes | Unidirectional byte stream between related processes | [pipes.md](pipes.md) |
+| Event waiting | `poll`, `select`, `epoll` and `eventfd` | [waiting.md](waiting.md) |
 | Named pipes (FIFOs) | Unidirectional byte stream accessible by name on the filesystem | [pipes.md](pipes.md) |
 | POSIX shared memory | Read/write memory region shared between processes | [shared-memory.md](shared-memory.md) |
 | POSIX semaphores | Counting semaphores for synchronization | [synchronization-primitives.md](synchronization-primitives.md) |

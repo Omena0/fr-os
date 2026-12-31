@@ -110,6 +110,18 @@ bool signal_has_unblocked_action(const struct task *t);
  */
 bool signal_interrupted(void);
 
+/*
+ * Let a call wait with a signal mask of its own. signal_wait_mask_begin() installs the
+ * mask at `umask`, or does nothing if that is 0, and signal_wait_mask_end() is given
+ * the result of the wait and returns it. After -EINTR the mask stays in place until
+ * the signal has been delivered, because the old one may block it.
+ */
+long signal_wait_mask_begin(u64 umask, u64 sigsetsize);
+long signal_wait_mask_end(long result);
+
+/* Wait for a signal with the mask at `umask`. Always returns an error. */
+long sys_rt_sigsuspend(u64 umask, u64 sigsetsize);
+
 /* Never seen by a program: becomes -EINTR, or a repeat of the call if the
  * handler has SA_RESTART. */
 #define ERESTARTSYS 512

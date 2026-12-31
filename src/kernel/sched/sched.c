@@ -1157,6 +1157,23 @@ void sched_wake_nopreempt(struct task *t)
     sched_wake_task(t, false);
 }
 
+void sched_preempt_if_outranked(void)
+{
+    struct runqueue *rq = sched_runqueues[this_cpu_id()];
+    bool outranked;
+    u64 flags;
+
+    if (!rq)
+        return;
+    flags = spinlock_irqsave(&rq->lock);
+    outranked = cpu_started[this_cpu_id()] && rq->current &&
+                !__atomic_load_n(&rq->current->detached, __ATOMIC_ACQUIRE) &&
+                rq_has_higher_locked(rq, rq->current);
+    spinlock_unlock_irqrestore(&rq->lock, flags);
+    if (outranked)
+        schedule();
+}
+
 void sched_interrupt_sleep(struct task *t)
 {
     u32 cpu;

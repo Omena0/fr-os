@@ -1,21 +1,20 @@
 # IPC Syscalls
 
-## Syscall Table: IPC and Signals (Numbers 128–139)
+## Syscall Table: IPC and Events (Numbers 128–159)
+
+The range also holds audio calls and a few process calls that no longer fit in 0–31. `src/include/uapi/syscall.h` has all numbers.
 
 | Number | Name | Signature | Description |
 |---|---|---|---|
 | 128 | `sys_pipe` | `int sys_pipe(int fds[2])` | Create anonymous pipe. `fds[0]` = read end, `fds[1]` = write end. |
-| 129 | `sys_pipe2` | `int sys_pipe2(int fds[2], int flags)` | Like `pipe` but with `O_CLOEXEC | O_NONBLOCK` flags. |
-| 130 | `sys_shm_open` | `int sys_shm_open(const char *name, int flags, mode_t mode)` | Open/create POSIX shared memory object. |
-| 131 | `sys_shm_unlink` | `int sys_shm_unlink(const char *name)` | Remove a POSIX shared memory object name. |
-| 132 | `sys_sem_open` | `int sys_sem_open(const char *name, int flags, mode_t mode, uint32_t value)` | Open/create POSIX named semaphore. Returns fd. |
-| 133 | `sys_sem_post` | `int sys_sem_post(int semfd)` | Increment semaphore. Wake one waiter. |
-| 134 | `sys_sem_wait` | `int sys_sem_wait(int semfd)` | Decrement semaphore. Block if zero. |
-| 135 | `sys_sem_trywait` | `int sys_sem_trywait(int semfd)` | Decrement if > 0, else return `EAGAIN`. |
-| 136 | `sys_futex` | `int sys_futex(uint32_t *uaddr, int op, uint32_t val, const struct timespec *timeout, uint32_t *uaddr2, uint32_t val3)` | Fast userspace mutex primitive. |
-| 137 | `sys_rt_sigaction` | `int sys_rt_sigaction(int sig, const struct sigaction *act, struct sigaction *oact, size_t sigsetsize)` | Set signal handler. |
-| 138 | `sys_rt_sigprocmask` | `int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset, size_t sigsetsize)` | Modify signal mask. |
-| 139 | `sys_rt_sigsuspend` | `int sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)` | Replace signal mask and wait for signal. |
+| 129 | `sys_pipe2` | `int sys_pipe2(int fds[2], int flags)` | Like `pipe`, with `O_CLOEXEC` and `O_NONBLOCK`. |
+| 130 | `sys_futex` | `int sys_futex(uint32_t *uaddr, int op, uint32_t val, const struct timespec *timeout, uint32_t *uaddr2, uint32_t val3)` | Fast userspace mutex primitive. |
+| 134 | `sys_rt_sigqueueinfo` | `int sys_rt_sigqueueinfo(pid_t pid, int sig, const siginfo_t *info)` | Send a signal with a value. |
+| 135 | `sys_eventfd2` | `int sys_eventfd2(unsigned int initval, int flags)` | A counter behind a descriptor. |
+| 140 | `sys_waitid` | `int sys_waitid(idtype_t type, id_t id, siginfo_t *info, int options)` | Wait for a child. |
+| 141 | `sys_rt_sigsuspend` | `int sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)` | Replace the signal mask and wait for a signal. |
+
+POSIX shared memory, semaphores and message queues are not implemented.
 
 ## `sys_futex` Operations
 
@@ -71,6 +70,7 @@ Signals `SIGKILL` and `SIGSTOP` cannot be blocked.
 
 - [overview.md](overview.md)
 - [ipc/pipes.md](../ipc/pipes.md)
+- [ipc/waiting.md](../ipc/waiting.md)
 - [ipc/shared-memory.md](../ipc/shared-memory.md)
 - [ipc/synchronization-primitives.md](../ipc/synchronization-primitives.md)
 - [ipc/signals.md](../ipc/signals.md)

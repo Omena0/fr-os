@@ -104,7 +104,7 @@ static int setup_console_fds(struct task *t)
 
         if (!f)
             return -ENOMEM;
-        int fd = fd_install(t, f);
+        int fd = fd_install(t, f, 0);
         if (fd < 0) {
             file_put(f);
             return fd;

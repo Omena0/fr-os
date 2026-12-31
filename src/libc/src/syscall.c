@@ -359,6 +359,33 @@ int sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
                                   maxevents, timeout));
 }
 
+int sys_epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
+                    int timeout, const sigset_t *sigmask, size_t sigsetsize)
+{
+    return (int)check0(__syscall6(SYS_epoll_pwait, epfd, (long)events,
+                                  maxevents, timeout, (long)sigmask,
+                                  (long)sigsetsize));
+}
+
+int sys_pselect(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
+                const struct timespec *timeout, const sigset_t *sigmask)
+{
+    return (int)check0(__syscall6(SYS_pselect, nfds, (long)readfds,
+                                  (long)writefds, (long)exceptfds,
+                                  (long)timeout, (long)sigmask));
+}
+
+int sys_eventfd2(unsigned int initval, int flags)
+{
+    return (int)check0(__syscall2(SYS_eventfd2, initval, flags));
+}
+
+int sys_rt_sigsuspend(const sigset_t *mask)
+{
+    return (int)check0(__syscall2(SYS_rt_sigsuspend, (long)mask,
+                                  sizeof(*mask)));
+}
+
 int sys_kill(pid_t pid, int sig)
 {
     return (int)check0(__syscall2(SYS_kill, pid, sig));
@@ -461,6 +488,11 @@ int sys_nanosleep(const struct timespec *req, struct timespec *rem)
 int sys_pipe(int pipefd[2])
 {
     return (int)check0(__syscall1(SYS_pipe, (long)pipefd));
+}
+
+int sys_pipe2(int pipefd[2], int flags)
+{
+    return (int)check0(__syscall2(SYS_pipe2, (long)pipefd, flags));
 }
 
 /*

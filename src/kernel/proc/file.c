@@ -2,14 +2,13 @@
  * file.c — file objects, the console file, and the per-process descriptor
  * table.
  *
- * There is no filesystem yet; this is the whole VFS-shaped surface. A `struct
- * file` is a reference-counted open object with an operations table, and a task
- * holds an array of pointers to them. The console is the only device, exposed
- * as fds 0/1/2 for every process.
+ * A `struct file` is a reference-counted open object with an operations table, and
+ * a task holds an array of pointers to them. The console is exposed as fds 0/1/2
+ * for every process. Files on a filesystem come from fs/, and pipes and the event
+ * descriptors from their own files next to this one.
  *
  * Kept separate from the process lifecycle: descriptor and file lifetimes are
- * a reusable component (a future filesystem or device driver plugs into the
- * same ops table), while fork/exec/wait are process policy.
+ * a reusable component, while fork/exec/wait are process policy.
  */
 #include <stdbool.h>
 #include <types.h>
@@ -17,6 +16,7 @@
 #include <spinlock.h>
 #include <kstring.h>
 #include <task.h>
+#include <poll.h>
 #include <process.h>
 #include <vmm.h>
 #include <tty.h>
@@ -42,10 +42,11 @@ struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags)
     f->f_pos = 0;
     spinlock_init(&f->pos_lock);
     refcount_set(&f->refs, 1);
-    /* A synthetic inode. There is no filesystem yet, so the number only has
-     * to be stable and distinct per open object, which the address is. */
+    /* A synthetic inode number, for files that no filesystem gives one. It only
+     * has to be stable and distinct per open object, which the address is. */
     f->ino = (u32)(((u64)f >> 4) & 0xffffff);
     list_init(&f->all_node);
+    list_init(&f->watchers);
 
     u64 flags_saved = spinlock_irqsave(&file_lock);
 
@@ -67,6 +68,8 @@ void file_put(struct file *f)
     if (!refcount_dec_and_test(&f->refs))
         return;
 
+    if (!list_empty(&f->watchers))
+        epoll_forget_file(f);
     if (f->ops && f->ops->release)
         f->ops->release(f);
 
@@ -168,7 +171,7 @@ int fd_table_inherit(struct task *child, struct task *parent, bool share)
     return 0;
 }
 
-int fd_install(struct task *t, struct file *f)
+int fd_install(struct task *t, struct file *f, u8 fd_flags)
 {
     struct fd_table *table;
     int result = -EMFILE;
@@ -181,12 +184,29 @@ int fd_install(struct task *t, struct file *f)
         if (table->files[i])
             continue;
         table->files[i] = f; /* transfers the caller's reference */
-        table->flags[i] = 0;
+        table->flags[i] = fd_flags;
         result = (int)i;
         break;
     }
     spinlock_unlock_irqrestore(&table->lock, flags);
     return result;
+}
+
+long fd_create(const struct file_ops *ops, void *private, u32 flags)
+{
+    struct file *f = file_alloc(ops, private, flags & ~(u32)O_CLOEXEC);
+    int fd;
+
+    if (!f) {
+        struct file unopened = { .ops = ops, .private = private };
+
+        ops->release(&unopened);
+        return -ENOMEM;
+    }
+    fd = fd_install(current_task(), f, flags & O_CLOEXEC ? FD_CLOEXEC : 0);
+    if (fd < 0)
+        file_put(f);
+    return fd;
 }
 
 struct file *fd_get(struct task *t, int fd)
@@ -481,17 +501,12 @@ static int cons_file_release(struct file *f)
     return 0;
 }
 
-static u16 console_poll_op(struct file *f, u16 events)
+static u32 console_poll_op(struct file *f, struct poll_table *table)
 {
-    u16 revents = 0;
-
     (void)f;
-    if ((events & POLLIN) && tty_readable())
-        revents |= POLLIN;
+    poll_wait(table, &tty_input_queue);
     /* Writes never block: tty_write buffers what fits and drains at once. */
-    if (events & POLLOUT)
-        revents |= POLLOUT;
-    return revents;
+    return POLL_WRITABLE | (tty_readable() ? POLL_READABLE : 0);
 }
 
 static int console_stat_op(struct file *f, struct kstat *st)

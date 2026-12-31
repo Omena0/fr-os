@@ -16,18 +16,16 @@ Pipes provide a unidirectional byte stream between two processes. They are the s
 Each pipe has a kernel-allocated ring buffer:
 
 ```c
-#define PIPE_BUFFER_SIZE (64 * 1024)   // 64 KB default
-
 struct pipe {
-    uint8_t     buf[PIPE_BUFFER_SIZE]; // ring buffer data
-    uint32_t    head;                  // write position
-    uint32_t    tail;                  // read position
-    uint32_t    count;                 // bytes currently in buffer
-    atomic_t    readers;               // number of open read ends
-    atomic_t    writers;               // number of open write ends
-    spinlock_t  lock;                  // protects head/tail/count
-    wait_queue_t reader_wait;          // waiting readers (blocked on empty)
-    wait_queue_t writer_wait;          // waiting writers (blocked on full)
+    spinlock_t lock;
+    u8 *buf;                    /* a ring of PIPE_CAPACITY (64 KiB) bytes */
+    u32 head;                   /* the next byte to read */
+    u32 count;
+    bool read_closed;
+    bool write_closed;
+    refcount_t refs;            /* one for each end */
+    struct wait_queue readable; /* there is more to read, or no writer */
+    struct wait_queue writable; /* there is more room, or no reader */
 };
 ```
 
@@ -37,9 +35,9 @@ struct pipe {
 
 1. Acquire pipe lock.
 2. If there is no reader: fail with `EPIPE` and raise `SIGPIPE`, even when there is space.
-3. Take the data in pieces of at most `PIPE_BUF` bytes. If the next piece fits: copy it whole into the ring buffer at `head`. Advance `head`. Increment `count`. Release lock.
-4. If it does not fit: release lock. Block on `writer_wait` until there is space for all of it. With `O_NONBLOCK`, return `EAGAIN`, or the bytes written so far.
-5. Wake any sleeping readers (`reader_wait`).
+3. Take the data in pieces of at most `PIPE_BUF` bytes. If the next piece fits: copy it whole into the ring buffer after the last byte. Increment `count`. Release lock.
+4. If it does not fit: release lock. Block on `writable` until there is space for all of it. With `O_NONBLOCK`, return `EAGAIN`, or the bytes written so far.
+5. Wake any sleeping readers (`readable`).
 6. Return bytes written.
 
 `poll` reports `POLLOUT` when `PIPE_BUF` bytes fit.
@@ -51,11 +49,11 @@ struct pipe {
 `read(read_fd, buf, len)`:
 
 1. Acquire pipe lock.
-2. If `count > 0`: copy `min(len, count)` bytes from `tail`. Advance `tail`. Decrement `count`. Release lock.
+2. If `count > 0`: copy `min(len, count)` bytes from `head`. Advance `head`. Decrement `count`. Release lock.
 3. If pipe is empty:
    - If no writers (write end closed): return 0 (EOF).
-   - Else: release lock. Block on `reader_wait`.
-4. Wake any sleeping writers (`writer_wait`).
+   - Else: release lock. Block on `readable`.
+4. Wake any sleeping writers (`writable`).
 5. Return bytes read.
 
 ## End-of-File and SIGPIPE
