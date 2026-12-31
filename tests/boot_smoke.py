@@ -522,7 +522,12 @@ def direct_children(pid):
 
 
 def find_qemu(run_sh_pid):
-    for child in direct_children(run_sh_pid):
+    """The pid of the QEMU that run.sh started, or None.
+
+    Without RUN_TIMEOUT run.sh execs QEMU, which then has run.sh's own pid; with
+    it, QEMU is a child.
+    """
+    for child in [run_sh_pid, *direct_children(run_sh_pid)]:
         try:
             with open("/proc/%d/comm" % child) as fh:
                 if fh.read().startswith("qemu"):
