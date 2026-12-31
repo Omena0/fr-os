@@ -52,6 +52,32 @@ struct input_event {
 };
 ```
 
+## Terminal Input Modes
+
+Status: implemented in `src/kernel/console/tty.c` for the console. Keyboard and COM1 bytes go into one input ring, and `read(2)` on the terminal processes them as its termios say (`TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF`). Unlisted flags are stored and reported, but have no effect.
+
+| Flag | Effect |
+|---|---|
+| `ICANON` | A read returns one line. `VERASE` and `VKILL` edit it, `VEOF` ends it, and on an empty line `VEOF` is end of file |
+| `ICRNL` | Carriage return becomes newline, in both modes |
+| `ISIG` | `VINTR`, `VQUIT` and `VSUSP` signal the foreground process group and are not data |
+| `ECHO`, `ECHOE`, `ECHOK` | Input is echoed when it is read, not when it is typed |
+
+Without `ICANON`, `c_cc[VMIN]` and `c_cc[VTIME]` (in tenths of a second) decide when a read returns:
+
+| `VMIN` | `VTIME` | The read returns |
+|---|---|---|
+| > 0 | 0 | when `VMIN` bytes have arrived |
+| > 0 | > 0 | the same, or when `VTIME` passes after a byte with no other one |
+| 0 | > 0 | at the first byte, or with 0 after `VTIME` |
+| 0 | 0 | at once, with 0 if there is no input |
+
+With `O_NONBLOCK`, a read that would wait returns `EAGAIN`. `poll(2)` reports the terminal as readable when a read would return without waiting.
+
+`TIOCSTI` puts one byte into the input ring, as if it had been typed. The runtime tests use it as their keyboard.
+
+Known limits: input is processed by whoever reads or polls the terminal, so `^C` does not reach a program that does neither. There is one set of attributes for the whole console, and nothing restores them when a program exits.
+
 ## Userspace Input Driver
 
 The userspace input driver process (`/usr/lib/drivers/input_drv`):

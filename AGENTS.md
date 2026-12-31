@@ -178,7 +178,10 @@ you claim a kernel change works, run it and read the output.
   `python3 tools/ownership.py check <file> --agent <name>`. Claim it with `claim`
   and release it with `release` when you finish. Claims expire after 3 hours.
   `view` lists current claims. A stale claim blocks other work, so release yours.
-- Report things you find outside your scope. Do not silently fix them.
+- **Maintain what you touch.** If you find a bug, fix it, in its own commit when it
+  is not part of the work at hand. If you edit a file and see bad or outdated code
+  or comments in it, clean them up at the same time. Say what you fixed; never do
+  it silently.
 - Do not hide failures with defaults that avoid the bug. Find the cause.
 - Say what you verified and what you did not. "Built" and "booted" and "tested"
   are three different claims.
@@ -297,7 +300,9 @@ offsets, not all of them.
   group exit first: a preempted thread can be torn down while it holds one.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- The tty ignores `VMIN`/`VTIME`, and applies `ICRNL` only in canonical mode.
+- Terminal signal characters (`^C`) are recognised when someone reads or polls the
+  terminal, not when they are typed. A program that does neither cannot be
+  interrupted.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
 - The guest's serial output occasionally repeats one character (seen as
   `prrogram`, `exiteed`, `Helllo, World!`). It is intermittent, appears in libc

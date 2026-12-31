@@ -25,6 +25,10 @@ typedef int64_t  s64;
 typedef uint64_t phys_addr_t;
 typedef uint64_t virt_addr_t;
 
+/* The POSIX scalar types: a byte count or -errno, and a file offset. */
+typedef s64 ssize_t;
+typedef s64 off_t;
+
 /* Size_t for kernel-internal allocation arithmetic. */
 typedef size_t   ksize_t;
 

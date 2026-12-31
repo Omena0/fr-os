@@ -3,6 +3,16 @@
 
 ## Unreleased
 
+### Terminal
+
+- Reads outside canonical mode follow `VMIN` and `VTIME`, so programs can wait for a number of bytes or give up after a time.
+- `ICRNL` also works outside canonical mode.
+- A canonical read returns one line at a time, also when several are waiting.
+- `poll`, `select` and `epoll` see a finished line in canonical mode before anything has read it.
+- A read with `O_NONBLOCK` and no input fails with `EAGAIN`. It used to return 0, which means end of file.
+- `^C` that was typed before a read started interrupts it at once.
+- Added the `TIOCSTI` ioctl, which types a byte into the terminal.
+
 ## 0A
 
 First alpha version: a 64-bit kernel that boots under QEMU, runs programs from a writable disk, and has a shell, a set of command-line tools and a few games.

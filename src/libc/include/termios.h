@@ -2,8 +2,8 @@
  * termios.h - terminal attributes.
  *
  * The structure and the flag and index constants are the kernel's
- * (uapi/syscall.h). The console stores the flags and reports them; canonical
- * mode, echo and signal characters are not acted on yet.
+ * (uapi/syscall.h). docs/src/drivers/input-driver.md lists the flags that the
+ * console acts on.
  */
 #ifndef TERMIOS_H
 #define TERMIOS_H

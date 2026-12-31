@@ -55,14 +55,6 @@
 #include <uapi/sysinfo.h>
 #include <uapi/signal.h>
 
-/*
- * vmm.h's struct vma carries a file offset. Defining the two POSIX scalar types
- * here puts them in the kernel's one canonical place rather than in each .c
- * file.
- */
-typedef s64 ssize_t;
-typedef s64 off_t;
-
 #include <vmm.h>
 
 /* ------------------------------------------------------- refcounting -------- */

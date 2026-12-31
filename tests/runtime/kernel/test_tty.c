@@ -1,0 +1,385 @@
+/*
+ * test_tty.c - reading from the terminal: VMIN and VTIME, input mapping,
+ * canonical lines and signal characters.
+ *
+ * TIOCSTI stands in for the keyboard. A child process types when the case is
+ * about a read that is already waiting. Every case starts from raw_mode(),
+ * which discards unread input, and the suite puts the terminal back afterwards.
+ */
+#include "test_framework.h"
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+#include <uapi/errno.h>
+#include <uapi/syscall.h>
+
+#define TTY       0
+#define MS        1000000L
+#define DECISEC   100   /* one VTIME unit, in ms */
+#define SLACK     20    /* two scheduler ticks, in ms */
+
+static struct termios saved;
+static char buf[64];
+static volatile int interrupts;
+
+/* read(2) without libc, so that -EINTR is visible as it is. */
+static long rd(size_t count)
+{
+    long ret;
+
+    memset(buf, 0, sizeof(buf));
+    asm volatile("syscall" : "=a"(ret)
+                 : "a"(SYS_read), "D"((long)TTY), "S"(buf), "d"(count)
+                 : "rcx", "r11", "memory");
+    return ret;
+}
+
+static void type(const char *text)
+{
+    while (*text)
+        ioctl(TTY, TIOCSTI, text++);
+}
+
+static void pause_ms(long ms)
+{
+    struct timespec ts = { ms / 1000, (ms % 1000) * MS };
+
+    nanosleep(&ts, NULL);
+}
+
+static long now_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / MS;
+}
+
+/* Type `text` from a child, one byte every `gap` ms. */
+static int type_later(const char *text, long gap)
+{
+    int pid = fork();
+
+    if (pid == 0) {
+        for (char one[2] = { 0 }; (one[0] = *text); text++) {
+            pause_ms(gap);
+            type(one);
+        }
+        _exit(0);
+    }
+    return pid;
+}
+
+static void set_mode(unsigned iflag, unsigned lflag, int vmin, int vtime, int how)
+{
+    struct termios t = saved;
+
+    t.c_iflag = iflag;
+    t.c_lflag = lflag;
+    t.c_cc[VMIN] = (uint8_t)vmin;
+    t.c_cc[VTIME] = (uint8_t)vtime;
+    tcsetattr(TTY, how, &t);
+}
+
+static void raw_mode(int vmin, int vtime)
+{
+    set_mode(0, 0, vmin, vtime, TCSAFLUSH);
+}
+
+static bool ready(void)
+{
+    struct pollfd p = { .fd = TTY, .events = POLLIN };
+
+    return poll(&p, 1, 0) == 1 && (p.revents & POLLIN);
+}
+
+static void on_interrupt(int sig)
+{
+    (void)sig;
+    interrupts++;
+}
+
+static int setup(void)
+{
+    struct sigaction act = { 0 };
+    int pgrp = getpgrp();
+
+    act.sa_handler = on_interrupt;
+    return tcgetattr(TTY, &saved) || tcsetpgrp(TTY, pgrp) ||
+           sigaction(SIGINT, &act, NULL);
+}
+
+static int teardown(void)
+{
+    struct sigaction act = { 0 };
+
+    act.sa_handler = SIG_DFL;
+    sigaction(SIGINT, &act, NULL);
+    return tcsetattr(TTY, TCSAFLUSH, &saved);
+}
+
+static int test_vmin0_vtime0(void)
+{
+    raw_mode(0, 0);
+    TEST_ASSERT_EQ(rd(8), 0, "an idle terminal reads 0 at once");
+    type("xy");
+    TEST_ASSERT_EQ(rd(8), 2, "a read takes what is there");
+    TEST_ASSERT_STR_EQ(buf, "xy", "in order");
+    return TEST_PASS;
+}
+
+static int test_vtime_only(void)
+{
+    long start, took;
+    int pid;
+
+    raw_mode(0, 3);
+    start = now_ms();
+    TEST_ASSERT_EQ(rd(8), 0, "no input before the timeout");
+    took = now_ms() - start;
+    TEST_ASSERT_GE(took, 3 * DECISEC - SLACK, "the read waits for VTIME");
+    TEST_ASSERT_LT(took, 20 * DECISEC, "and not much longer");
+
+    raw_mode(0, 50);
+    start = now_ms();
+    pid = type_later("k", 50);
+    TEST_ASSERT_EQ(rd(8), 1, "a byte ends the read");
+    TEST_ASSERT_LT(now_ms() - start, 40 * DECISEC, "without the full timeout");
+    waitpid(pid, NULL, 0);
+    /* The cancelled timer must be gone: a second one works as usual. */
+    raw_mode(0, 1);
+    TEST_ASSERT_EQ(rd(8), 0, "the next timed read times out");
+    return TEST_PASS;
+}
+
+static int test_vmin(void)
+{
+    int pid;
+
+    raw_mode(3, 0);
+    pid = type_later("abcd", 20);
+    TEST_ASSERT_EQ(rd(8), 3, "the read collects VMIN bytes");
+    TEST_ASSERT_STR_EQ(buf, "abc", "in order");
+    waitpid(pid, NULL, 0);
+
+    raw_mode(5, 0);
+    type("abc");
+    TEST_ASSERT_EQ(rd(2), 2, "a full buffer ends the read before VMIN");
+    return TEST_PASS;
+}
+
+static int test_vmin_and_vtime(void)
+{
+    long start;
+    int pid;
+
+    raw_mode(5, 2);
+    start = now_ms();
+    /* 400 ms of silence is longer than VTIME, which must not count yet. */
+    pid = type_later("a", 400);
+    TEST_ASSERT_EQ(rd(8), 1, "the timer ends the read after the first byte");
+    TEST_ASSERT_GE(now_ms() - start, 400 + 2 * DECISEC - 2 * SLACK,
+                   "and starts at that byte");
+    waitpid(pid, NULL, 0);
+
+    type("12345");
+    TEST_ASSERT_EQ(rd(8), 5, "VMIN bytes end the read at once");
+    return TEST_PASS;
+}
+
+static int test_icrnl(void)
+{
+    raw_mode(1, 0);
+    type("a\r");
+    TEST_ASSERT_EQ(rd(8), 2, "read");
+    TEST_ASSERT_STR_EQ(buf, "a\r", "a carriage return is data without ICRNL");
+    set_mode(ICRNL, 0, 1, 0, TCSAFLUSH);
+    type("a\r");
+    TEST_ASSERT_EQ(rd(8), 2, "read");
+    TEST_ASSERT_STR_EQ(buf, "a\n", "and a newline with it, in raw mode too");
+    return TEST_PASS;
+}
+
+static int test_canonical_lines(void)
+{
+    int pid;
+
+    set_mode(ICRNL, ICANON, 1, 0, TCSAFLUSH);
+    type("one\rtwo\n");
+    TEST_ASSERT_EQ(rd(sizeof(buf)), 4, "a read returns one line");
+    TEST_ASSERT_STR_EQ(buf, "one\n", "the first");
+    TEST_ASSERT_EQ(rd(2), 2, "a small read returns part of a line");
+    TEST_ASSERT_STR_EQ(buf, "tw", "its start");
+    TEST_ASSERT_EQ(rd(8), 2, "and the next one the rest");
+    TEST_ASSERT_STR_EQ(buf, "o\n", "up to the newline");
+
+    type("bad\x15gone\x7f\x7fod\n");
+    TEST_ASSERT_EQ(rd(8), 5, "kill and erase edit the line");
+    TEST_ASSERT_STR_EQ(buf, "good\n", "before it is read");
+
+    type("ab\x04\x04");
+    TEST_ASSERT_EQ(rd(8), 2, "VEOF ends a line without a newline");
+    TEST_ASSERT_EQ(rd(8), 0, "and is end of file on an empty one");
+
+    pid = type_later("hi\n", 20);
+    TEST_ASSERT_EQ(rd(8), 3, "a waiting read gets the whole line");
+    TEST_ASSERT_STR_EQ(buf, "hi\n", "once it is complete");
+    waitpid(pid, NULL, 0);
+    return TEST_PASS;
+}
+
+static int test_canonical_burst(void)
+{
+    char line[8] = "aaaaaa\n";
+
+    /* More than the line buffer holds, in lines that all fit. */
+    set_mode(0, ICANON, 1, 0, TCSAFLUSH);
+    for (int i = 0; i < 60; i++) {
+        line[0] = (char)('A' + i % 26);
+        type(line);
+    }
+    for (int i = 0; i < 60; i++) {
+        TEST_ASSERT_EQ(rd(sizeof(buf)), 7, "every line arrives whole");
+        TEST_ASSERT_EQ(buf[0], 'A' + i % 26, "and in order");
+    }
+    return TEST_PASS;
+}
+
+static int test_mode_switch(void)
+{
+    set_mode(0, ICANON, 1, 0, TCSAFLUSH);
+    type("part");
+    TEST_ASSERT(!ready(), "an unfinished line is not readable");
+    set_mode(0, 0, 1, 0, TCSANOW);
+    type("ial");
+    TEST_ASSERT_EQ(rd(16), 7, "raw mode takes over the unfinished line");
+    TEST_ASSERT_STR_EQ(buf, "partial", "ahead of newer input");
+    return TEST_PASS;
+}
+
+static int test_poll(void)
+{
+    raw_mode(3, 0);
+    TEST_ASSERT(!ready(), "nothing to read");
+    type("ab");
+    TEST_ASSERT(!ready(), "fewer than VMIN bytes would still wait");
+    type("c");
+    TEST_ASSERT(ready(), "VMIN bytes are ready");
+
+    set_mode(0, ICANON, 1, 0, TCSAFLUSH);
+    type("ab");
+    TEST_ASSERT(!ready(), "half a line is not ready");
+    type("\n");
+    TEST_ASSERT(ready(), "a line is ready before anyone reads");
+    TEST_ASSERT_EQ(rd(8), 3, "and is still there to read");
+    type("\x04");
+    TEST_ASSERT(ready(), "end of file is ready");
+    TEST_ASSERT_EQ(rd(8), 0, "and reads 0");
+    return TEST_PASS;
+}
+
+static int test_signal_characters(void)
+{
+    static const unsigned modes[] = { ISIG, ISIG | ICANON };
+    int pid;
+
+    for (int i = 0; i < 2; i++) {
+        set_mode(0, modes[i], 1, 0, TCSAFLUSH);
+        interrupts = 0;
+        type("\x03");
+        TEST_ASSERT_EQ(rd(8), -EINTR, "^C that is already typed ends the read");
+        TEST_ASSERT_EQ(interrupts, 1, "and runs the handler once");
+
+        pid = type_later("\x03", 30);
+        TEST_ASSERT_EQ(rd(8), -EINTR, "^C ends a waiting read");
+        TEST_ASSERT_EQ(interrupts, 2, "and runs the handler");
+        waitpid(pid, NULL, 0);
+    }
+
+    type("lost\x03kept\n");
+    TEST_ASSERT_EQ(rd(16), 5, "a signal character discards the line before it");
+    TEST_ASSERT_STR_EQ(buf, "kept\n", "and not what follows");
+
+    raw_mode(1, 0);
+    type("\x03");
+    TEST_ASSERT_EQ(rd(8), 1, "without ISIG it is data");
+    return TEST_PASS;
+}
+
+static int test_signal_during_vtime(void)
+{
+    int me = getpid();
+    int pid;
+
+    raw_mode(0, 50);
+    interrupts = 0;
+    pid = fork();
+    if (pid == 0) {
+        pause_ms(50);
+        kill(me, SIGINT);
+        _exit(0);
+    }
+    TEST_ASSERT_EQ(rd(8), -EINTR, "a signal ends a timed read");
+    TEST_ASSERT_EQ(interrupts, 1, "and runs the handler");
+    waitpid(pid, NULL, 0);
+    return TEST_PASS;
+}
+
+static int test_nonblocking(void)
+{
+    int fl = fcntl(TTY, F_GETFL, 0);
+    long raw, canon, polled, line;
+
+    TEST_ASSERT_EQ(fcntl(TTY, F_SETFL, fl | O_NONBLOCK), 0, "set O_NONBLOCK");
+    raw_mode(1, 0);
+    raw = rd(8);
+    raw_mode(0, 0);
+    polled = rd(8);
+    set_mode(0, ICANON, 1, 0, TCSAFLUSH);
+    type("ab");
+    canon = rd(8);
+    type("\n");
+    line = rd(8);
+    /* Restore first: the flag is shared with every process on this terminal. */
+    fcntl(TTY, F_SETFL, fl);
+
+    TEST_ASSERT_EQ(raw, -EAGAIN, "no input is not end of file");
+    TEST_ASSERT_EQ(polled, 0, "VMIN = 0 and VTIME = 0 still reads 0");
+    TEST_ASSERT_EQ(canon, -EAGAIN, "nor is an unfinished line");
+    TEST_ASSERT_EQ(line, 3, "which is still there when it is complete");
+    return TEST_PASS;
+}
+
+static int test_sti_bad_pointer(void)
+{
+    TEST_ASSERT_EQ(ioctl(TTY, TIOCSTI, NULL), -1, "TIOCSTI needs a byte");
+    return TEST_PASS;
+}
+
+struct test_suite test_tty = {
+    .name = "Terminal Input",
+    .cases = (struct test_case[]) {
+        { "tty_vmin0_vtime0", test_vmin0_vtime0, false },
+        { "tty_vtime_only", test_vtime_only, false },
+        { "tty_vmin", test_vmin, false },
+        { "tty_vmin_and_vtime", test_vmin_and_vtime, false },
+        { "tty_icrnl", test_icrnl, false },
+        { "tty_canonical_lines", test_canonical_lines, false },
+        { "tty_canonical_burst", test_canonical_burst, false },
+        { "tty_mode_switch", test_mode_switch, false },
+        { "tty_poll", test_poll, false },
+        { "tty_signal_characters", test_signal_characters, false },
+        { "tty_signal_during_vtime", test_signal_during_vtime, false },
+        { "tty_nonblocking", test_nonblocking, false },
+        { "tty_sti_bad_pointer", test_sti_bad_pointer, false },
+    },
+    .num_cases = 13,
+    .setup = setup,
+    .teardown = teardown,
+};

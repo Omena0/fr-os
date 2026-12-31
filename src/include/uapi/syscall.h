@@ -458,6 +458,7 @@ struct kdirent {
 #define TCSETSF      _IOW('t', 19, struct termios)
 #define TIOCGPGRP    _IOR('t', 54, int)
 #define TIOCSPGRP    _IOW('t', 55, int)
+#define TIOCSTI      _IOW('t', 114, char)     /* type one byte into the terminal */
 
 /* c_cc indices, Linux numbering. */
 #define VINTR   0

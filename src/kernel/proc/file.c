@@ -392,7 +392,7 @@ static ssize_t cons_file_read(struct file *f, void *buf, size_t count)
      * out of user space into it. tty_read never sees a user address. */
     /* Returns the byte count, not a success flag. A bool here silently
      * truncates every userspace read(0, ...) to a single byte. */
-    return (ssize_t)tty_read((char *)buf, count, block);
+    return tty_read((char *)buf, count, block);
 }
 
 static ssize_t cons_file_write(struct file *f, const void *buf, size_t count)
@@ -455,6 +455,14 @@ static long cons_file_ioctl(struct file *f, unsigned long request, void *arg)
             return -EFAULT;
         return tty_set_fg_pgrp(pgrp);
     }
+    case TIOCSTI: {
+        char c;
+
+        if (copy_from_user(&c, (u64)arg, sizeof(c)) < 0)
+            return -EFAULT;
+        tty_in_push(c);
+        return 0;
+    }
     default:
         break;
     }
@@ -472,7 +480,7 @@ static u16 console_poll_op(struct file *f, u16 events)
     u16 revents = 0;
 
     (void)f;
-    if ((events & POLLIN) && tty_readable() > 0)
+    if ((events & POLLIN) && tty_readable())
         revents |= POLLIN;
     /* Writes never block: tty_write buffers what fits and drains at once. */
     if (events & POLLOUT)

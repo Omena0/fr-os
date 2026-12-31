@@ -89,52 +89,19 @@ static u64 out_dropped;
 static u64 in_dropped;
 
 /*
- * Screen ownership: at most one process owns the screen at a time. When
- * the screen is owned, console VGA and framebuffer output is skipped so
- * the owning program's rendering is not overwritten. Serial output always
- * passes through.
- *
- * The kernel enforces ownership: a process must call SYS_screen_claim to
- * gain ownership before it can successfully call SYS_gfx_present. The
- * claim is released automatically on process exit (via the task destructor
- * in sched.c or when the process explicitly calls SYS_screen_release).
- */
-
-/*
  * Reported through tty_write_dropped() only once per burst; the input counter
  * is not reported from the handler at all, for the reason given at tty_in_push(). */
 static bool out_dropped_reported;
 
-/*
- * Screen ownership: at most one process owns the screen at a time. When
- * the screen is owned, console VGA and framebuffer output is skipped so
- * the owning program's rendering is not overwritten. Serial output always
- * passes through.
- *
- * The kernel enforces ownership: a process must call SYS_screen_claim to
- * gain ownership before it can successfully call SYS_gfx_present. The
- * claim is released automatically on process exit (via the task destructor
- * in sched.c or when the process explicitly calls SYS_screen_release).
- */
+/* The process that owns the screen, or 0. See tty_screen_claim() in tty.h. */
 static u32 screen_owner_pid = 0;
 
-/*
- * Claim or release ownership of the screen. While owned, console VGA and
- * framebuffer output is skipped so the owning program's rendering is not
- * overwritten. Serial output always passes through.
- *
- * The claim is exclusive: a second claim while the screen is owned by someone
- * else is rejected. The kernel rejects it and returns -EPERM from
- * SYS_screen_claim; a process whose present gets -EPERM prints a diagnostic and
- * falls back to scrolling text on the serial console. Release is always allowed.
- */
 int tty_screen_claim(void)
 {
     struct task *t = current_task();
 
     if (!t)
         return -EPERM;
-    /* Already owned by someone else: reject. Not owned, or owned by us: claim. */
     if (tty_screen_owned() && tty_screen_owner_pid() != t->pid)
         return -EPERM;
     screen_owner_pid = t->pid;
@@ -342,6 +309,8 @@ void tty_in_push(char c)
     spinlock_unlock_irqrestore(&in_lock, flags);
 
     if (wake) {
+        /* A VTIME read waits with a timer, any other read without one. */
+        sched_interrupt_sleep(wake);
         sched_wake(wake);
         task_put(wake);
     }
@@ -355,30 +324,11 @@ void tty_in_push(char c)
 }
 
 /*
- * Copy out of the input ring, waiting for a byte first if `block`.
- *
- * Waiting is a sleep, not a spin and not a halt: the reader records itself as
- * the tty's waiter, calls sched_block_current(), and an input interrupt calls
- * sched_wake() on it. Nothing polls here while a person takes to press a key,
- * and the CPU is not held by a halted core either -- the idle task is, which is
- * what it is for.
- *
- * The wakeup and the ring that triggers it must be published together, and
- * tty_waiter is guarded by in_lock for exactly that reason. See tty_read() for
- * the ordering and the three cases it has to survive.
- */
-/*
  * Move anything the serial port has received into the input ring.
  *
- * COM1 is the console's primary channel. It is polled, not interrupt-driven:
- * a UART whose receive interrupt does not arrive would otherwise make the
- * terminal permanently untypable with no log line to say why. Polled, that
- * machine reads its input. The cost is bounded: this runs once per pass of
- * tty_read()'s loop, so a reader that is not blocked pays one LSR read.
- *
- * It cannot double-consume: serial_getc() and com1_irq() both drain the same
- * receive FIFO, and a byte leaves the FIFO when the RBR is read. Whichever
- * of the two reads it first has it.
+ * COM1 has a receive interrupt (com1_irq() below). Readers also poll, so that a
+ * UART whose interrupt does not arrive still gives a usable terminal. The two
+ * cannot take the same byte twice: it leaves the FIFO when it is read.
  */
 static void tty_poll_serial(void)
 {
@@ -502,50 +452,6 @@ static void com1_irq(struct interrupt_frame *frame)
     }
 }
 
-/* Raw reads echo what they return when ECHO is set. Called without in_lock. */
-static int tty_isig_signal(u8 c, const struct termios *t);
-static void tty_raise_signal(int sig);
-static void tty_termios_get_locked(struct termios *t);
-
-static size_t tty_raw_echo(const char *buf, size_t n)
-{
-    u64 flags = spinlock_irqsave(&in_lock);
-    bool echo_on = (tty_term.c_lflag & ECHO) != 0;
-
-    spinlock_unlock_irqrestore(&in_lock, flags);
-    if (echo_on && n)
-        tty_write(buf, n);
-    return n;
-}
-
-/* Drop ISIG signal characters from a raw read, compacting `buf` in place and
- * raising the (last) signal on the way out. Called without in_lock. */
-size_t tty_raw_filter_async(char *buf, size_t n)
-{
-    struct termios t;
-    u64 flags = spinlock_irqsave(&in_lock);
-
-    tty_termios_get_locked(&t);
-    spinlock_unlock_irqrestore(&in_lock, flags);
-    if (!(t.c_lflag & ISIG))
-        return n;
-
-    int pending = 0;
-    size_t out = 0;
-
-    for (size_t i = 0; i < n; i++) {
-        int isig = tty_isig_signal((u8)buf[i], &t);
-
-        if (isig)
-            pending = isig;
-        else
-            buf[out++] = buf[i];
-    }
-    if (pending)
-        tty_raise_signal(pending);
-    return out;
-}
-
 /*
  * Canonical input state. Bytes are moved from the input ring into canon_buf by
  * the reader, under in_lock. canon_buf holds the editing line followed by
@@ -565,12 +471,6 @@ static bool canon_eof;
 #define TTY_CANON_BATCH 64
 #define TTY_ECHO_CAP   (TTY_CANON_BATCH * 3)
 
-/* Caller holds in_lock. */
-static void tty_termios_get_locked(struct termios *t)
-{
-    *t = tty_term;
-}
-
 static void canon_reset(void)
 {
     canon_len = 0;
@@ -578,14 +478,17 @@ static void canon_reset(void)
     canon_eof = false;
 }
 
+/* c_iflag translation, which applies in both modes. */
+static u8 tty_input_map(u8 c, const struct termios *t)
+{
+    return (t->c_iflag & ICRNL) && c == '\r' ? '\n' : c;
+}
+
 /* Apply one input byte to the line discipline. Runs under in_lock; echo is
  * appended to echo[] and written by the caller after the lock is dropped. */
 static void canon_feed(u8 c, const struct termios *t, u8 *echo, size_t *elen)
 {
     bool echo_on = (t->c_lflag & ECHO) != 0;
-
-    if ((t->c_iflag & ICRNL) && c == '\r')
-        c = '\n';
 
     if (c == t->c_cc[VERASE]) {
         if (canon_len > canon_commit) {
@@ -640,27 +543,6 @@ static void canon_feed(u8 c, const struct termios *t, u8 *echo, size_t *elen)
 }
 
 /*
- * Called when a blocked reader wakes. If the wake came from a pending,
- * unblocked signal with an action, clear our tty_waiter claim and report
- * -EINTR so the read syscall surfaces the interruption (the caller re-reads
- * after the handler). Returns 0 when the wake was an input wake and the read
- * should keep looping. Compares tty_waiter defensively: a byte delivered by
- * an interrupt already cleared it.
- */
-static size_t tty_read_interrupted(struct task *me)
-{
-    u64 flags;
-
-    if (!me || !signal_has_unblocked_action(me))
-        return 0;
-    flags = spinlock_irqsave(&in_lock);
-    if (tty_waiter == me)
-        tty_waiter = NULL;
-    spinlock_unlock_irqrestore(&in_lock, flags);
-    return (size_t)(-EINTR);
-}
-
-/*
  * When ISIG is set, a byte equal to the interrupt/quit/suspend control
  * character raises a signal to the foreground process group instead of being
  * read as data. Returns the signal to raise, or 0 if `c` is ordinary input.
@@ -688,277 +570,263 @@ static void tty_raise_signal(int sig)
     struct task *me = current_task();
     int pg = tty_fg_pgrp();
 
+    if (!sig)
+        return;
     if (pg == 0 && me)
         pg = (int)me->pgid;
-    if (pg > 0 && sig)
+    if (pg > 0)
         signal_group((u32)pg, sig);
 }
 
 /*
- * The canonical read. Returns at most one buffered line's worth of bytes, a
- * partial line if count is smaller, or 0 at end of file. A reader that asks to
- * block sleeps until a line is complete; without block it returns 0 at once.
+ * Sleep until input arrives, a signal needs handling, or `ns` passes (0 means
+ * no time limit). Called with in_lock held, which it releases: publishing the
+ * waiter and leaving the run queue under the lock that tty_in_push() takes is
+ * what makes a byte arriving in between wake this task and not get lost.
+ *
+ * A signal that is already pending is reported at once. The reader itself
+ * raises one when it finds a signal character, and nothing would wake it for
+ * that one. Returns 0 or -EINTR; the caller looks at the ring again either way.
  */
-static size_t tty_read_canon(char *buf, size_t count, bool block)
+static int tty_wait_unlock(struct task *me, u64 ns, u64 flags)
+{
+    if (signal_has_unblocked_action(me)) {
+        spinlock_unlock_irqrestore(&in_lock, flags);
+        return -EINTR;
+    }
+
+    tty_waiter = me;
+    if (ns)
+        sched_prepare_sleep_current(ns);
+    else
+        sched_prepare_block_current();
+    spinlock_unlock_irqrestore(&in_lock, flags);
+
+    schedule();
+
+    sched_finish_sleep_current();
+    flags = spinlock_irqsave(&in_lock);
+    if (tty_waiter == me)
+        tty_waiter = NULL;
+    spinlock_unlock_irqrestore(&in_lock, flags);
+    return signal_has_unblocked_action(me) ? -EINTR : 0;
+}
+
+/* Take buffered input through the line discipline until a signal character, a
+ * full echo buffer or the end of the input. Returns the signal to raise, or 0.
+ * Runs under in_lock. */
+static int canon_pump(u8 *echo, size_t *elen)
+{
+    for (size_t i = 0; i < TTY_CANON_BATCH; i++) {
+        int sig;
+        u8 c;
+
+        /* A complete line is waiting and there is no room after it: leave the
+         * rest in the ring until a reader has taken the line. */
+        if (canon_commit && canon_len + 1 >= TTY_CANON_CAP)
+            break;
+        if (ring_pop(&in_ring, &c, 1) == 0)
+            break;
+        sig = tty_isig_signal(c, &tty_term);
+        if (sig) {
+            canon_reset();
+            return sig;
+        }
+        canon_feed(tty_input_map(c, &tty_term), &tty_term, echo, elen);
+    }
+    return 0;
+}
+
+/*
+ * Bring canon_buf up to date with the input ring. Echo and signals are produced
+ * with in_lock dropped, and the ring is then looked at again. Returns with
+ * in_lock held and its saved flags as the result.
+ */
+static u64 canon_settle_lock(void)
 {
     for (;;) {
         u8 echo[TTY_ECHO_CAP];
         size_t elen = 0;
-        struct task *me;
-        struct termios t;
+        u64 flags = spinlock_irqsave(&in_lock);
+        int sig = canon_pump(echo, &elen);
+
+        if (!sig && !elen)
+            return flags;
+        spinlock_unlock_irqrestore(&in_lock, flags);
+        tty_write((const char *)echo, elen);
+        tty_raise_signal(sig);
+    }
+}
+
+/* A line, or the part of one that VEOF committed, or end of file. */
+static bool canon_ready(void)
+{
+    return canon_commit > 0 || (canon_eof && canon_len == 0);
+}
+
+/* Take up to `count` bytes from the front of canon_buf. Under in_lock. */
+static size_t canon_take(char *buf, size_t count, size_t available)
+{
+    size_t n = MIN(count, available);
+
+    memcpy(buf, canon_buf, n);
+    memmove(canon_buf, canon_buf + n, canon_len - n);
+    canon_len -= n;
+    canon_commit -= MIN(n, canon_commit);
+    return n;
+}
+
+/*
+ * The canonical read. Returns at most one line, part of one if count is
+ * smaller, or 0 at end of file. `me` is the task to put to sleep until a line is
+ * complete; without it an incomplete line is -EAGAIN.
+ */
+static ssize_t tty_read_canon(char *buf, size_t count, struct task *me)
+{
+    for (;;) {
         u64 flags;
-        size_t n;
+        int rc;
 
         tty_poll_serial();
-        me = block ? current_task() : NULL;
+        flags = canon_settle_lock();
 
-        flags = spinlock_irqsave(&in_lock);
-        tty_termios_get_locked(&t);
-        for (size_t i = 0; i < TTY_CANON_BATCH; i++) {
-            u8 c;
-            int isig;
+        if (canon_ready()) {
+            size_t line = 0;
+            size_t n;
 
-            if (ring_pop(&in_ring, &c, 1) == 0)
-                break;
-            isig = tty_isig_signal(c, &t);
-            if (isig) {
-                /* A signal character is consumed by the tty; it raises the
-                 * signal and is not read as data. Deliver after the lock so
-                 * signal_send() may wake a blocked reader without re-entering
-                 * in_lock. */
-                spinlock_unlock_irqrestore(&in_lock, flags);
-                tty_raise_signal(isig);
-                flags = spinlock_irqsave(&in_lock);
-                tty_termios_get_locked(&t);
-                continue;
-            }
-            canon_feed(c, &t, echo, &elen);
-        }
-
-        if (canon_commit > 0 || (canon_eof && canon_len == 0)) {
-            n = canon_commit < count ? canon_commit : count;
-            if (n == 0)
+            while (line < canon_commit && canon_buf[line++] != '\n')
+                ;
+            if (line == 0)
                 canon_eof = false;
-            memcpy(buf, canon_buf, n);
-            memmove(canon_buf, canon_buf + n, canon_len - n);
-            canon_len -= n;
-            canon_commit -= n;
+            n = canon_take(buf, count, line);
             spinlock_unlock_irqrestore(&in_lock, flags);
-            if (elen)
-                tty_write((const char *)echo, elen);
-            return n;
+            return (ssize_t)n;
         }
 
         if (!me) {
             spinlock_unlock_irqrestore(&in_lock, flags);
-            if (elen)
-                tty_write((const char *)echo, elen);
-            return 0;
+            return -EAGAIN;
         }
-
-        if (in_ring.count > 0) {
-            spinlock_unlock_irqrestore(&in_lock, flags);
-            if (elen)
-                tty_write((const char *)echo, elen);
-            continue;
-        }
-
-        tty_waiter = me;
-        sched_prepare_block_current();
-        spinlock_unlock_irqrestore(&in_lock, flags);
-        if (elen)
-            tty_write((const char *)echo, elen);
-        schedule();
-        {
-            size_t intr = tty_read_interrupted(me);
-
-            if (intr)
-                return intr;
-        }
+        rc = tty_wait_unlock(me, 0, flags);
+        if (rc < 0)
+            return rc;
     }
 }
 
-size_t tty_read(char *buf, size_t count, bool block)
+/* Apply the raw-mode input flags to bytes just taken from the ring, in place.
+ * Signal characters are removed and raised, the rest is echoed. Called without
+ * in_lock. Returns how many bytes are left. */
+static size_t tty_raw_process(char *buf, size_t n, const struct termios *t)
 {
+    size_t out = 0;
+
+    for (size_t i = 0; i < n; i++) {
+        int sig = tty_isig_signal((u8)buf[i], t);
+
+        if (sig)
+            tty_raise_signal(sig);
+        else
+            buf[out++] = (char)tty_input_map((u8)buf[i], t);
+    }
+    if (t->c_lflag & ECHO)
+        tty_write(buf, out);
+    return out;
+}
+
+/* VTIME counts tenths of a second. */
+#define TTY_VTIME_NS 100000000ULL
+
+/*
+ * The non-canonical read. VMIN and VTIME decide when it returns:
+ *
+ *   VMIN > 0, VTIME = 0   when VMIN bytes have arrived;
+ *   VMIN > 0, VTIME > 0   the same, or when VTIME passes after a byte with no
+ *                         other one. The timer starts at the first byte;
+ *   VMIN = 0, VTIME > 0   at the first byte, or with 0 after VTIME;
+ *   VMIN = 0, VTIME = 0   at once, with whatever is there.
+ *
+ * A read for fewer than VMIN bytes returns when it has what it asked for. A
+ * signal ends the read with the bytes it has, or with -EINTR if there are none.
+ * Without `me` a read that would wait returns what it has, or -EAGAIN.
+ */
+static ssize_t tty_read_raw(char *buf, size_t count, struct task *me,
+                            const struct termios *t)
+{
+    size_t want = MIN(count, MAX((size_t)t->c_cc[VMIN], (size_t)1));
+    u64 vtime = t->c_cc[VTIME] * TTY_VTIME_NS;
+    bool polling = t->c_cc[VMIN] == 0 && vtime == 0;
+    u64 deadline = 0;
+    size_t got = 0;
+
+    if (t->c_cc[VMIN] == 0 && vtime)
+        deadline = sched_now_ns() + vtime;
+
+    for (;;) {
+        u64 flags, now;
+        size_t n;
+        int rc;
+
+        /* The fallback for a UART whose receive interrupt does not fire. */
+        tty_poll_serial();
+
+        flags = spinlock_irqsave(&in_lock);
+        n = ring_pop(&in_ring, (u8 *)buf + got, count - got);
+        if (n) {
+            spinlock_unlock_irqrestore(&in_lock, flags);
+            got += tty_raw_process(buf + got, n, t);
+            if (got >= want)
+                return (ssize_t)got;
+            if (t->c_cc[VMIN] && vtime && got)
+                deadline = sched_now_ns() + vtime;
+            continue;
+        }
+
+        now = sched_now_ns();
+        if (!me || polling || (deadline && now >= deadline)) {
+            spinlock_unlock_irqrestore(&in_lock, flags);
+            return got || me || polling ? (ssize_t)got : -EAGAIN;
+        }
+        rc = tty_wait_unlock(me, deadline ? deadline - now : 0, flags);
+        if (rc < 0)
+            return got ? (ssize_t)got : rc;
+    }
+}
+
+ssize_t tty_read(char *buf, size_t count, bool block)
+{
+    struct task *me = block ? current_task() : NULL;
+    struct termios t;
+
     if (!buf || count == 0)
         return 0;
 
-    {
-        u64 flags = spinlock_irqsave(&in_lock);
-        bool canonical = (tty_term.c_lflag & ICANON) != 0;
-
-        spinlock_unlock_irqrestore(&in_lock, flags);
-        if (canonical)
-            return tty_read_canon(buf, count, block);
-    }
-
-    for (;;) {
-        u64 flags;
-        struct task *me;
-        size_t n;
-
-        /* Serial first, so a byte that arrived while the ring was empty is
-         * seen before deciding the ring is empty at all. This is the
-         * fallback for a UART whose receive interrupt does not fire, and it
-         * shares the FIFO with the COM1 handler rather than duplicating it:
-         * a byte leaves the receive FIFO when the RBR is read, so whichever
-         * of the two gets there first has it and the other cannot push the
-         * same byte twice. */
-        tty_poll_serial();
-
-        me = block ? current_task() : NULL;
-
-        flags = spinlock_irqsave(&in_lock);
-        n = ring_pop(&in_ring, (u8 *)buf, count);
-
-        /*
-         * Publish, then look again -- both under in_lock, which is what
-         * makes the pair atomic with respect to the interrupt handler.
-         *
-         * The gap this closes is real and is not hypothetical. Between the
-         * ring_pop() above finding nothing and this task being recorded as
-         * the waiter, an interrupt can arrive: the handler pushes the byte
-         * and reads tty_waiter, finds NULL, and wakes nobody. The byte is
-         * in the ring and this task is about to sleep on an empty ring, so
-         * nothing wakes it until the *next* byte arrives -- one keystroke
-         * late, forever if there is only ever one keystroke.
-         *
-         * Ordering it the other way is not available: the waiter cannot be
-         * published before the ring is found empty, because then a reader
-         * that finds a full ring would have to undo the publication, and
-         * the window would simply move.
-         *
-         * So the second ring_pop() runs after the publication and before
-         * the unlock, and both it and the handler's push-and-take-waiter
-         * hold in_lock. Exactly one of three things happens:
-         *
-         *   - the handler completes first: the byte is in the ring, this
-         *     pop finds it, and the task returns the data instead of
-         *     sleeping;
-         *   - this task completes first: the pop finds nothing, the waiter
-         *     is cleared, and the handler then sees no waiter -- but the
-         *     byte it pushed is still in the ring, so the loop's next pass
-         *     pops it;
-         *   - a reader on another CPU does it first: same as the second
-         *     case, and tty_waiter is cleared so the handler does not wake
-         *     a task that has already been served.
-         */
-        if (n == 0 && me) {
-            tty_waiter = me;
-            n = ring_pop(&in_ring, (u8 *)buf, count);
-            if (n != 0) {
-                tty_waiter = NULL;
-                spinlock_unlock_irqrestore(&in_lock, flags);
-                n = tty_raw_filter_async(buf, n);
-                if (n != 0)
-                    return tty_raw_echo(buf, n);
-                continue;
-            }
-            /*
-             * Still empty. Keep tty_waiter set across the unlock and
-             * the block so an interrupt that delivers a byte after
-             * the second ring_pop sees a valid waiter and wakes us.
-             * Clearing it before sched_block_current() is the race
-             * that leaves a task blocked forever on the first byte.
-             */
-            sched_prepare_block_current();
-            spinlock_unlock_irqrestore(&in_lock, flags);
-            schedule();
-            {
-                size_t intr = tty_read_interrupted(me);
-
-                if (intr)
-                    return intr;
-            }
-            continue;
-        }
-        spinlock_unlock_irqrestore(&in_lock, flags);
-
-        if (n != 0) {
-            n = tty_raw_filter_async(buf, n);
-            if (n != 0)
-                return tty_raw_echo(buf, n);
-            if (me)
-                continue;
-        }
-
-        /* Nothing buffered and no wait requested. Reporting 0 is how a
-         * caller tells an idle terminal from a closed one, and it is what
-         * makes a poll loop terminate.
-         *
-         * `me == NULL` with block requested means current_task() gave
-         * nothing, and sched_block_current() would then be a no-op: the
-         * loop would spin here forever with no other task to run and
-         * nothing to wake it. Reporting 0 is the honest answer for a
-         * caller that is not a task. */
-        if (!me)
-            return 0;
-
-        /*
-         * Nothing buffered and a wait was requested: give the CPU up.
-         *
-         * This used to `sti; hlt;` -- enable interrupts, halt, wait for
-         * something to wake the core. That is wrong in two separate ways,
-         * and both showed up.
-         *
-         * A terminal read that halts the whole processor is not a process
-         * blocking on input, it is the machine stopping: nothing else runs,
-         * nothing else can make progress, and the only thing that ever ends
-         * it is a device that may never speak. Yielding is what "block"
-         * means, and the scheduler already knows how.
-         *
-         * And enabling interrupts here is much worse than wasteful. Every
-         * syscall arrives with IF clear -- SYSCALL's SFMASK clears it -- so
-         * this was the *first* time a timer tick could land while a process
-         * was inside the kernel's syscall path. The kernel has never been
-         * tested that way and does not survive it: with interrupts enabled
-         * in a blocking read, runs died at `ret` in this function with a
-         * *user* address as the stack pointer, and elsewhere jumped to
-         * linear 0x400. Both are the interrupt/return path, not this loop.
-         *
-         * Yielding leaves interrupts off, exactly as every other blocking
-         * path in the kernel does, and lets the idle task run -- which is
-         * what keeps the timer ticking, since the idle task is what a
-         * halted CPU was pretending to be.
-         *
-         * Note what is deliberately NOT here, given that the two faults
-         * above both involved interrupt state. A syscall arrives with IF
-         * clear, and this function does not turn it back on: the idle task
-         * is the thing that re-enables interrupts around its hlt, and it
-         * does that for the whole machine regardless of who blocked last.
-         * Setting IF here would be the same enabling that killed the runs
-         * above, and it would also be redundant -- there is no state this
-         * function can leave behind that the idle loop does not already
-         * establish for itself.
-         *
-         * MEASURED, and it is the boundary of what is known about the
-         * wakeup below. With this file's half complete -- handler on vector
-         * 36, IRQ4 unmasked, guest read-back of the master's mask showing
-         * 0xec, and the UART's receive line visibly asserted (pic0 irr bit
-         * 4) -- com1_irq() still never runs. The machine takes exactly one
-         * timer tick and then delivers nothing further: over 26 s at
-         * 100 Hz, one `pit: tick` line (tick 100 never arrives), pic0
-         * reading isr=01 in 16 of 16 samples, the CPU in the idle halt in
-         * 40 of 40 samples. An 8259 blocks equal-or-lower-priority requests
-         * while an in-service bit is set, and IRQ4 is below IRQ0, so the
-         * COM1 handler is waiting on the timer path clearing, not on
-         * anything in this file. Reported to whoever owns idt.c.
-         */
-        sched_block_current();
-    }
+    tty_termios_get(&t);
+    if (t.c_lflag & ICANON)
+        return tty_read_canon(buf, count, me);
+    return tty_read_raw(buf, count, me, &t);
 }
 
-size_t tty_readable(void)
+bool tty_readable(void)
 {
-    u64 flags = spinlock_irqsave(&in_lock);
-    size_t n;
+    struct termios t;
+    bool ready;
+    u64 flags;
 
-    if (tty_term.c_lflag & ICANON)
-        n = canon_commit;
-    else
-        n = in_ring.count;
+    tty_termios_get(&t);
+    if (t.c_lflag & ICANON) {
+        /* Nobody else edits the line while the program polls for it. */
+        flags = canon_settle_lock();
+        ready = canon_ready();
+    } else {
+        /* Ready means a read returns without waiting. With VTIME set, one byte
+         * is enough for the read to end by itself. */
+        size_t want = t.c_cc[VTIME] ? 1 : MAX((size_t)t.c_cc[VMIN], (size_t)1);
+
+        flags = spinlock_irqsave(&in_lock);
+        ready = in_ring.count >= want;
+    }
     spinlock_unlock_irqrestore(&in_lock, flags);
-    return n;
+    return ready;
 }
 
 u64 tty_read_dropped(void)
@@ -971,12 +839,7 @@ u64 tty_read_dropped(void)
 }
 
 /* ------------------------------------------------------- PS/2 keyboard ---- */
-/*
- * Keystroke delivery callback for the PS/2 keyboard driver.
- * The driver translates scancodes and calls this with the resulting ASCII char;
- * this wrapper feeds it into the tty input ring, where tty_read() will pick it up
- * and the echo logic in tty_in_push() will display it.
- */
+/* The PS/2 driver translates scancodes and delivers each resulting byte here. */
 static void keyboard_callback(char c)
 {
     tty_in_push(c);
@@ -1001,7 +864,6 @@ static void tty_termios_defaults(struct termios *t)
     t->c_cc[VMIN] = 1;
     t->c_cc[VTIME] = 0;
 }
-
 
 void tty_termios_get(struct termios *t)
 {
@@ -1032,10 +894,29 @@ int tty_set_fg_pgrp(int pgrp)
     return 0;
 }
 
+/* Put canon_buf back at the front of the input ring. What does not fit is
+ * counted as dropped input. Runs under in_lock. */
+static void canon_to_ring(void)
+{
+    size_t n = MIN(canon_len, TTY_RING_CAP - in_ring.count);
+
+    in_dropped += canon_len - n;
+    for (size_t i = n; i-- > 0;) {
+        in_ring.tail = (in_ring.tail ? in_ring.tail : TTY_RING_CAP) - 1;
+        in_ring.buf[in_ring.tail] = canon_buf[i];
+    }
+    in_ring.count += n;
+    canon_reset();
+}
+
 void tty_termios_set(const struct termios *t, bool flush_input)
 {
     u64 flags = spinlock_irqsave(&in_lock);
 
+    /* An unfinished line belongs to canonical mode: hand it to the raw reader,
+     * ahead of anything still in the ring. */
+    if (!(t->c_lflag & ICANON) && canon_len)
+        canon_to_ring();
     tty_term = *t;
     if (flush_input) {
         in_ring.head = 0;
@@ -1051,7 +932,7 @@ void tty_init(void)
     u64 flags = irq_save();
 
     tty_termios_defaults(&tty_term);
-    uint8_t config = 0;
+    uint8_t config;
 
     pic_remap();
 
@@ -1151,7 +1032,7 @@ void tty_init(void)
 
     irq_restore(flags);
 
-klog(KLOG_INFO, "tty: rings %u bytes each, 8042 up, keyboard on "
+    klog(KLOG_INFO, "tty: rings %u bytes each, 8042 up, keyboard on "
          "vector %u, COM1 receive on vector %u\n", (unsigned)TTY_RING_CAP,
          VECTOR_IRQ_KEYBOARD, VECTOR_IRQ_COM1);
 }

@@ -1685,39 +1685,21 @@ void sched_tick(void)
 
 /* ------------------------------------------------------------- sleeping ----- */
 
-static int sched_sleep_ns_common(u64 ns, bool interruptible)
+/* Queue `t`, the current task, on this CPU's timer list and block it. The
+ * caller holds this CPU's sleep_lock. */
+static void sched_queue_sleep_locked(struct task *t, u64 ns)
 {
-    /*
-     * wake_tick is in PIT ticks, and now_ticks() counts at 100 Hz: one tick
-     * is 10 ms, not 1 ms. This used to round ns up to milliseconds and add
-     * that to now_ticks(), so every sleep was ten times too long -- a 160 ms
-     * game tick slept 1.6 s. Round up to a whole 10 ms tick instead.
-     */
-    u64 ticks = (ns + 9999999ULL) / 10000000ULL;
-    u64 now = now_ticks();
-    u64 flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
-    struct task *t = current_task();
-
-    if (!t)
-        return 0;
-
-    /* Check while holding the sleep-list lock. A sender that queues a signal
-     * after this check blocks on the same lock and removes the timer after the
-     * task has published its sleeping state. */
-    if (interruptible && signal_has_unblocked_action(t)) {
-        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
-        return 1;
-    }
-
-    if (ticks == 0)
-        ticks = 1;
+    /* wake_tick is in PIT ticks of 10 ms. Round up to a whole tick. */
+    u64 wake = now_ticks() + MAX((ns + 9999999ULL) / 10000000ULL, 1ULL);
+    struct list_head *queue = &sleep_queue[this_cpu_id()];
+    struct list_head *pos = queue->next;
 
     /*
      * Set wake_tick BEFORE linking the node and releasing the lock.
      * This prevents a lost-wakeup race where the tick handler removes
      * the task from the sleep list before wake_tick is visible.
      */
-    t->wake_tick = now + ticks;
+    t->wake_tick = wake;
     t->sleeping = true;
     t->sleep_cpu = this_cpu_id();
 
@@ -1726,15 +1708,9 @@ static int sched_sleep_ns_common(u64 ns, bool interruptible)
      * stops at the first sleeper that is not due, which makes waking O(due)
      * rather than O(sleepers).
      */
-    struct list_head *pos = sleep_queue[this_cpu_id()].next;
-
-    while (pos != &sleep_queue[this_cpu_id()]) {
-        struct task *o = list_entry(pos, struct task, sleep_node);
-
-        if (o->wake_tick > now + ticks)
-            break;
+    while (pos != queue &&
+           list_entry(pos, struct task, sleep_node)->wake_tick <= wake)
         pos = pos->next;
-    }
     __list_add(&t->sleep_node, pos->prev, pos);
 
     /*
@@ -1750,9 +1726,61 @@ static int sched_sleep_ns_common(u64 ns, bool interruptible)
      */
     t->state = TASK_BLOCKED;
     sched_remove(t);
+}
+
+void sched_prepare_sleep_current(u64 ns)
+{
+    struct task *t = current_task();
+    u64 flags;
+
+    if (!t)
+        return;
+    flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
+    sched_queue_sleep_locked(t, ns);
+    spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+}
+
+void sched_finish_sleep_current(void)
+{
+    struct task *t = current_task();
+    u64 flags;
+    u32 cpu;
+
+    if (!t)
+        return;
+    cpu = t->sleep_cpu;
+    if (cpu >= MAX_CPUS)
+        return;
+    flags = spinlock_irqsave(&sleep_lock[cpu]);
+    if (t->sleeping) {
+        list_del(&t->sleep_node);
+        list_init(&t->sleep_node);
+        t->sleeping = false;
+    }
+    spinlock_unlock_irqrestore(&sleep_lock[cpu], flags);
+}
+
+static int sched_sleep_ns_common(u64 ns, bool interruptible)
+{
+    struct task *t = current_task();
+    u64 flags;
+
+    if (!t)
+        return 0;
+
+    /* Check while holding the sleep-list lock. A sender that queues a signal
+     * after this check blocks on the same lock and removes the timer after the
+     * task has published its sleeping state. */
+    flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
+    if (interruptible && signal_has_unblocked_action(t)) {
+        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+        return 1;
+    }
+    sched_queue_sleep_locked(t, ns);
     spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
 
     schedule();
+    sched_finish_sleep_current();
     return interruptible && signal_has_unblocked_action(t) ? 1 : 0;
 }
 

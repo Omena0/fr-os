@@ -241,6 +241,19 @@ int sched_sleep_ns(u64 ns);
 /* Sleep for `ns`, returning 1 when an actionable unblocked signal woke it. */
 int sched_sleep_interruptible_ns(u64 ns);
 
+/*
+ * A wait for an event with a time limit, in three steps. Under the lock that
+ * guards the event, publish the waiter and call sched_prepare_sleep_current();
+ * then drop the lock and call schedule(); then call
+ * sched_finish_sleep_current(), which removes the timer if something other than
+ * the timer woke the task. sched_prepare_block_current() is the version without
+ * a time limit and needs no finish step.
+ *
+ * The waker calls sched_interrupt_sleep() and then sched_wake().
+ */
+void sched_prepare_sleep_current(u64 ns);
+void sched_finish_sleep_current(void);
+
 /* Wake a task only when it is on a timed sleep, without preempting the caller. */
 void sched_interrupt_sleep(struct task *t);
 
