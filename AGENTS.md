@@ -198,8 +198,9 @@ stored only in `KERNEL_VERSION` in `src/include/version.h`.
 
 - **Pushing a commit whose subject starts with `<version> - ` to `main` publishes
   a public release** (`.github/workflows/release.yml`), for example
-  `0A - First alpha`. Never use that prefix for anything else, and make such a
-  commit only when the user asks for a release.
+  `0A - First alpha`. Never use that prefix for anything else. The user allows
+  releases without asking when a good amount of features is done: finished
+  batches, not half of one, and only when `make check` and CI pass.
 - The workflow fails unless `KERNEL_VERSION` equals the version in the subject.
   Its notes come from the `## <version>` section of `changelog.md`, or from
   `## Unreleased` if there is none.
