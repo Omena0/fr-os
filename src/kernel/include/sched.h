@@ -242,9 +242,6 @@ int sched_set_policy(struct task *t, u32 policy, u32 rt_priority,
 /* Sleep for `ns`, using the scheduler's timer list. */
 int sched_sleep_ns(u64 ns);
 
-/* Sleep for `ns`, returning 1 when an actionable unblocked signal woke it. */
-int sched_sleep_interruptible_ns(u64 ns);
-
 /*
  * A wait for an event with a time limit, in three steps. Under the lock that
  * guards the event, publish the waiter and call sched_prepare_sleep_current();
@@ -260,9 +257,6 @@ void sched_finish_sleep_current(void);
 
 /* Wake a task only when it is on a timed sleep, without preempting the caller. */
 void sched_interrupt_sleep(struct task *t);
-
-/* Block until `t` is woken, sleeping at most `ns` (0 = forever). */
-int sched_wait_for(struct task *t, u64 ns);
 
 /* The CPU this task currently sits on, for /proc and getcpu(2). */
 u32 sched_task_cpu(struct task *t);

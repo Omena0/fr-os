@@ -1772,7 +1772,7 @@ void sched_finish_sleep_current(void)
     spinlock_unlock_irqrestore(&sleep_lock[cpu], flags);
 }
 
-static int sched_sleep_ns_common(u64 ns, bool interruptible)
+int sched_sleep_ns(u64 ns)
 {
     struct task *t = current_task();
     u64 until = sched_now_ns() + ns;
@@ -1784,47 +1784,11 @@ static int sched_sleep_ns_common(u64 ns, bool interruptible)
     /* A child that exits, among others, wakes a blocked parent without knowing
      * what it is blocked on. Go back to sleep until the time has passed. */
     do {
-        u64 flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
-
-        /* Check while holding the sleep-list lock. A sender that queues a
-         * signal after this check blocks on the same lock and removes the timer
-         * after the task has published its sleeping state. */
-        if (interruptible && signal_has_unblocked_action(t)) {
-            spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
-            if (signal_interrupted())
-                return 1;
-            continue;
-        }
         now = sched_now_ns();
-        sched_queue_sleep_locked(t, until > now ? until - now : 0);
-        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
-
+        sched_prepare_sleep_current(until > now ? until - now : 0);
         schedule();
         sched_finish_sleep_current();
     } while (sched_now_ns() < until);
-
-    return interruptible && signal_interrupted() ? 1 : 0;
-}
-
-int sched_sleep_ns(u64 ns)
-{
-    return sched_sleep_ns_common(ns, false);
-}
-
-int sched_sleep_interruptible_ns(u64 ns)
-{
-    return sched_sleep_ns_common(ns, true);
-}
-
-int sched_wait_for(struct task *t, u64 ns)
-{
-    if (!t)
-        return -ESRCH;
-    if (t->state == TASK_ZOMBIE || t->detached)
-        return 0;
-    if (ns)
-        return sched_sleep_ns(ns);
-    sched_block_current();
     return 0;
 }
 

@@ -237,8 +237,8 @@ To add a syscall:
 
 1. Add the number to `uapi/syscall.h`, and any structs or flags to a uapi header.
 2. Write the kernel implementation (in `src/kernel/proc/` or a subsystem file).
-3. Add an `sc_*` wrapper in the file in
-   `src/kernel/syscalls/` that fits, and register it in `syscall_init`.
+3. Add an `sc_*` handler in the file of `src/kernel/syscalls/` that fits, declare
+   it in `syscalls.h` there, and enter it in the table in `syscall.c`.
 4. Add the libc `sys_*` stub in `src/libc/src/syscall.c` (it uses `__syscallN`
    and `check0`), then the public API in a libc source and its header.
 5. Add cases to a suite in `tests/runtime/kernel/`. **Update that suite's

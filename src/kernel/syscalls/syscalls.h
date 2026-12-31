@@ -4,7 +4,133 @@
 #ifndef SYSCALLS_H
 #define SYSCALLS_H
 
+#include <task.h>
+
 struct syscall_regs;
+
+/* The task that made the system call. */
+static inline struct task *caller(void)
+{
+    return current_task();
+}
+
+/* process.c */
+__noreturn long sc_exit(struct syscall_regs *r);
+__noreturn long sc_exit_group(struct syscall_regs *r);
+long sc_getpid(struct syscall_regs *r);
+long sc_getppid(struct syscall_regs *r);
+long sc_gettid(struct syscall_regs *r);
+long sc_set_tid_address(struct syscall_regs *r);
+long sc_fork(struct syscall_regs *r);
+long sc_execve(struct syscall_regs *r);
+long sc_wait4(struct syscall_regs *r);
+long sc_waitid(struct syscall_regs *r);
+long sc_clone(struct syscall_regs *r);
+long sc_thread_create(struct syscall_regs *r);
+long sc_getpgid(struct syscall_regs *r);
+long sc_setpgid(struct syscall_regs *r);
+long sc_setsid(struct syscall_regs *r);
+long sc_getuid(struct syscall_regs *r);
+long sc_getgid(struct syscall_regs *r);
+long sc_getrlimit(struct syscall_regs *r);
+long sc_setrlimit(struct syscall_regs *r);
+long sc_get_init_cmd(struct syscall_regs *r);
+
+/* tls.c */
+long sc_arch_prctl(struct syscall_regs *r);
+long sc_get_tls_base(struct syscall_regs *r);
+long sc_get_tls_size(struct syscall_regs *r);
+
+/* signal.c */
+long sc_rt_sigaction(struct syscall_regs *r);
+long sc_rt_sigprocmask(struct syscall_regs *r);
+long sc_rt_sigpending(struct syscall_regs *r);
+long sc_rt_sigsuspend(struct syscall_regs *r);
+long sc_rt_sigreturn(struct syscall_regs *r);
+long sc_rt_sigqueueinfo(struct syscall_regs *r);
+long sc_sigaltstack(struct syscall_regs *r);
+long sc_kill(struct syscall_regs *r);
+long sc_tkill(struct syscall_regs *r);
+
+/* sched.c */
+long sc_sched_yield(struct syscall_regs *r);
+long sc_getcpu(struct syscall_regs *r);
+long sc_futex(struct syscall_regs *r);
+
+/* system.c */
+long sc_uname(struct syscall_regs *r);
+long sc_sysinfo(struct syscall_regs *r);
+long sc_shutdown(struct syscall_regs *r);
+
+/* devices.c */
+long sc_screen_claim(struct syscall_regs *r);
+long sc_screen_release(struct syscall_regs *r);
+long sc_gfx_info(struct syscall_regs *r);
+long sc_gfx_present(struct syscall_regs *r);
+long sc_kbd_state(struct syscall_regs *r);
+long sc_kbd_typematic(struct syscall_regs *r);
+long sc_mouse_info(struct syscall_regs *r);
+long sc_audio_write(struct syscall_regs *r);
+long sc_audio_stop(struct syscall_regs *r);
+long sc_audio_set_format(struct syscall_regs *r);
+
+/* fd.c */
+long sc_open(struct syscall_regs *r);
+long sc_openat(struct syscall_regs *r);
+long sc_close(struct syscall_regs *r);
+long sc_dup(struct syscall_regs *r);
+long sc_dup3(struct syscall_regs *r);
+long sc_fcntl(struct syscall_regs *r);
+long sc_ioctl(struct syscall_regs *r);
+
+/* io.c */
+long sc_read(struct syscall_regs *r);
+long sc_write(struct syscall_regs *r);
+long sc_readv(struct syscall_regs *r);
+long sc_writev(struct syscall_regs *r);
+long sc_preadv(struct syscall_regs *r);
+long sc_pwritev(struct syscall_regs *r);
+long sc_pread(struct syscall_regs *r);
+long sc_pwrite(struct syscall_regs *r);
+long sc_lseek(struct syscall_regs *r);
+long sc_getdents(struct syscall_regs *r);
+long sc_fsync(struct syscall_regs *r);
+long sc_sync(struct syscall_regs *r);
+
+/* path.c */
+long sc_fstat(struct syscall_regs *r);
+long sc_stat(struct syscall_regs *r);
+long sc_lstat(struct syscall_regs *r);
+long sc_fstatat(struct syscall_regs *r);
+long sc_access(struct syscall_regs *r);
+long sc_chdir(struct syscall_regs *r);
+long sc_fchdir(struct syscall_regs *r);
+long sc_getcwd(struct syscall_regs *r);
+long sc_mkdir(struct syscall_regs *r);
+long sc_mkdirat(struct syscall_regs *r);
+long sc_rmdir(struct syscall_regs *r);
+long sc_unlink(struct syscall_regs *r);
+long sc_unlinkat(struct syscall_regs *r);
+long sc_rename(struct syscall_regs *r);
+long sc_renameat(struct syscall_regs *r);
+long sc_symlink(struct syscall_regs *r);
+long sc_link(struct syscall_regs *r);
+long sc_readlink(struct syscall_regs *r);
+long sc_chmod(struct syscall_regs *r);
+long sc_fchmod(struct syscall_regs *r);
+long sc_chown(struct syscall_regs *r);
+long sc_fchown(struct syscall_regs *r);
+long sc_truncate(struct syscall_regs *r);
+long sc_ftruncate(struct syscall_regs *r);
+
+/* memory.c */
+long sc_brk(struct syscall_regs *r);
+long sc_mmap(struct syscall_regs *r);
+long sc_munmap(struct syscall_regs *r);
+long sc_mprotect(struct syscall_regs *r);
+long sc_mremap(struct syscall_regs *r);
+long sc_mlock(struct syscall_regs *r);
+long sc_madvise(struct syscall_regs *r);
 
 /* poll.c */
 long sc_poll(struct syscall_regs *r);
