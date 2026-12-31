@@ -199,13 +199,28 @@ def background_read(guest):
     guest.expect("\n" + PROMPT)
 
 
+def games(guest):
+    """Programs that take over the keyboard give it back when they end, whether
+    they quit or are killed."""
+    for name, key in (("snake", "q"), ("tetris", "q"), ("paint", "q"),
+                      ("paint_gui", "q"), ("triangle", CTRL_C)):
+        start(guest, name)
+        time.sleep(SETTLE)
+        guest.send(key)
+        guest.expect(PROMPT)
+        guest.command("echo back", "\nback\n")
+    start_cat(guest)
+    guest.send(CTRL_D)
+    guest.expect(PROMPT)
+
+
 def errors(guest):
     guest.command("fg", "fg: current: no such job\n")
     guest.command("bg 7", "bg: 7: no such job\n")
     guest.command("nosuchprogram", "nosuchprogram: ")
 
 
-CASES = (interrupt, stop_and_continue, background, background_read, errors)
+CASES = (interrupt, stop_and_continue, background, background_read, games, errors)
 
 
 def main(argv):
