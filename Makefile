@@ -468,7 +468,7 @@ $(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) tools/in
 	python3 tools/initrd.py --out $@ --program init=$(INIT_ELF) \
 		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF)
 
-$(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.elf $(BUILD)/initrd-runtime.img tools/disk.py
+$(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.elf $(BUILD)/initrd-runtime.img $(FS_IMAGE) tools/disk.py
 	@echo "--stage1 build/stage1.bin \\"
 	@echo "--stage2 build/stage2.bin \\"
 	python3 tools/disk.py --stage1 build/stage1.bin \
