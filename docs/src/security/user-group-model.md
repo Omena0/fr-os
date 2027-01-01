@@ -1,6 +1,6 @@
 # Users and Groups
 
-Every process acts for a user and for some groups, and every file belongs to one of each. The kernel only knows their numbers. The names are in `/etc/passwd` and `/etc/group`, which the libc reads.
+Every process acts for a user and for some groups, and every file belongs to one of each. The kernel only knows their numbers. The names are in `/etc/passwd` and `/etc/group`, which the libc reads. [accounts.md](../userspace/accounts.md) is about those, and how to log in.
 
 ## Credentials
 

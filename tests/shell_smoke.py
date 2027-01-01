@@ -235,10 +235,10 @@ def typing(guest):
     guest.send(CTRL_C)
     guest.expect("\n" + PROMPT)
     guest.send("PS1='%n %~%# '\n")
-    guest.expect("\nroot /# ")
-    guest.send("cd\n")
     guest.expect("\nroot ~# ")
-    guest.command(f"cd /; PS1='{PROMPT}'")
+    guest.send("cd /\n")
+    guest.expect("\nroot /# ")
+    guest.command(f"cd; PS1='{PROMPT}'")
 
 
 def pipelines(guest):
@@ -262,11 +262,13 @@ def pipelines(guest):
 
 
 def leaving(guest):
-    """Another shell starts when this one ends."""
-    guest.command("x=old; exit")
-    guest.command("echo ${x:-new} $SHLVL", "\nnew 1\n")
-    guest.send(CTRL_D)
-    guest.expect("\n" + PROMPT)
+    """Somebody else can log in when the shell ends. This one has no password."""
+    for end in "x=old; exit\n", CTRL_D:
+        guest.send(end)
+        guest.expect("login: ")
+        guest.send("root\n")
+        guest.expect("\n" + PROMPT)
+        guest.command("echo ${x:-new} $SHLVL", "\nnew 1\n")
 
 
 CASES = (interrupt, stop_and_continue, background, background_read, games, errors, typing, pipelines,

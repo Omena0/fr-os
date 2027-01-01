@@ -21,8 +21,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
 | Fr Core | `src/kernel` | The kernel. Its banner and panics say Fr Core, not Fr OS |
 | Fr Boot | `src/boot` | Stage 1 (MBR) and stage 2 (into long mode) |
 | Fr Libc | `src/libc` | C runtime shared by userland |
-| Fr Init | `src/userspace/init` | First process; starts the shell, and starts it again |
-| Fr Userland | `src/userspace/*` | The shell (`sh`), coreutils, games, paint, triangle, ansi |
+| Fr Init | `src/userspace/init` | First process; runs `login` on the console, again and again |
+| Fr Userland | `src/userspace/*` | The shell (`sh`), `accounts/` (login, su, ...), coreutils, games, paint, triangle, ansi |
 
 - `prompt.txt` is the original, aspirational spec. It is not a description of
   current state. Do not edit it.
@@ -54,7 +54,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   or a file under `filesystem/` changed; put anything worth keeping in
   `filesystem/`. The build installs
   its programs into `filesystem/bin/`; files added there by hand are packed and
-  never deleted.
+  never deleted. Files that are not simply root's are in `tools/permissions.txt`.
 - `src/libc/src/*.c` is collected automatically; public headers are in
   `src/libc/include/`.
 - `src/userspace/<name>/` - userland programs, packed into the initrd by
@@ -101,7 +101,7 @@ environment variables. See `docs/src/build/run-script.md` for run.sh's environme
 behaviour.
 
 `make check` runs, in order: `release-test`, `docs-check`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `shell-cases`, `host-share`,
-`mount-disks`, `machine-smoke`, `display-smoke`, `input-smoke`, `usb-disks`, `partitions`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `machine-smoke`, `display-smoke`, `input-smoke`, `usb-disks`, `partitions`, `accounts`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to

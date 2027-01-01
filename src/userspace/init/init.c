@@ -1,8 +1,9 @@
 /*
  * init.c - Fr Init, the first process.
  *
- * It starts the shell on the console, and starts it again when it ends. Before the first one it
- * runs the command that the kernel was given with init=. Processes whose parent is gone become
+ * It lets users log in on the console, one after the other. The first session after the start is
+ * that of the user in /etc/autologin, who does not have to type a password. Before it, this runs
+ * the command that the kernel was given with init=. Processes whose parent is gone become
  * children of this one, which waits for them too.
  */
 #include <errno.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -23,6 +25,9 @@
 extern ssize_t sys_get_init_cmd(char *buf, size_t len);
 
 #define SHELL           "/bin/sh"
+#define LOGIN           "/bin/login"
+#define AUTOLOGIN_FILE  "/etc/autologin"
+#define CONSOLE         "/dev/console"
 #define COMMAND_MAX     4096
 #define CANNOT_START    127
 
@@ -77,10 +82,51 @@ static void run_first_command(void)
     run(SHELL, argv);
 }
 
+/* Who is logged in after the start. AUTOLOGIN= on the command line of the kernel comes first,
+ * and with nothing after it, it is nobody. Returns "" for that. */
+static const char *first_user(void)
+{
+    static char name[64];
+    const char *given = getenv("AUTOLOGIN");
+    FILE *file;
+
+    if (given) {
+        snprintf(name, sizeof(name), "%s", given);
+        unsetenv("AUTOLOGIN");
+        return name;
+    }
+    file = fopen(AUTOLOGIN_FILE, "re");
+    if (file && !fgets(name, sizeof(name), file))
+        name[0] = '\0';
+    if (file)
+        fclose(file);
+    name[strcspn(name, " \n")] = '\0';
+    return name;
+}
+
+/* One session, from login to the end of the shell. Without the root filesystem there is no
+ * login, and then it is a shell alone. */
+static int run_session(const char *user)
+{
+    char *login[] = { "login", "-p", NULL, NULL, NULL }, *shell[] = { "-sh", NULL };
+    int status;
+
+    if (*user) {
+        login[2] = "-f";
+        login[3] = (char *)user;
+    }
+    status = access(LOGIN, X_OK) == 0 ? run(LOGIN, login) : run(SHELL, shell);
+    /* login has given the terminal to the user. */
+    if (chown(CONSOLE, 0, 0) == 0)
+        chmod(CONSOLE, 0600);
+    return status;
+}
+
 int main(void)
 {
-    char *argv[] = { "-sh", NULL };     /* the - makes it a login shell */
+    const char *user;
 
+    umask(022);
     say("%s %s (build %s, rev %s)", FR_INIT_NAME, KERNEL_VERSION, KERNEL_BUILD_STAMP,
         KERNEL_GIT_REV);
     say("%s system bring-up -- pid %ld, page size %d bytes", FR_PROJECT_NAME, (long)getpid(),
@@ -93,14 +139,17 @@ int main(void)
     signal(SIGHUP, SIG_IGN);
     ioctl(STDIN_FILENO, TIOCNOTTY);
 
+    user = first_user();
     run_first_command();
     say("type 'help' for the command list");
     for (;;) {
         time_t started = time(NULL);
-        int status = run(SHELL, argv);
+        int status = run_session(user);
+
+        user = "";
 
         if (WIFSIGNALED(status))
-            say("the shell ended with signal %d, and starts again", WTERMSIG(status));
+            say("the session ended with signal %d", WTERMSIG(status));
         /* One that cannot work must not use all of the processor. */
         if (status && time(NULL) - started < 2)
             sleep(2);

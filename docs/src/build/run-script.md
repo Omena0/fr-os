@@ -34,6 +34,7 @@ in the boot banner.
 | `postloglevel=N` | Minimum kernel log level once PID 1 is up (default WARN) |
 | `init=CMD` | Command for the shell, which init runs once after the banner (alias: `autorun=CMD`) |
 | `NAME=V` | With a name in capitals: a variable for init and all programs, such as `PS1` or `TZ` |
+| `AUTOLOGIN=U` | The user who is logged in after the start. With nothing after the `=`, it asks |
 
 `CMD` is anything that `sh -c` takes, such as `init='ls / | head -3'`.
 

@@ -233,6 +233,11 @@ int main(int argc, char **argv)
     bool commands = false, from_input = false;
     int i = 1;
 
+    /* A program with the set-user-ID bit that runs commands may not know what they do. */
+    if (geteuid() != getuid() || getegid() != getgid()) {
+        setgid(getgid());
+        setuid(getuid());
+    }
     shell.pid = getpid();
     shell.login = argc && argv[0][0] == '-';
     shell.name = xstrdup(!argc ? "sh" : argv[0] + shell.login);

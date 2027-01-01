@@ -200,6 +200,7 @@
       },
       "Fr Init and Shell": {
         "userspace/init-system": "Fr Init",
+        "userspace/accounts": "Accounts",
         "userspace/shell": "Shell"
       },
       "Fr Libc": {

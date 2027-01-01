@@ -6,7 +6,7 @@ The init system is PID 1. It is the first userspace process started by the kerne
 
 ## Implementation Status
 
-Fr Init is `src/userspace/init/init.c`. It runs the command from `init=`, if there is one, and then the [shell](shell.md) as a login shell. When the shell ends, it starts another one. Each of them gets a session of its own with the console as its terminal, which Fr Init gives up for that. It waits for all orphaned children. `poweroff` turns the machine off.
+Fr Init is `src/userspace/init/init.c`. It runs the command from `init=`, if there is one, and then `login`, for the user in `/etc/autologin` the first time. When a session ends, it asks for [somebody else](accounts.md). Each of them gets a session of its own with the console as its terminal, which Fr Init gives up for that. It waits for all orphaned children. `poweroff` turns the machine off.
 
 Words of the kernel command line with a name in capitals, such as `PS1='$ '`, are variables in its environment, and so in that of all programs.
 

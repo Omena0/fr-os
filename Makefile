@@ -460,7 +460,7 @@ $(FS_TYPE_STAMP): FORCE
 	@mkdir -p $(dir $@)
 	@if [ "$$(cat $@ 2>/dev/null)" != "$(FS_TYPE)" ]; then echo "$(FS_TYPE)" > $@; fi
 
-$(FS_IMAGE): $(FS_BIN) $(MODULES_CHECKED) $(MODULES_INDEX) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py
+$(FS_IMAGE): $(FS_BIN) $(MODULES_CHECKED) $(MODULES_INDEX) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py tools/permissions.py tools/permissions.txt
 	@mkdir -p $(dir $@)
 	$(FS_PACK) $@
 
@@ -594,6 +594,12 @@ input-smoke: $(DISK) $(FS_IMAGE)
 usb-disks: $(DISK) $(FS_IMAGE)
 	@echo "== USB disks =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/usb_disks.py $(DISK) || [ $$? -eq 77 ]
+
+# Log in, change passwords, and add users.
+.PHONY: accounts
+accounts: $(DISK) $(FS_IMAGE)
+	@echo "== accounts =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/accounts.py $(DISK) || [ $$? -eq 77 ]
 
 # Disks with partitions, and the root filesystem on one.
 .PHONY: partitions
@@ -742,7 +748,7 @@ docs-check:
 	@python3 tests/docs_check.py
 
 .PHONY: check
-check: release-test docs-check verify-isa-test boot-smoke shell-smoke shell-cases host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test docs-check verify-isa-test boot-smoke shell-smoke shell-cases host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions accounts sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -862,6 +868,7 @@ help:
 	@echo "make display-smoke read the screen, with each graphics card"
 	@echo "make input-smoke  press keys and move the mouse"
 	@echo "make usb-disks    plug in USB disks and pull them out"
+	@echo "make accounts     log in, change passwords, and add users"
 	@echo "make partitions   mount partitions, also as the root filesystem"
 	@echo "make sound-smoke play tones on each sound card, and measure them"
 	@echo "make panic-smoke stop the kernel in several ways, and check its report"

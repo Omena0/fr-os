@@ -1,6 +1,6 @@
 # Shell
 
-`/bin/sh` is the shell of Fr OS, in `src/userspace/sh/`. It is an ordinary program, which [Fr Init](init-system.md) starts on the console. It follows POSIX, with what people miss most from zsh and bash.
+`/bin/sh` is the shell of Fr OS, in `src/userspace/sh/`. It is an ordinary program, which [`login`](accounts.md) starts on the console. It follows POSIX, with what people miss most from zsh and bash.
 
 ```
 sh [-aefilnuvxC] [-o OPTION] [FILE [ARGUMENT]...]

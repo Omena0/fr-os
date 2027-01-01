@@ -1,0 +1,10 @@
+# What files of the root filesystem belong to and who may use them, if that is not root, and
+# 755 for programs and directories and 644 for others. For tools/mkext4.py and tools/mkfs.py.
+#
+# path          mode    user    group
+/bin/passwd     4755    0       0
+/bin/su         4755    0       0
+/etc/shadow     0600    0       0
+/home/user      0700    1000    1000
+/root           0700    0       0
+/tmp            1777    0       0

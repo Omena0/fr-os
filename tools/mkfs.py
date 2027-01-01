@@ -28,6 +28,8 @@ import os
 import struct
 import sys
 
+import permissions
+
 BLOCK_SIZE = 4096
 MAGIC = 0x53465246          # "FRFS" little-endian
 VERSION = 1
@@ -244,17 +246,20 @@ def main():
             put_block(n.indirect, ptrs)
 
     # Inode table.
+    special = permissions.read()
     for n in nodes:
         direct = list(n.blocks[:12])
         direct += [0] * (12 - len(direct))
-        mode = S_IFDIR | 0o755 if n.is_dir else S_IFREG | n.perm
+        perm, user, group = special.get("/" + os.path.relpath(n.path, args.source),
+                                        (0o755 if n.is_dir else n.perm, 0, 0))
+        mode = (S_IFDIR if n.is_dir else S_IFREG) | perm
         size = len(n.dir_bytes) if n.is_dir else n.size
         # A directory is named by its parent, its own "." and each child's "..".
         nlink = 2 + sum(c.is_dir for c in n.children) if n.is_dir else 1
         blocks512 = (len(n.blocks) + (1 if n.indirect else 0)) * (BLOCK_SIZE // 512)
         inode = struct.pack(
             "<HHIIQQII12II10I",
-            mode, nlink, 0, 0, size, blocks512,
+            mode, nlink, user, group, size, blocks512,
             n.mtime, 0, *direct, n.indirect, n.mtime, n.mtime, *([0] * 8))
         off = inode_table_block * BLOCK_SIZE + (n.ino - 1) * INODE_SIZE
         image[off:off + INODE_SIZE] = inode

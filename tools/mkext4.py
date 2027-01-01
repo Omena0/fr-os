@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+import permissions
+
 
 def tool(name):
     # Distributions put these in sbin, which is not in everybody's PATH.
@@ -58,13 +60,21 @@ def main():
     partial = args.out + ".partial"
     with tempfile.TemporaryDirectory(dir=os.path.dirname(args.out) or ".") as tree:
         paths = staged(args.source, tree)
+        directories = {p for p in paths if os.path.isdir(tree + p)}
         with open(partial, "wb") as image:
             image.truncate(args.size_mb * 1024 * 1024)
         subprocess.run(
             [mkfs, "-q", "-F", "-L", "fr-os", "-b", "4096", "-m", "0",
              "-E", "root_owner=0:0", "-d", tree, *args.options.split(), partial],
             check=True)
-    owners = "".join(f'sif "{path}" uid 0\nsif "{path}" gid 0\n' for path in paths)
+    owners = ""
+    special = permissions.read()
+    for path in paths:
+        mode, user, group = special.get(path, (None, 0, 0))
+        owners += f'sif "{path}" uid {user}\nsif "{path}" gid {group}\n'
+        if mode is not None:
+            kind = 0o040000 if path in directories else 0o100000
+            owners += f'sif "{path}" mode 0{kind | mode:o}\n'
     done = subprocess.run([debugfs, "-w", "-f", "-", partial], input=owners, text=True,
                           capture_output=True, check=True)
     errors = [line for line in done.stderr.splitlines() if not line.startswith("debugfs ")]

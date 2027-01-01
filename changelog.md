@@ -42,11 +42,12 @@
 - The last line of a file is visible when it does not end with a newline. The prompt was written over it; now it is marked with `%`, as in zsh.
 - Reading a directory, as with `cat`, is `EISDIR` and no longer `EBADF`.
 - Added a real shell, `/bin/sh`, in place of the few commands that init knew: pipes, redirection, variables, `if`, `for`, `while`, `case`, functions, patterns such as `*.c`, scripts, and most of what POSIX asks for. What you type has colours, suggestions, completion with Tab, a history that stays, and a search with `^R`.
-- Init starts the shell again when it ends, so `exit` no longer turns the machine off. `poweroff` does.
+- `exit` ends the session, and no longer turns the machine off. `poweroff` does.
 - `init=` on the command line of the kernel takes anything that the shell does, and names in capitals, such as `PS1=`, are variables for all programs.
 - Scripts that start with `#!` can be run like programs.
 - The libc has `glob`, `fnmatch`, `setjmp`, `strsignal` and `getpwnam`, and `fopen` knows `e`.
 - Fixed `realloc`: making a block smaller by 16 or 32 bytes damaged the memory after it.
+- There are users: `login` on the console when a session ends, passwords, `su`, `passwd`, `useradd`, `userdel` and `id`. After the start, root is logged in without a question; `/etc/autologin` or `AUTOLOGIN=` changes that.
 - Added `chmod`, `chown` and `chgrp`, and `umask` in the shell. `ls -l` shows names of users, and the special permissions.
 - Users and groups count: each process acts for some, files have an owner and permissions, and the kernel checks them. There are the set-user-ID, set-group-ID and sticky bits, `umask`, and `setuid`, `setgroups` and the like. `/proc` and signals are limited in the same way.
 - Added `/dev/random`, `/dev/urandom`, `getrandom` and `getentropy`.
