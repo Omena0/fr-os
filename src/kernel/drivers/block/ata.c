@@ -6,15 +6,16 @@
  * read has no other work to overlap, and polling keeps the driver usable before
  * the interrupt layer is ready. QEMU's IDE controller implements all of this.
  *
- * This is the first storage driver, chosen because it needs no PCI
- * enumeration. The block layer above it is driver-agnostic, so a virtio-blk
- * driver (docs/src/drivers/storage-driver.md) can be added beside it.
+ * This is the driver for old hardware: it needs nothing but fixed I/O ports. A
+ * virtio disk is much faster, see virtio_blk.c.
  */
 #include <block.h>
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
 #include <wait.h>
+#include <uapi/errno.h>
+#include "block_drivers.h"
 
 KLOG_SUBSYSTEM("ata");
 
@@ -66,10 +67,10 @@ struct ata_drive {
     u32 sectors;
 };
 
-static struct block_device ata_devices[BLOCK_MAX_DEVICES];
-static struct ata_drive ata_drives[BLOCK_MAX_DEVICES];
-static int ata_count;
-static bool ata_ready;
+#define ATA_MAX_DRIVES 4      /* two channels, two drives on each */
+
+static struct block_device ata_devices[ATA_MAX_DRIVES];
+static struct ata_drive ata_drives[ATA_MAX_DRIVES];
 
 static int ata_wait_for(struct ata_drive *d, u8 mask, u8 value, u64 timeout_us)
 {
@@ -80,7 +81,7 @@ static int ata_wait_for(struct ata_drive *d, u8 mask, u8 value, u64 timeout_us)
     while (((status = inb(d->io + ATA_REG_STATUS)) & mask) != value) {
         if (rdtsc() - start > limit) {
             klog(KLOG_ERROR, "drive at %x timed out, status %x", d->io, status);
-            return -1;
+            return -EIO;
         }
         io_wait();
     }
@@ -125,14 +126,14 @@ static int ata_identify(struct ata_drive *d)
     u8 status = inb(d->io + ATA_REG_STATUS);
 
     if (status == 0 || status == 0xFF)
-        return -1;              /* no drive on this slot, or no channel */
+        return -EIO;              /* no drive on this slot, or no channel */
     if (ata_wait(d, ATA_SR_BSY, 0) < 0)
-        return -1;
+        return -EIO;
     if (inb(d->io + ATA_REG_LBA1) || inb(d->io + ATA_REG_LBA2))
-        return -1;              /* not an ATA device */
+        return -EIO;              /* not an ATA device */
 
     if (ata_wait(d, ATA_SR_DRQ, ATA_SR_DRQ) < 0)
-        return -1;
+        return -EIO;
 
     insw(d->io + ATA_REG_DATA, id, 256);
 
@@ -148,7 +149,7 @@ static int ata_identify(struct ata_drive *d)
 static int ata_command(struct ata_drive *d, u8 cmd, u32 lba, u32 count)
 {
     if (ata_select(d, lba) < 0)
-        return -1;
+        return -EIO;
     outb(d->io + ATA_REG_SECCOUNT, (u8)count);      /* 0 means 256 */
     outb(d->io + ATA_REG_LBA0, (u8)lba);
     outb(d->io + ATA_REG_LBA1, (u8)(lba >> 8));
@@ -159,26 +160,21 @@ static int ata_command(struct ata_drive *d, u8 cmd, u32 lba, u32 count)
 
 static int ata_result(struct ata_drive *d)
 {
-    return inb(d->io + ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF) ? -1 : 0;
+    return inb(d->io + ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF) ? -EIO : 0;
 }
 
 /* Wait for the drive to finish; fail if it reports an error. */
 static int ata_wait_idle(struct ata_drive *d)
 {
-    return ata_wait(d, ATA_SR_BSY, 0) < 0 ? -1 : ata_result(d);
+    return ata_wait(d, ATA_SR_BSY, 0) < 0 ? -EIO : ata_result(d);
 }
 
 /* Wait until the drive wants the next sector moved. */
 static int ata_wait_data(struct ata_drive *d)
 {
     if (ata_wait_idle(d) < 0)
-        return -1;
+        return -EIO;
     return ata_wait(d, ATA_SR_DRQ, ATA_SR_DRQ);
-}
-
-static bool ata_range_ok(const struct ata_drive *d, u64 lba, u32 count)
-{
-    return d && d->present && lba <= d->sectors && count <= d->sectors - lba;
 }
 
 static int ata_read(struct block_device *dev, u64 lba, u32 count, void *buf)
@@ -186,17 +182,14 @@ static int ata_read(struct block_device *dev, u64 lba, u32 count, void *buf)
     struct ata_drive *d = dev->private;
     u8 *p = buf;
 
-    if (!ata_range_ok(d, lba, count))
-        return -1;
-
     while (count) {
         u32 n = count > ATA_MAX_SECTORS ? ATA_MAX_SECTORS : count;
 
         if (ata_command(d, ATA_CMD_READ_PIO, (u32)lba, n) < 0)
-            return -1;
+            return -EIO;
         for (u32 i = 0; i < n; i++, p += BLOCK_SECTOR_SIZE) {
             if (ata_wait_data(d) < 0)
-                return -1;
+                return -EIO;
             insw(d->io + ATA_REG_DATA, p, BLOCK_SECTOR_SIZE / 2);
         }
         lba += n;
@@ -210,21 +203,18 @@ static int ata_write(struct block_device *dev, u64 lba, u32 count, const void *b
     struct ata_drive *d = dev->private;
     const u8 *p = buf;
 
-    if (!ata_range_ok(d, lba, count))
-        return -1;
-
     while (count) {
         u32 n = count > ATA_MAX_SECTORS ? ATA_MAX_SECTORS : count;
 
         if (ata_command(d, ATA_CMD_WRITE_PIO, (u32)lba, n) < 0)
-            return -1;
+            return -EIO;
         for (u32 i = 0; i < n; i++, p += BLOCK_SECTOR_SIZE) {
             if (ata_wait_data(d) < 0)
-                return -1;
+                return -EIO;
             outsw(d->io + ATA_REG_DATA, p, BLOCK_SECTOR_SIZE / 2);
         }
         if (ata_wait_idle(d) < 0)
-            return -1;
+            return -EIO;
         lba += n;
         count -= n;
     }
@@ -235,15 +225,15 @@ static int ata_flush(struct block_device *dev)
 {
     struct ata_drive *d = dev->private;
 
-    if (!d || !d->present || ata_select(d, 0) < 0)
-        return -1;
+    if (ata_select(d, 0) < 0)
+        return -EIO;
     outb(d->io + ATA_REG_CMD, ATA_CMD_FLUSH);
     if (ata_wait_for(d, ATA_SR_BSY, 0, ATA_FLUSH_TIMEOUT_US) < 0)
-        return -1;
+        return -EIO;
     return ata_result(d);
 }
 
-int block_init(void)
+void ata_init(void)
 {
     static const struct {
         u16 io;
@@ -254,15 +244,10 @@ int block_init(void)
         { ATA_SECONDARY_IO, ATA_SECONDARY_CTRL, "hdc" },
     };
 
-    if (ata_ready)
-        return ata_count;
-    ata_ready = true;
-    ata_count = 0;
-
     for (int ch = 0; ch < 2; ch++) {
         for (int unit = 0; unit < 2; unit++) {
-            struct ata_drive *d = &ata_drives[ata_count];
-            struct block_device *b = &ata_devices[ata_count];
+            struct ata_drive *d = &ata_drives[ch * 2 + unit];
+            struct block_device *b = &ata_devices[ch * 2 + unit];
 
             d->io = channels[ch].io;
             d->ctrl = channels[ch].ctrl;
@@ -275,55 +260,11 @@ int block_init(void)
             b->name = unit ? (ch == 0 ? "hdb" : "hdd")
                            : channels[ch].name;
             b->sectors = d->sectors;
-            b->sector_size = BLOCK_SECTOR_SIZE;
             b->read = ata_read;
             b->write = ata_write;
             b->flush = ata_flush;
             b->private = d;
-            ata_count++;
-
-            klog(KLOG_INFO, "%s: %u sectors (%llu KiB)",
-                      b->name, b->sectors,
-                      (unsigned long long)b->sectors / 2);
+            block_register(b);
         }
     }
-    return ata_count;
-}
-
-int block_device_count(void)
-{
-    return ata_count;
-}
-
-struct block_device *block_device_at(int index)
-{
-    if (index < 0 || index >= ata_count)
-        return NULL;
-    return &ata_devices[index];
-}
-
-u64 block_device_bytes(struct block_device *dev)
-{
-    return dev ? (u64)dev->sectors * dev->sector_size : 0;
-}
-
-int block_read(struct block_device *dev, u64 lba, u32 count, void *buf)
-{
-    if (!dev || !dev->read)
-        return -1;
-    return dev->read(dev, lba, count, buf);
-}
-
-int block_write(struct block_device *dev, u64 lba, u32 count, const void *buf)
-{
-    if (!dev || !dev->write)
-        return -1;
-    return dev->write(dev, lba, count, buf);
-}
-
-int block_flush(struct block_device *dev)
-{
-    if (!dev || !dev->flush)
-        return -1;
-    return dev->flush(dev);
 }

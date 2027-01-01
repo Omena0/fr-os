@@ -1381,7 +1381,7 @@ out:
     return rc;
 }
 
-/* Called after block_init(): mount the FrFS root at /, a writable RAM
+/* Called when the block devices are there: mount the FrFS root at /, a writable RAM
  * filesystem at /tmp and the devices at /dev. main.c calls this; the fs drivers register themselves
  * first so vfs_mount can find them.
  *

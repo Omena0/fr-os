@@ -68,6 +68,7 @@ Probe functions are called by the device manager during PCI enumeration or virtu
 
 - [hybrid-architecture.md](hybrid-architecture.md)
 - [kernel-drivers.md](kernel-drivers.md)
+- [pci.md](pci.md)
 - [userspace-drivers.md](userspace-drivers.md)
 - [driver-communication.md](driver-communication.md)
 - [display-driver.md](display-driver.md)

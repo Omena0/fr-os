@@ -21,7 +21,7 @@
 
 #include <console.h>
 #include <drivers/serial.h>
-#include <block.h>
+#include <drivers/block/block_drivers.h>
 #include <pci.h>
 #include <vfs.h>
 #include <fw_cfg.h>
@@ -431,13 +431,14 @@ void kmain(uint64_t bootinfo_phys)
     /* Before the filesystems, which give their files the time of day. */
     ktime_init();
     pci_init();
-    block_init();
+    virtio_blk_init();
+    ata_init();
 
     /*
      * The filesystem drivers and the mount tree: frfs is the root at /, ramfs the
-     * scratch space at /tmp and devfs has the devices at /dev. block_init() above
-     * must already be done because the frfs driver scans the block devices for a
-     * volume.
+     * scratch space at /tmp and devfs has the devices at /dev. The
+     * disks above must already be there because the frfs driver looks for a volume
+     * on them.
      */
     vfs_init_frfs();
     vfs_init_ramfs();

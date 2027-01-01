@@ -39,9 +39,10 @@ with shell-style quoting.
 |---|---|---|
 | `IMAGE` | `build/os.img` | Boot disk image |
 | `FS_IMAGE` | `build/fs.img` | Second disk (root filesystem); omitted if the file is missing. The guest writes to it, and `make` overwrites it when a program or `filesystem/` changes |
+| `FS_BUS` | `virtio` | How that disk is connected: `virtio`, or `ide` for the ATA driver |
 | `MEM` | `4G` | Guest RAM |
 | `SMP` | `1` | Guest CPUs (1 is required; see `sched_init`) |
-| `MACHINE` | `pc,acpi=off` | QEMU machine type (ACPI off: the kernel has no ACPI support) |
+| `MACHINE` | `pc,acpi=off` | QEMU machine type (ACPI off: the kernel has no ACPI support). `q35,acpi=off` has PCI Express; its IDE disks are AHCI, which has no driver yet |
 | `LOG` | `build/serial.log` | Serial log destination (and `<LOG>.debug` for port 0xE9) |
 | `RUN_TIMEOUT` | unset | Seconds before a bounded non-interactive run stops QEMU; `0` or unset is interactive |
 | `DEBUG` | `0` | `1` enables run.sh diagnostics and tails the log |

@@ -1,9 +1,8 @@
 /*
- * block.h - block devices and the layer above them.
+ * block.h - block devices.
  *
- * A block device is a fixed number of 512-byte sectors with a synchronous
- * read/write. Drivers register one here; the filesystem layer mounts one by
- * looking at its first sector.
+ * A block device is a number of 512-byte sectors with a synchronous read and write.
+ * Drivers register one here; a filesystem finds its own by looking at the contents.
  */
 #ifndef BLOCK_H
 #define BLOCK_H
@@ -11,26 +10,27 @@
 #include <types.h>
 
 #define BLOCK_SECTOR_SIZE 512
-#define BLOCK_MAX_DEVICES 4
+#define BLOCK_MAX_DEVICES 16
 
+/* The operations return 0 or a negative errno, and get a range that exists. */
 struct block_device {
     const char *name;
-    u32 sectors;
-    u32 sector_size;
+    u64 sectors;
     int (*read)(struct block_device *dev, u64 lba, u32 count, void *buf);
-    int (*write)(struct block_device *dev, u64 lba, u32 count, const void *buf);
-    int (*flush)(struct block_device *dev);
+    int (*write)(struct block_device *dev, u64 lba, u32 count,
+                 const void *buf);              /* NULL if it is read-only */
+    int (*flush)(struct block_device *dev);     /* NULL without a write cache */
     void *private;
 };
 
-/* Probe the ATA buses and register every drive found. Idempotent. */
-int block_init(void);
+/* Add a device, which has to stay valid. Only during boot. */
+int block_register(struct block_device *dev);
 
 int block_device_count(void);
 struct block_device *block_device_at(int index);
-u64 block_device_bytes(struct block_device *dev);
 
-/* Read or write whole sectors. Both return 0 or a negative errno. */
+/* Read or write whole sectors. `buf` is any kernel memory. Both return 0 or a negative
+ * errno. */
 int block_read(struct block_device *dev, u64 lba, u32 count, void *buf);
 int block_write(struct block_device *dev, u64 lba, u32 count, const void *buf);
 

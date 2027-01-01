@@ -4,6 +4,23 @@
 
 The storage driver provides block device access (read/write of fixed-size sectors) to the filesystem layer. In QEMU, the primary storage device is `virtio-blk`, which is exposed as a PCI device.
 
+## Implementation Status
+
+- `src/kernel/drivers/block/block.c` keeps the list of block devices and checks ranges.
+  The interface is in `src/kernel/include/block.h`: read, write and flush of 512-byte
+  sectors, each of which returns when it is done.
+- `virtio_blk.c` drives the disks of QEMU, named `vda`, `vdb` and so on. Data goes
+  directly between the disk and the caller's memory. It uses the virtio layer that
+  [pci.md](pci.md) describes, and supports read-only disks and flushing.
+- `ata.c` drives IDE disks with programmed I/O, named `hda` to `hdd`. It is for old
+  hardware, and for QEMU with `FS_BUS=ide`.
+- There is one request at a time for each disk, and its end is polled for. The
+  filesystems hold a spinlock during disk I/O, so there is nothing else the CPU could do.
+  Once that is a sleeping lock, requests can wait for an interrupt and overlap; the
+  virtqueue code allows several on their way already.
+- The I/O queue with `struct bio`, interrupts for completion and the userspace driver
+  below are the design, and do not exist yet.
+
 ## virtio-blk Protocol
 
 virtio-blk is a virtual block device specification. The kernel communicates with it via virtio split queues:

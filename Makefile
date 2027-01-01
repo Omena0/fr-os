@@ -410,6 +410,9 @@ all: $(DISK) $(FS_IMAGE)
 
 # The root filesystem is writable, so every target that boots for a test boots a
 # scratch copy of it. $(FS_IMAGE) belongs to `make run`, and QEMU locks it.
+#
+# Each test uses a different machine, so that all of them are covered: boot-smoke a PC
+# with PCI Express, shell-smoke an IDE disk, and test-runtime the defaults of run.sh.
 
 # Boot smoke test: the only check that starts a CPU. It builds the image it
 # boots, so a stale image cannot be mistaken for a boot bug, and reuses run.sh
@@ -419,7 +422,7 @@ all: $(DISK) $(FS_IMAGE)
 boot-smoke: $(DISK) $(FS_IMAGE)
 	@rm -f $(BUILD)/.boot-smoke-skipped
 	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-smoke.img
-	@FS_IMAGE=$(BUILD)/fs-smoke.img python3 tests/boot_smoke.py --image $(DISK) $(BOOT_SMOKE_ARGS); \
+	@MACHINE=$${MACHINE:-q35,acpi=off} FS_IMAGE=$(BUILD)/fs-smoke.img python3 tests/boot_smoke.py --image $(DISK) $(BOOT_SMOKE_ARGS); \
 	 rc=$$?; \
 	 if [ $$rc -eq 0 ]; then exit 0; fi; \
 	 if [ $$rc -eq 77 ]; then \
@@ -432,7 +435,7 @@ boot-smoke: $(DISK) $(FS_IMAGE)
 .PHONY: shell-smoke
 shell-smoke: $(DISK) $(FS_IMAGE)
 	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-shell.img
-	@FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
+	@FS_BUS=$${FS_BUS:-ide} FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
 
 .PHONY: gfx-sound-smoke
 gfx-sound-smoke: $(DISK) $(FS_BIN)

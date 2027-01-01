@@ -20,25 +20,11 @@ struct device {
 };
 ```
 
-## PCI Enumeration
+## PCI
 
-During early boot, the kernel scans PCI bus 0 (and bridges recursively):
-
-```c
-for (uint8_t bus = 0; bus < 256; bus++)
-    for (uint8_t dev = 0; dev < 32; dev++)
-        for (uint8_t func = 0; func < 8; func++) {
-            uint16_t vendor = pci_read_config_word(bus, dev, func, 0);
-            if (vendor == 0xFFFF) continue;  // no device
-            struct device *d = alloc_device();
-            d->bus = BUS_PCI;
-            d->pci_bus = bus; d->pci_dev = dev; d->pci_func = func;
-            device_register(d);
-            driver_try_probe(d);
-        }
-```
-
-QEMU provides virtio devices on the PCI bus (vendor `0x1AF4`).
+PCI devices are found at boot, and drivers register for the ones they support. This part
+is implemented and is described in [pci.md](pci.md). The generic `struct device` above,
+interrupts for PCI devices and userspace drivers are not.
 
 ## Driver Probe and Bind
 

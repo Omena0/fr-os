@@ -86,14 +86,14 @@ Fast path (sequential read, page cache hit):
 
 The VFS and block interfaces above are the target. What the tree has today:
 
-- **Block layer.** `src/kernel/include/block.h`, with an ATA PIO driver
-  (`src/kernel/drivers/ata.c`) for QEMU's IDE controller. virtio-blk, the primary
-  device described in the storage-driver document, is not implemented yet.
+- **Block layer.** `src/kernel/include/block.h`, with drivers for virtio disks and for
+  IDE. See [storage-driver.md](../drivers/storage-driver.md).
 - **Root filesystem.** FrFS (`src/kernel/fs/frfs.c`, formatted by
   `tools/mkfs.py`): 4 KiB blocks, 128-byte inodes, 12 direct block pointers plus
   one single-indirect block, directory entries with `rec_len`, and three times of
   nanosecond resolution for each inode. It is mounted
-  read-write from the first block device whose superblock carries the FrFS magic.
+  from the first block device whose superblock carries the FrFS magic, read-only if the
+  disk is.
   There is no journal; writes are ordered so a kernel crash can leak space but
   not corrupt the tree, and unlinked inodes left behind are reclaimed at mount.
   `tools/fsck_frfs.py` checks an image.
@@ -101,8 +101,8 @@ The VFS and block interfaces above are the target. What the tree has today:
   Dentries and inodes are cached without eviction, so each on-disk inode exists
   once in memory; there is no page cache. An unlinked file keeps its storage
   until its last descriptor closes. One lock, `vfs_lock()`, covers all of it.
-- **Boot image.** `filesystem/` is packed into `build/fs.img`, attached as the
-  second IDE disk. Programs the build produces are installed in
+- **Boot image.** `filesystem/` is packed into `build/fs.img`, which run.sh
+  attaches as a virtio disk. Programs the build produces are installed in
   `filesystem/bin/`; files added there by hand are packed and left alone.
   `init`'s `run` searches `PATH` (default `/bin:/usr/bin`).
 

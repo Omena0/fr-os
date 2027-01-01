@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 DEBUG="${DEBUG:-0}"
 IMAGE="${IMAGE:-build/os.img}"
 FS_IMAGE="${FS_IMAGE:-build/fs.img}"
+FS_BUS="${FS_BUS:-virtio}"
 MEM="${MEM:-4G}"
 SMP="${SMP:-1}"
 MACHINE="${MACHINE:-pc,acpi=off}"
@@ -36,7 +37,12 @@ qemu_args=(
 )
 
 if [ -f "$FS_IMAGE" ]; then
-    qemu_args+=(-drive "file=${FS_IMAGE},format=raw,if=ide,index=1,media=disk")
+    fs_drive="file=${FS_IMAGE},format=raw,media=disk"
+    case "$FS_BUS" in
+        virtio) qemu_args+=(-drive "${fs_drive},if=virtio") ;;
+        ide) qemu_args+=(-drive "${fs_drive},if=ide,index=1") ;;
+        *) echo "run.sh: FS_BUS has to be virtio or ide" >&2; exit 2 ;;
+    esac
 fi
 
 if [ "$AUDIO" = 1 ]; then

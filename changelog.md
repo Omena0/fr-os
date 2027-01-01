@@ -18,6 +18,8 @@
 ### Devices
 
 - PCI and PCI Express devices are found at boot and listed in the log.
+- Virtio disks work, and the root filesystem uses one in QEMU. `FS_BUS=ide ./run.sh` has the IDE disk of before.
+- A disk that is read-only is mounted read-only.
 - `/dev` has `null`, `zero`, `full`, `tty`, `console`, `ptmx` and `pts`. `stat` reports device numbers in `st_rdev`.
 - `open` accepts `O_NOCTTY`.
 

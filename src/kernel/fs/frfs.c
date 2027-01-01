@@ -1347,7 +1347,7 @@ static bool frfs_geometry_ok(const struct frfs_superblock *s,
 static struct block_device *frfs_find_device(const char *devname,
                                              struct frfs_superblock *s)
 {
-    int count = block_init();
+    int count = block_device_count();
     u8 sector[BLOCK_SECTOR_SIZE];
 
     for (int i = 0; i < count; i++) {
@@ -1476,6 +1476,7 @@ static int frfs_mount(struct fs_type *fs, const char *devname,
     sb->s_blocksize = FRFS_BLOCK_SIZE;
     sb->s_name = "frfs";
     sb->s_private = vol;
+    sb->s_flags = vol->dev->write ? 0 : VFS_RDONLY;
     list_init(&sb->s_inodes);
 
     rc = frfs_iget(sb, vol->root_ino, &root);
@@ -1496,7 +1497,8 @@ static int frfs_mount(struct fs_type *fs, const char *devname,
     }
     sb->s_root_inode = root;
     mnt->mnt_sb = sb;
-    frfs_reclaim_orphans(sb);
+    if (!(sb->s_flags & VFS_RDONLY))
+        frfs_reclaim_orphans(sb);
     *mount_ret = mnt;
     return 0;
 

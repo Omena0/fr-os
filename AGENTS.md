@@ -43,11 +43,11 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (FrFS), `drivers/` (including
-  `ata.c`), `core/` (klog, panic, kprintf), `include/` (kernel headers),
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (FrFS), `drivers/` (`pci/`,
+  `virtio/`, `block/` and single files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed by `tools/mkfs.py`
-  into `build/fs.img` and attached as the second IDE disk. The guest writes to
+  into `build/fs.img` and attached as a virtio disk (`FS_BUS=ide` for IDE). The guest writes to
   that image, and it keeps the changes until `make` repacks it because a program
   or a file under `filesystem/` changed; put anything worth keeping in
   `filesystem/`. The build installs
@@ -311,10 +311,10 @@ offsets, not all of them.
 
 ## Current gaps (verified on this tree)
 
-- The root filesystem is FrFS on the second IDE disk, mounted read-write; `/tmp`
+- The root filesystem is FrFS on the second disk, mounted read-write; `/tmp`
   is a ramfs and `/dev` a devfs (`devfs.h`). FrFS files are at most 4 MiB, a volume at most 128 MiB and 1023
-  inodes, and there is no journal. ext4 and virtio-blk (the spec's target) are
-  not implemented; the storage driver is ATA PIO.
+  inodes, and there is no journal. ext4 (the spec's target) is
+  not implemented. Disks are virtio-blk or ATA PIO, and both poll.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
   off during disk I/O. A thread ends only on its own way back to user mode,
   so a sleeping lock could replace it.
