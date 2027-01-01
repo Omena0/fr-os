@@ -1,7 +1,9 @@
 
 # Changelog
 
-## Unreleased
+## 0C
+
+A complete terminal layer with pseudo-terminals, a `/dev` directory, PCI with fast virtio disks, file times, and support for all the memory of larger machines.
 
 ### Terminal
 
