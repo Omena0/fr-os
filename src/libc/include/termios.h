@@ -37,6 +37,8 @@ int tcsendbreak(int fd, int duration);
 
 /* The line speed. It is kept, and has no effect. */
 typedef uint32_t speed_t;
+typedef uint32_t tcflag_t;
+typedef uint8_t cc_t;
 speed_t cfgetispeed(const struct termios *t);
 speed_t cfgetospeed(const struct termios *t);
 int cfsetispeed(struct termios *t, speed_t speed);

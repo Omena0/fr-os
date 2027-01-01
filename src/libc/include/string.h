@@ -44,6 +44,7 @@ size_t strcspn(const char *s, const char *reject);
 char  *strtok(char *s, const char *delim);
 char  *strtok_r(char *s, const char *delim, char **save);
 char  *strerror(int errnum);
+char  *strsignal(int sig);
 
 #ifdef __cplusplus
 }

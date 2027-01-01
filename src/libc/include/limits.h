@@ -34,7 +34,7 @@
 
 /* What the kernel accepts. */
 #define NAME_MAX 255    /* bytes in the name of a file */
-#define PATH_MAX 256    /* bytes in a path, with the final zero */
+#define PATH_MAX 4096   /* bytes in a path, with the final zero */
 #define PIPE_BUF 4096   /* bytes that go into a pipe in one piece */
 
 #endif /* LIMITS_H */

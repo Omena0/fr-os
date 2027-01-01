@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <stdint.h>
+#include <signal.h>
+#include <stdio.h>
 
 void *memset(void *dst, int c, size_t n)
 {
@@ -454,4 +456,32 @@ char *strerror(int errnum)
             return (char *)table[i].msg;
     }
     return "Unknown error";
+}
+
+/* ------------------------------ signal strings ---------------------------- */
+
+char *strsignal(int sig)
+{
+    static const char *const names[] = {
+        [SIGHUP] = "Hangup", [SIGINT] = "Interrupt", [SIGQUIT] = "Quit",
+        [SIGILL] = "Illegal instruction", [SIGTRAP] = "Trace trap", [SIGABRT] = "Aborted",
+        [SIGBUS] = "Bus error", [SIGFPE] = "Arithmetic exception", [SIGKILL] = "Killed",
+        [SIGUSR1] = "User signal 1", [SIGSEGV] = "Segmentation fault",
+        [SIGUSR2] = "User signal 2", [SIGPIPE] = "Broken pipe", [SIGALRM] = "Alarm clock",
+        [SIGTERM] = "Terminated", [SIGSTKFLT] = "Stack fault", [SIGCHLD] = "Child exited",
+        [SIGCONT] = "Continued", [SIGSTOP] = "Stopped (signal)", [SIGTSTP] = "Stopped",
+        [SIGTTIN] = "Stopped (tty input)", [SIGTTOU] = "Stopped (tty output)",
+        [SIGURG] = "Urgent data", [SIGXCPU] = "CPU time limit exceeded",
+        [SIGXFSZ] = "File size limit exceeded", [SIGVTALRM] = "Virtual timer expired",
+        [SIGPROF] = "Profiling timer expired", [SIGWINCH] = "Window size changed",
+        [SIGIO] = "I/O possible", [SIGPWR] = "Power failure", [SIGSYS] = "Bad system call",
+    };
+    static __thread char other[32];
+
+    if (sig > 0 && sig < (int)(sizeof(names) / sizeof(*names)))
+        return (char *)names[sig];
+    snprintf(other, sizeof(other), sig >= SIGRTMIN && sig <= SIGRTMAX ? "Real-time signal %d"
+                                                                      : "Unknown signal %d",
+             sig >= SIGRTMIN && sig <= SIGRTMAX ? sig - SIGRTMIN : sig);
+    return other;
 }

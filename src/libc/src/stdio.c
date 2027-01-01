@@ -620,8 +620,8 @@ int fclose(FILE *stream)
 
 /*
  * The mode string is validated rather than pattern-matched loosely: POSIX
- * allows only [rwa] followed by an optional 'b' and an optional '+', in that
- * order and at most once each. The previous code looked only at mode[1], so
+ * allows only [rwa] followed by 'b', '+' and 'e' (close it in execve), each of them
+ * optional. The previous code looked only at mode[1], so
  * "rw" opened read-only and "r+b" fell through to the plain 'r' path -- a typo
  * became a silently wrong open rather than an error.
  */
@@ -663,6 +663,10 @@ FILE *fopen(const char *path, const char *mode)
     for (p = mode + 1; *p; p++) {
         if (*p == 'b')
             continue;
+        if (*p == 'e') {
+            oflags |= O_CLOEXEC;
+            continue;
+        }
         if (*p == '+' && !plus) {
             plus = 1;
             continue;

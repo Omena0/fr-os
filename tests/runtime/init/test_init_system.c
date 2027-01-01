@@ -13,6 +13,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -164,6 +166,55 @@ static int test_realloc_basic(void) {
     ptr = realloc(ptr, 20);
     TEST_ASSERT(ptr != NULL, "realloc should resize");
     free(ptr);
+    return TEST_PASS;
+}
+
+/* A block that gets smaller leaves its neighbour alone, whatever is left over. */
+static int test_realloc_shrink(void) {
+    for (size_t by = 0; by <= 96; by += 8) {
+        char *first = malloc(112), *second = malloc(112), *smaller;
+
+        TEST_ASSERT(first && second, "two blocks");
+        memset(first, 1, 112);
+        memset(second, 2, 112);
+        smaller = realloc(first, 112 - by);
+        TEST_ASSERT(smaller != NULL, "a smaller block");
+        for (size_t i = 0; i < 112 - by; i++)
+            TEST_ASSERT_EQ(smaller[i], 1, "its contents stay");
+        for (size_t i = 0; i < 112; i++)
+            TEST_ASSERT_EQ(second[i], 2, "so do those of the next one");
+        free(smaller);
+        free(second);           /* this looks at what is ahead of the block */
+    }
+    return TEST_PASS;
+}
+
+static void jump(jmp_buf env, int value) {
+    longjmp(env, value);
+}
+
+static int test_setjmp(void) {
+    jmp_buf env;
+    sigjmp_buf with_mask;
+    sigset_t set, old;
+    volatile int times = 0;
+    int value = setjmp(env);
+
+    TEST_ASSERT_EQ(value, times, "setjmp returns what longjmp says");
+    times++;
+    if (value < 3)
+        jump(env, value + 1);
+    if (setjmp(env) == 0)
+        longjmp(env, 0);        /* which cannot be 0 */
+
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    if (sigsetjmp(with_mask, 1) == 0) {
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        siglongjmp(with_mask, 1);
+    }
+    sigprocmask(SIG_SETMASK, NULL, &old);
+    TEST_ASSERT(!sigismember(&old, SIGUSR1), "the signal mask comes back");
     return TEST_PASS;
 }
 
@@ -400,6 +451,8 @@ struct test_suite test_init_system = {
         { "memcmp_basic", test_memcmp_basic, false },
         { "malloc_basic", test_malloc_basic, false },
         { "realloc_basic", test_realloc_basic, false },
+        { "realloc_shrink", test_realloc_shrink, false },
+        { "setjmp", test_setjmp, false },
         { "calloc_basic", test_calloc_basic, false },
         { "strcat_basic", test_strcat_basic, false },
         { "strncat_basic", test_strncat_basic, false },
@@ -419,5 +472,5 @@ struct test_suite test_init_system = {
         { "exit_basic", test_exit_basic, true },
         { "abort_basic", test_abort_basic, true },
     },
-    .num_cases = 34,
+    .num_cases = 36,
 };
