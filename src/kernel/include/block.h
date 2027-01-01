@@ -8,6 +8,7 @@
 #ifndef BLOCK_H
 #define BLOCK_H
 
+#include <list.h>
 #include <types.h>
 
 struct vfs_super;
@@ -40,7 +41,11 @@ struct block_device {
     u32 writers;                /* how often it is open for writing in /dev */
     u32 users;
     bool gone, unregistered;
-    char made_name[8];
+    char made_name[24];
+    struct list_head partitions;        /* of a disk, or the place in that list */
+    struct block_device *disk;          /* that this is a partition of, or NULL */
+    unsigned number;                    /* of the partition, from 1 */
+    u64 first;                          /* sector of the disk */
     struct devfs_node *node;
 };
 
@@ -57,7 +62,7 @@ void block_unregister(struct block_device *dev);
 bool block_get(struct block_device *dev);
 void block_put(struct block_device *dev);
 
-/* Disks have an index below this. */
+/* Disks have an index below this. Partitions have none. */
 int block_device_count(void);
 struct block_device *block_device_at(int index);        /* or NULL */
 
@@ -65,8 +70,20 @@ struct block_device *block_device_at(int index);        /* or NULL */
 u32 block_device_number(const struct block_device *dev);
 struct block_device *block_device_find(u32 number);
 
-/* Add a device to /dev. For block_register(). */
-int block_add_node(struct block_device *dev);
+/* A device by its name, with or without /dev/, or NULL. */
+struct block_device *block_device_named(const char *name);
+
+/* Whether a filesystem that can write is on the device, or one that shares sectors with it:
+ * the disk of a partition, or a partition of the disk. */
+bool block_is_mounted(const struct block_device *dev);
+/* The same for somebody who has it open for writing in /dev. */
+bool block_is_written(const struct block_device *dev);
+
+/* For block.c. Under vfs_lock(). */
+int block_add_node(struct block_device *dev);           /* to /dev */
+void block_add_partitions(struct block_device *disk);
+void block_disconnect_partitions(struct block_device *disk);
+void block_free_partitions(struct block_device *disk);
 
 /* Read or write whole sectors. `buf` is any kernel memory. Both return 0 or a negative
  * errno. */

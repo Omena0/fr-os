@@ -5,6 +5,7 @@
 #include <crc.h>
 
 #define CRC32C_POLYNOMIAL 0x82F63B78u       /* bits reversed */
+#define CRC32_POLYNOMIAL  0xEDB88320u       /* bits reversed */
 #define CRC16_POLYNOMIAL  0xA001u           /* bits reversed */
 
 static u32 crc32c_bytes(u32 crc, const u8 *p, size_t len)
@@ -39,6 +40,18 @@ u32 crc32c(u32 crc, const void *data, size_t len)
     crc = (u32)value;
     for (; len; len--, p++)
         __asm__("crc32b %1, %0" : "+r"(crc) : "m"(*p));
+    return crc;
+}
+
+u32 crc32(u32 crc, const void *data, size_t len)
+{
+    const u8 *p = data;
+
+    while (len--) {
+        crc ^= *p++;
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ (crc & 1 ? CRC32_POLYNOMIAL : 0);
+    }
     return crc;
 }
 

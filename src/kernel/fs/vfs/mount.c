@@ -71,7 +71,8 @@ static int super_share(struct fs_type *fs, const struct vfs_source *source,
     struct vfs_super *sb = source->dev->super;
 
     if (!sb)
-        return source->dev->writers && !source->read_only ? -EBUSY : 0;
+        return !source->read_only &&
+               (block_is_written(source->dev) || block_is_mounted(source->dev)) ? -EBUSY : 0;
     if (strcmp(sb->s_name, fs->name) ||
         source->read_only != !!(sb->s_flags & VFS_RDONLY))
         return -EBUSY;
@@ -136,7 +137,8 @@ static int super_remount(struct vfs_super *sb, bool read_only)
         list_for_each_entry(in, &sb->s_inodes, i_sb_list)
             if (!in->nlink && !(sb->s_flags & VFS_SHARED))
                 return -EBUSY;
-    } else if (sb->s_dev && (!sb->s_dev->write || sb->s_dev->writers)) {
+    } else if (sb->s_dev && (!sb->s_dev->write || block_is_written(sb->s_dev) ||
+                             block_is_mounted(sb->s_dev))) {
         return sb->s_dev->write ? -EBUSY : -EROFS;
     }
     if (sb->s_ops && sb->s_ops->remount)

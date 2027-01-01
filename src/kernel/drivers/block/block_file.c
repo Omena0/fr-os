@@ -151,7 +151,7 @@ static int device_open(void *data, u32 flags, struct file **out)
     if (write && !dev->write)
         return -EROFS;
     /* The filesystem has its own idea of what is on the disk. */
-    if (write && dev->super && !(dev->super->s_flags & VFS_RDONLY))
+    if (write && block_is_mounted(dev))
         return -EBUSY;
     if (!block_get(dev))
         return -ENXIO;

@@ -54,7 +54,7 @@ They describe the format of their reports themselves. `hid/report.c` reads that,
 
 ## Disks
 
-A disk is `/dev/sda` and so on, and is mounted with `mount /dev/sda /somewhere`. Nothing is partitioned yet, so the filesystem has to be on the whole disk. `umount` writes everything, and the disk can be pulled out after it.
+A disk is `/dev/sda` and so on, and is mounted with `mount /dev/sda /somewhere`. Most sticks have a partition, which is `/dev/sda1`. `umount` writes everything, and the disk can be pulled out after it.
 
 If it is pulled out before, all further access is an error, and what was not written is lost. `umount` still works, and the name of the disk is free after that (`block_disconnect()` and `block_get()` in `block.h`).
 

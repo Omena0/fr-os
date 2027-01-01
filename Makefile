@@ -580,6 +580,12 @@ usb-disks: $(DISK) $(FS_IMAGE)
 	@echo "== USB disks =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/usb_disks.py $(DISK) || [ $$? -eq 77 ]
 
+# Disks with partitions, and the root filesystem on one.
+.PHONY: partitions
+partitions: $(DISK) $(FS_IMAGE)
+	@echo "== partitions =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/partitions.py $(DISK) || [ $$? -eq 77 ]
+
 # Stop the kernel in several ways, and check its report.
 .PHONY: panic-smoke
 panic-smoke: $(DISK) $(FS_IMAGE) $(BUILD)/test-modules/test_crash.ko
@@ -715,7 +721,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke input-smoke usb-disks sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke input-smoke usb-disks partitions sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -833,6 +839,7 @@ help:
 	@echo "make machine-smoke boot machines with other hardware"
 	@echo "make input-smoke  press keys and move the mouse"
 	@echo "make usb-disks    plug in USB disks and pull them out"
+	@echo "make partitions   mount partitions, also as the root filesystem"
 	@echo "make sound-smoke play tones on each sound card, and measure them"
 	@echo "make panic-smoke stop the kernel in several ways, and check its report"
 	@echo "make clean      remove build/"

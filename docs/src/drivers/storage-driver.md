@@ -20,6 +20,12 @@ The storage driver provides block device access (read/write of fixed-size sector
   hardware, and for QEMU with `FS_BUS=ide`.
 - `nvme`, `ahci` and `ata` are [modules](../kernel/module-system.md) in the initrd. The first
   two are loaded when there is such a controller.
+- `partition.c` finds partitions, by an MBR with its logical ones or a GPT, which is checked
+  and has a second copy. They are `sda1` or `nvme0n1p1` and so on, up to 15 for each disk,
+  and `/proc/partitions` lists them. The table is read when the disk appears.
+- The root filesystem is looked for on whole disks only. `root=/dev/sda1` on the command line
+  of the kernel takes a partition, and `ro` does not write to it. Without that, booting on a
+  computer with another system would mount its partition and write to it.
 - There is one request at a time for each disk, and its end is polled for. The
   filesystems hold a spinlock during disk I/O, so there is nothing else the CPU could do.
   Once that is a sleeping lock, requests can wait for an interrupt and overlap; the

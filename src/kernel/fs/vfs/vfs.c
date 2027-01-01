@@ -11,6 +11,7 @@
  * spinlock because the block drivers poll, so there is nothing to sleep on. Once they
  * use interrupts it has to become one that sleeps, and finer.
  */
+#include <cmdline.h>
 #include <export.h>
 #include <block.h>
 #include <klog.h>
@@ -114,19 +115,49 @@ static const struct {
     { "9p", "root" }, { "ext4", "" }, { "frfs", "" },
 };
 
-/* Open a filesystem of this type on any disk. Returns -ENODEV if none has one. */
+/* root= and ro of the command line. */
+static struct {
+    char device[32];            /* empty for any disk */
+    bool read_only;
+} root_wish;
+
+static void read_root_wish(void)
+{
+    const char *text = boot_cmdline();
+    char key[16], value[sizeof(root_wish.device)];
+    bool has_value;
+
+    while (cmdline_next(&text, key, sizeof(key), value, sizeof(value), &has_value)) {
+        if (!strcmp(key, "root"))
+            strlcpy(root_wish.device, value, sizeof(root_wish.device));
+        else if (!strcmp(key, "ro"))
+            root_wish.read_only = true;
+    }
+}
+
+static int open_disk(struct fs_type *fs, struct block_device *dev, struct vfs_super **out)
+{
+    struct vfs_source source = {
+        .name = "", .dev = dev, .data = "", .read_only = !dev->write || root_wish.read_only,
+    };
+
+    return vfs_super_open(fs, &source, out);
+}
+
+/* Open a filesystem of this type on the disk of root=, or on any. Returns -ENODEV if none has
+ * one. Partitions have to be asked for: one that is just there can be the system that
+ * somebody has on this computer, and we would write to it. */
 static int open_any_disk(struct fs_type *fs, struct vfs_super **out)
 {
+    if (*root_wish.device) {
+        struct block_device *dev = block_device_named(root_wish.device);
+
+        return dev ? open_disk(fs, dev, out) : -ENODEV;
+    }
     for (int i = 0; i < block_device_count(); i++) {
         struct block_device *dev = block_device_at(i);
-        struct vfs_source source = {
-            .name = "", .dev = dev, .data = "",
-        };
 
-        if (!dev)
-            continue;
-        source.read_only = !dev->write;
-        if (vfs_super_open(fs, &source, out) == 0)
+        if (dev && open_disk(fs, dev, out) == 0)
             return 0;
     }
     return -ENODEV;
@@ -142,7 +173,7 @@ static int mount_first(void)
         struct fs_type *fs = vfs_find_type(root_types[i].type);
         char name[32];
 
-        if (!fs)
+        if (!fs || (*root_wish.device && !(fs->flags & VFS_ON_DEVICE)))
             continue;
         rc = fs->flags & VFS_ON_DEVICE ? open_any_disk(fs, &sb)
                                        : vfs_super_open(fs, &source, &sb);
@@ -186,6 +217,7 @@ int vfs_mount_root(void)
     } others[] = { { "ramfs", "/tmp" }, { "devfs", "/dev" }, { "proc", "/proc" } };
     int rc;
 
+    read_root_wish();
     rc = mount_root();
     for (size_t i = 0; rc < 0 && i < ARRAY_SIZE(last_resorts); i++)
         if (module_request(last_resorts[i]) == 0)

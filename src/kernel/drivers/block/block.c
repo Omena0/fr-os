@@ -8,6 +8,8 @@
 #include <kprintf.h>
 #include <kstring.h>
 #include <module.h>
+#include <procfs.h>
+#include <textbuf.h>
 #include <vfs.h>
 #include <vmm.h>
 #include <uapi/device.h>
@@ -41,6 +43,7 @@ int block_register(struct block_device *dev)
 {
     int rc = -ENOSPC;
 
+    list_init(&dev->partitions);
     vfs_lock();
     if (!dev->name)
         make_name(dev);
@@ -52,15 +55,16 @@ int block_register(struct block_device *dev)
         if (rc < 0)
             devices[i] = NULL;
     }
-    vfs_unlock();
     if (rc < 0) {
         klog(KLOG_ERROR, "%s: cannot add it: error %d", dev->name, -rc);
-        return rc;
+    } else {
+        klog(KLOG_INFO, "%s: %llu sectors (%llu KiB)%s", dev->name,
+             (unsigned long long)dev->sectors, (unsigned long long)dev->sectors / 2,
+             dev->write ? "" : ", read-only");
+        block_add_partitions(dev);
     }
-    klog(KLOG_INFO, "%s: %llu sectors (%llu KiB)%s", dev->name,
-         (unsigned long long)dev->sectors, (unsigned long long)dev->sectors / 2,
-         dev->write ? "" : ", read-only");
-    return 0;
+    vfs_unlock();
+    return rc;
 }
 EXPORT_SYMBOL(block_register);
 
@@ -71,6 +75,7 @@ void block_disconnect(struct block_device *dev)
         dev->gone = true;
         devfs_remove(dev->node);
         dev->node = NULL;
+        block_disconnect_partitions(dev);
     }
     vfs_unlock();
 }
@@ -82,8 +87,14 @@ static void forget(struct block_device *dev)
     for (int i = 0; i < BLOCK_MAX_DEVICES; i++)
         if (devices[i] == dev)
             devices[i] = NULL;
+    block_free_partitions(dev);
     if (dev->release)
         dev->release(dev);
+}
+
+static struct block_device *whole_disk(struct block_device *dev)
+{
+    return dev->disk ? dev->disk : dev;
 }
 
 bool block_get(struct block_device *dev)
@@ -92,7 +103,7 @@ bool block_get(struct block_device *dev)
 
     vfs_lock();
     ok = !dev->gone && module_get(dev->owner);
-    dev->users += ok;
+    whole_disk(dev)->users += ok;
     vfs_unlock();
     return ok;
 }
@@ -102,6 +113,7 @@ void block_put(struct block_device *dev)
     struct module *owner = dev->owner;
 
     vfs_lock();
+    dev = whole_disk(dev);
     if (!--dev->users && dev->unregistered)
         forget(dev);
     vfs_unlock();
@@ -135,17 +147,124 @@ struct block_device *block_device_at(int index)
 
 u32 block_device_number(const struct block_device *dev)
 {
+    const struct block_device *disk = dev->disk ? dev->disk : dev;
+
     for (int i = 0; i < BLOCK_MAX_DEVICES; i++)
-        if (devices[i] == dev)
-            return DEV_DISK(i);
+        if (devices[i] == disk)
+            return DEV_DISK(i) + dev->number;
     return 0;
+}
+
+typedef bool (*device_test)(const struct block_device *dev, const void *arg);
+
+/* The first device of a disk, which may be the disk itself, for which `test` is true. */
+static struct block_device *find_on(struct block_device *disk, device_test test, const void *arg)
+{
+    struct block_device *p;
+
+    if (test(disk, arg))
+        return disk;
+    list_for_each_entry(p, &disk->partitions, partitions)
+        if (test(p, arg))
+            return p;
+    return NULL;
+}
+
+static bool has_number(const struct block_device *dev, const void *number)
+{
+    return dev->number == *(const unsigned *)number;
 }
 
 struct block_device *block_device_find(u32 number)
 {
-    return DEV_MAJOR(number) == DEV_MAJOR(DEV_DISK(0))
-               ? block_device_at((int)(DEV_MINOR(number) / DEV_DISK_MINORS)) : NULL;
+    unsigned partition = DEV_MINOR(number) % DEV_DISK_MINORS;
+    struct block_device *disk;
+
+    if (DEV_MAJOR(number) != DEV_MAJOR(DEV_DISK(0)))
+        return NULL;
+    disk = block_device_at((int)(DEV_MINOR(number) / DEV_DISK_MINORS));
+    return disk ? find_on(disk, has_number, &partition) : NULL;
 }
+
+static bool has_name(const struct block_device *dev, const void *name)
+{
+    return !strcmp(dev->name, name);
+}
+
+struct block_device *block_device_named(const char *name)
+{
+    struct block_device *found = NULL;
+
+    if (!strncmp(name, "/dev/", 5))
+        name += 5;
+    for (int i = 0; i < BLOCK_MAX_DEVICES && !found; i++)
+        if (block_device_at(i))
+            found = find_on(devices[i], has_name, name);
+    return found;
+}
+
+static bool is_mounted(const struct block_device *dev, const void *arg)
+{
+    (void)arg;
+    return dev->super && !(dev->super->s_flags & VFS_RDONLY);
+}
+
+static bool is_written(const struct block_device *dev, const void *arg)
+{
+    (void)arg;
+    return dev->writers != 0;
+}
+
+/* Two partitions have nothing to do with each other, but the disk has with both. */
+static bool any_sharing(const struct block_device *dev, device_test test)
+{
+    if (dev->disk)
+        return test(dev, NULL) || test(dev->disk, NULL);
+    return find_on((struct block_device *)(uintptr_t)dev, test, NULL) != NULL;
+}
+
+bool block_is_mounted(const struct block_device *dev)
+{
+    return any_sharing(dev, is_mounted);
+}
+
+bool block_is_written(const struct block_device *dev)
+{
+    return any_sharing(dev, is_written);
+}
+
+/* ---------------------------------------------------- /proc/partitions ---- */
+
+static void show_device(const struct block_device *dev, struct textbuf *out)
+{
+    u32 number = block_device_number(dev);
+
+    text_printf(out, "%4u %7u %10llu %s\n", DEV_MAJOR(number), DEV_MINOR(number),
+                (unsigned long long)dev->sectors / 2, dev->name);
+}
+
+static void show_partitions(struct textbuf *out)
+{
+    const struct block_device *p;
+
+    text_printf(out, "major minor  #blocks  name\n\n");
+    vfs_lock();
+    for (int i = 0; i < BLOCK_MAX_DEVICES; i++) {
+        if (!block_device_at(i))
+            continue;
+        show_device(devices[i], out);
+        list_for_each_entry(p, &devices[i]->partitions, partitions)
+            show_device(p, out);
+    }
+    vfs_unlock();
+}
+
+static int block_init(void)
+{
+    return procfs_add("partitions", show_partitions);
+}
+
+module_init(block_init);
 
 static bool in_range(const struct block_device *dev, u64 lba, u32 count)
 {
@@ -209,7 +328,7 @@ int block_read(struct block_device *dev, u64 lba, u32 count, void *buf)
         return -EIO;
     if (!in_range(dev, lba, count))
         return -EINVAL;
-    return transfer(dev, lba, count, buf, false);
+    return transfer(whole_disk(dev), dev->first + lba, count, buf, false);
 }
 EXPORT_SYMBOL(block_read);
 
@@ -221,7 +340,7 @@ int block_write(struct block_device *dev, u64 lba, u32 count, const void *buf)
         return -EROFS;
     if (!in_range(dev, lba, count))
         return -EINVAL;
-    return transfer(dev, lba, count, (u8 *)(uintptr_t)buf, true);
+    return transfer(whole_disk(dev), dev->first + lba, count, (u8 *)(uintptr_t)buf, true);
 }
 EXPORT_SYMBOL(block_write);
 
@@ -229,6 +348,7 @@ int block_flush(struct block_device *dev)
 {
     if (dev->gone)
         return -EIO;
+    dev = whole_disk(dev);
     return dev->flush ? dev->flush(dev) : 0;
 }
 EXPORT_SYMBOL(block_flush);

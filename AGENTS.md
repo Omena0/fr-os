@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`mount-disks`, `machine-smoke`, `input-smoke`, `usb-disks`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `machine-smoke`, `input-smoke`, `usb-disks`, `partitions`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -327,7 +327,8 @@ offsets, not all of them.
 ## Current gaps (verified on this tree)
 
 - The root filesystem is ext4 on the second disk; `/tmp` is a ramfs, `/dev` a devfs
-  (`devfs.h`) and `/proc` a procfs (`procfs.h`). What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
+  (`devfs.h`) and `/proc` a procfs (`procfs.h`). Only whole disks are searched for
+  a root; keep it so, as a partition can be the real system of the user. What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
   virtio-blk, NVMe, AHCI or ATA PIO, and all of them poll. Drivers for old hardware, and FrFS, are modules in
   `filesystem/lib/modules/` (`MODULES` in the Makefile), and `run.sh` passes `modules=` for them.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption

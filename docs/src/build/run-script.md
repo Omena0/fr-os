@@ -28,6 +28,8 @@ in the boot banner.
 |---|---|
 | `loglevel=N` | Minimum kernel log level while booting: 0 DEBUG (default), 1 INFO, 2 WARN, 3 ERROR, 4 FATAL |
 | `keyboard.layout=L` | What is printed on the keys: `us` or `fi` |
+| `root=D` | The disk or partition for `/`, such as `/dev/vda1`. Without it, the first whole disk with a filesystem |
+| `ro` | Mount that read-only |
 | `noapic` | Use the PIC and the old timer, as on a machine without an APIC |
 | `postloglevel=N` | Minimum kernel log level once PID 1 is up (default WARN) |
 | `init=CMD` | Command for init to run once after the banner (alias: `autorun=CMD`) |
