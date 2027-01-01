@@ -9,7 +9,7 @@ These are missing entirely or barely stubbed and will cause crashes/compile erro
 | Feature | What exists now | What to add | Why it's #1 | Notes |
 | :-- | :-- | :-- | :-- | :-- |
 | **Core filesystem operations** | FrFS at `/` and ramfs at `/tmp`, both writable. | ext4, the spec's primary FS. | Almost every real program writes files, creates temp files, or needs to chdir. | The VFS design is in `docs/src/filesystem/vfs-layer.md`. |
-| **Live access from the host** | The host can only change files in `filesystem/`, which needs a new image and a reboot. | Mount the filesystem of the running OS in a directory of the host (such as `./host`), to read and change it while the OS runs. A file server in Fr OS and a FUSE program on the host, over a virtio channel. The disk image itself cannot be mounted twice. | Look into a running system, and try a new build of one program without a reboot. | After ext4. Works for every mounted filesystem, because it goes through the VFS. |
+| **Live access from the host** | The host can only change files in `filesystem/`, which needs a new image and a reboot. | Share a directory of the host (such as `./host`) with the running OS: QEMU's `-virtfs` and a 9P client (`9P2000.L` over virtio) as a filesystem driver, mounted at `/host`, or as `/` for a system that lives in a directory. virtio-fs later. | Look into a running system, and try a new build of one program without a reboot. | After ext4. No daemon of our own: QEMU is the server. |
 
 ## P1: High impact for portability
 
@@ -79,4 +79,24 @@ Items from the spec (prompt.txt) that are not yet addressed.
 | **C library: POSIX completeness** | Partial: stdio, malloc, string, time, signal, pthread (stub), termios, poll, dirent, syscall, unistd, stdlib, assert, ctype, getopt, libgen, audio, sound, gfx, resource, sysinfo, scanf, printf, time_fmt, malloc_fork, utf8. | Missing: `regex`, `glob`, `fnmatch`, `wordexp`, `ftw`, `nftw`, `getopt_long`, `argp`, `crypt`, `getpass`, `ttyname`, `isatty`, `ctermid`, `getlogin`, `getpwnam`/`getpwuid`/`getgrnam`/`getgrgid` (need user DB), `syslog`, `openlog`/`closelog`, `setlogmask`, `tmpfile`/`tmpnam`/`mkstemp`/`mkdtemp`, `popen`/`pclose`, `fmemopen`/`open_memstream`, `dprintf`/`vdprintf`, `asprintf`/`vasprintf`, `getline`/`getdelim`, `fopencookie`, `funopen`, `iconv`, `nl_langinfo`, `setlocale`/`localeconv`, `strftime_l`, `wcsftime`, `mbrtowc`/`wcrtomb`, `mbsrtowcs`/`wcsrtombs`, `pthread` full API, `sem_*`/`pthread_rwlock_*`/`pthread_spin_*`/`pthread_barrier_*`, `aio_*`, `mq_*`, `timer_*`, `clock_*`, `sched_*`, `cpu_*`. | `docs/src/userspace/libc.md` and `libc-threading.md`. |
 | **Documentation** | Design docs in `docs/src/` published via GitHub Pages. | Keep docs in sync with implementation. Fix syscall numbers in `docs/src/syscalls/*.md` to match `uapi/syscall.h`. | Known doc error: syscall numbers in docs don't match header. |
 
-**Recommendation:** Tackle in order: **Termios → Core filesystem ops → VFS layer → Page cache → I/O multiplexing → Networking → Security → Module system → Init system → Ext4 → GUI/Shell**.
+## Performance (low priority)
+
+Known slow spots, the most important first.
+
+Kernel:
+
+- **Disk I/O stops everything else on its CPU.** The VFS is under one spinlock and the disk drivers poll with preemption off. Needs I/O by interrupt (MSI-X) and a lock that can sleep.
+- **`^C` takes about 1.3 s to stop a CPU-bound program.** The cause is not known yet.
+- **Large directories are slow.** The cached names of a directory are a list that is searched one by one. Needs a hash table.
+- **Caches never shrink.** Names and inodes stay in memory forever, and there is no shared page cache (see the cache row in P1).
+- **IDE is slow:** about 509 µs for a 4 KiB read, against 12 µs on virtio. Matters on real hardware until there is AHCI or NVMe.
+- **Timers have a resolution of 10 ms,** and more than one CPU is untested.
+
+Tests and tooling:
+
+- **`make check` runs its parts one after another.** In parallel they take about 20 s.
+- **`shell-smoke` takes about 11 s,** partly fixed sleeps. Wait for the output instead, which is also less flaky.
+- **CI takes about 1m40s:** about 25 s are runtime tests under emulation, and installing packages is a noticeable part.
+- **The ext4 stress test is not in `make check`,** because it may take minutes at full size.
+
+**Recommendation:** Tackle in order: **Ext4 → Live access from the host → VFS layer → Page cache → Networking → Security → Module system → Init system → GUI/Shell**.
