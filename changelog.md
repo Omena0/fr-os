@@ -42,6 +42,7 @@
 - The last line of a file is visible when it does not end with a newline. The prompt was written over it; now it is marked with `%`, as in zsh.
 - Reading a directory, as with `cat`, is `EISDIR` and no longer `EBADF`.
 - The command line of the shell can be longer than a row of the screen, and have up to 4095 characters. It has more keys: `^A`, `^E`, `^K`, `^U` and `^L`, and Ctrl with the arrows. Characters that are not ASCII are deleted as a whole.
+- Fixed `realloc`: making a block smaller by 16 or 32 bytes damaged the memory after it.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.
 - The console scrolls faster: it only draws the characters that change.

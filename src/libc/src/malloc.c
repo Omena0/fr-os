@@ -558,7 +558,7 @@ void *calloc(size_t nmemb, size_t size)
 void *realloc(void *ptr, size_t size)
 {
     struct chunk *ch;
-    size_t old_size, class_idx, new_class, remainder_size;
+    size_t old_size, class_idx, new_class;
     void *new_ptr;
 
     if (!ptr)
@@ -636,9 +636,9 @@ void *realloc(void *ptr, size_t size)
          * hand it out as a 16-byte chunk that overlaps the space it does
          * not own.
          */
-        remainder_size = old_size - size - sizeof(struct chunk);
-        if (remainder_size >= ALIGNMENT) {
+        if (old_size - size >= sizeof(struct chunk) + ALIGNMENT) {
             struct chunk *remainder = (struct chunk *)((char *)ptr + size);
+            size_t remainder_size = old_size - size - sizeof(struct chunk);
 
             remainder->size = remainder_size;
             remainder->class_idx = size_to_class(remainder_size);
