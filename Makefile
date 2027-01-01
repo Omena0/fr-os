@@ -43,7 +43,8 @@ KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
 # The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
 # MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
 # the kernel instead.
-MODULES := ata frfs hda nvme sb16
+MODULES := ahci ata frfs hda nvme sb16
+MODULE_SRC_ahci := src/kernel/drivers/block/ahci.c
 MODULE_SRC_ata := src/kernel/drivers/block/ata.c
 MODULE_SRC_frfs := src/kernel/fs/frfs.c
 MODULE_SRC_hda := $(sort $(wildcard src/kernel/drivers/sound/hda/*.c))
@@ -52,7 +53,7 @@ MODULE_SRC_sb16 := src/kernel/drivers/sound/sb16.c
 BUILTIN ?=
 MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
 # For a root filesystem that needs them, these are in the initrd too.
-INITRD_MODULES := $(filter ata frfs nvme,$(MODULE_NAMES))
+INITRD_MODULES := $(filter ahci ata frfs nvme,$(MODULE_NAMES))
 MODULE_SOURCES := $(foreach m,$(MODULE_NAMES),$(MODULE_SRC_$m))
 KERNEL_C_SRC := $(filter-out $(MODULE_SOURCES),$(KERNEL_C_SRC))
 

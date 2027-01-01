@@ -40,14 +40,14 @@ with shell-style quoting.
 |---|---|---|
 | `IMAGE` | `build/os.img` | Boot disk image |
 | `FS_IMAGE` | `build/fs.img` | Second disk (root filesystem); omitted if the file is missing. The guest writes to it, and `make` overwrites it when a program or `filesystem/` changes |
-| `FS_BUS` | `virtio` | How that disk is connected: `virtio`, `nvme`, or `ide` for the old ATA driver. With `9p` there is no disk, and the root filesystem is the directory `FS_DIR` |
+| `FS_BUS` | `virtio` | How that disk is connected: `virtio`, `nvme`, `ahci` for SATA, or `ide` for the old ATA driver. With `9p` there is no disk, and the root filesystem is the directory `FS_DIR` |
 | `FS_OPTIONS` | unset | More for QEMU's `nvme` or `ide-hd` device, for example `logical_block_size=4096,physical_block_size=4096` |
 | `FS_DIR` | `filesystem` | See `FS_BUS`. The guest writes to it |
 | `HOST_DIR` | `host` | A directory to share with the guest, which has it at `/host`. Nothing is shared if it does not exist, if this is empty, or with `FS_BUS=9p`. See [host-share.md](../filesystem/host-share.md) |
 | `DISKS` | none | Images of more disks, separated by colons. They are virtio disks after the one with the root filesystem: `/dev/vdb`, `/dev/vdc` and so on. `mount /dev/vdb /mnt` in the guest makes the files available |
 | `MEM` | `4G` | Guest RAM |
 | `SMP` | `1` | Guest CPUs (1 is required; see `sched_init`) |
-| `MACHINE` | `pc,acpi=off` | QEMU machine type (ACPI off: the kernel has no ACPI support). `q35,acpi=off` has PCI Express; its IDE disks are AHCI, which has no driver yet |
+| `MACHINE` | `pc,acpi=off` | QEMU machine type (ACPI off: the kernel has no ACPI support). `q35,acpi=off` has PCI Express; its IDE disks are on AHCI |
 | `LOG` | `build/serial.log` | Serial log destination (and `<LOG>.debug` for port 0xE9) |
 | `RUN_TIMEOUT` | unset | Seconds before a bounded non-interactive run stops QEMU; `0` or unset is interactive |
 | `DEBUG` | `0` | `1` enables run.sh diagnostics and tails the log |

@@ -77,6 +77,7 @@ def make_image(name, options):
 BUSES = {
     "virtio": ("-device", "virtio-blk-pci,drive=volume"),
     "nvme": ("-device", "nvme,serial=volume,drive=volume"),
+    "ahci": ("-device", "ich9-ahci,id=ahci0", "-device", "ide-hd,bus=ahci0.0,drive=volume"),
 }
 bus = "virtio"
 

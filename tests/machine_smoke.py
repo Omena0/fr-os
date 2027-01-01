@@ -29,6 +29,7 @@ MACHINES = (
     ("nvme with large blocks", (),
      {"FS_BUS": "nvme", "FS_OPTIONS": "logical_block_size=4096,physical_block_size=4096"},
      ((MOUNTS, "/dev/nvme0n1 / ext4"),)),
+    ("ahci", (), {"FS_BUS": "ahci"}, ((MOUNTS, "/dev/sda / ext4"),)),
 )
 
 

@@ -21,6 +21,7 @@ These parts of Fr OS are modules, because they are for old hardware or volumes:
 
 | Module | |
 |---|---|
+| `ahci` | SATA disks, `/dev/sda` and so on. Loaded when there is such a controller |
 | `ata` | IDE disks, `/dev/hda` to `/dev/hdd` |
 | `frfs` | The FrFS filesystem |
 | `hda` | Intel High Definition Audio. Loaded when there is such a device |

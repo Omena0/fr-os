@@ -60,8 +60,10 @@ if [ -f "$FS_IMAGE" ] && [ "$FS_BUS" != 9p ]; then
         virtio) qemu_args+=(-drive "${fs_drive},if=virtio") ;;
         nvme) qemu_args+=(-drive "${fs_drive},if=none,id=root"
                           -device "nvme,serial=root,drive=root${FS_OPTIONS:+,$FS_OPTIONS}") ;;
+        ahci) qemu_args+=(-drive "${fs_drive},if=none,id=root" -device ich9-ahci,id=ahci0
+                          -device "ide-hd,bus=ahci0.0,drive=root${FS_OPTIONS:+,$FS_OPTIONS}") ;;
         ide) qemu_args+=(-drive "${fs_drive},if=ide,index=1") ;;
-        *) echo "run.sh: FS_BUS has to be virtio, nvme, ide or 9p" >&2; exit 2 ;;
+        *) echo "run.sh: FS_BUS has to be virtio, nvme, ahci, ide or 9p" >&2; exit 2 ;;
     esac
 fi
 

@@ -18,7 +18,7 @@ umount /mnt
 df -h /mnt                           how full it is
 ```
 
-Disks are in `/dev`: `vda`, `vdb` and so on for virtio, `nvme0n1` for NVMe, and `hda` for IDE.
+Disks are in `/dev`: `vda`, `vdb` and so on for virtio, `nvme0n1` for NVMe, `sda` for SATA, and `hda` for IDE.
 `DISKS=disk.img ./run.sh` attaches another one. Mounting and unmounting needs user 0.
 
 ## Structures
