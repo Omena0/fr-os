@@ -461,7 +461,9 @@ def newest_input(root, image):
                     continue
                 consider(os.path.join(dirpath, name))
 
-    for dirpath, _dirnames, filenames in os.walk(os.path.join(root, "build", "obj")):
+    for dirpath, dirnames, filenames in os.walk(os.path.join(root, "build", "obj")):
+        # Modules are not in the image of the kernel, and can be built after it.
+        dirnames[:] = [d for d in dirnames if d != "module" or not dirpath.endswith("obj")]
         for name in filenames:
             if name.endswith(".o") or name.endswith(".d"):
                 # The runtime test image has its own initrd and kernel; an
