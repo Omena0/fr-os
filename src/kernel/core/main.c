@@ -22,6 +22,7 @@
 #include <console.h>
 #include <drivers/serial.h>
 #include <block.h>
+#include <pci.h>
 #include <vfs.h>
 #include <fw_cfg.h>
 #include <drivers/ps2kbd.h>
@@ -429,6 +430,7 @@ void kmain(uint64_t bootinfo_phys)
 
     /* Before the filesystems, which give their files the time of day. */
     ktime_init();
+    pci_init();
     block_init();
 
     /*

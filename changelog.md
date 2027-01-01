@@ -17,6 +17,7 @@
 
 ### Devices
 
+- PCI and PCI Express devices are found at boot and listed in the log.
 - `/dev` has `null`, `zero`, `full`, `tty`, `console`, `ptmx` and `pts`. `stat` reports device numbers in `st_rdev`.
 - `open` accepts `O_NOCTTY`.
 
