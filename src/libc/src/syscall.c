@@ -811,6 +811,11 @@ pid_t sys_getsid(pid_t pid)
     return (pid_t)check0(__syscall1(SYS_getsid, pid));
 }
 
+ssize_t sys_getrandom(void *buf, size_t size, unsigned flags)
+{
+    return (ssize_t)check0(__syscall3(SYS_getrandom, (long)buf, (long)size, flags));
+}
+
 mode_t sys_umask(mode_t mask)
 {
     return (mode_t)__syscall1(SYS_umask, mask);

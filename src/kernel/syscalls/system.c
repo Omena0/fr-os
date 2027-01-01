@@ -6,6 +6,8 @@
 #include <kstring.h>
 #include <process.h>
 #include <ktime.h>
+#include <random.h>
+#include <signals.h>
 #include <syscall.h>
 #include <version.h>
 #include <vfs.h>
@@ -66,4 +68,25 @@ long sc_shutdown(struct syscall_regs *r)
         return -EINVAL;
     }
     return 0;
+}
+
+/* getrandom(buf, size, flags): like a read of /dev/urandom, without a file. */
+long sc_getrandom(struct syscall_regs *r)
+{
+    u64 to = arg0(r), size = MIN(arg1(r), (u64)INT32_MAX), done = 0;
+    u8 part[256];
+
+    if (arg2(r) & ~(u64)(GRND_NONBLOCK | GRND_RANDOM))
+        return -EINVAL;
+    while (done < size) {
+        size_t n = MIN(size - done, sizeof(part));
+
+        random_bytes(part, n);
+        if (copy_to_user(to + done, part, n) < 0)
+            return done ? (long)done : -EFAULT;
+        done += n;
+        if (signal_interrupted())
+            break;
+    }
+    return (long)done;
 }

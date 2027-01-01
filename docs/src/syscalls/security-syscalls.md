@@ -13,6 +13,7 @@
 | 266 | `sys_getgroups` | `int sys_getgroups(int size, gid_t *list)` | The other groups. With size 0, how many there are |
 | 267 | `sys_setgroups` | `int sys_setgroups(size_t count, const gid_t *list)` | Set them, for root |
 | 268 | `sys_getsid` | `pid_t sys_getsid(pid_t pid)` | The session of a process, or with 0 of this one |
+| 269 | `sys_getrandom` | `ssize_t sys_getrandom(void *buf, size_t size, unsigned flags)` | Random numbers, as from `/dev/urandom` |
 
 They change all threads of the process. The libc builds `geteuid`, `seteuid`, `setreuid` and the like from them. What the ids mean is in [user-group-model.md](../security/user-group-model.md).
 

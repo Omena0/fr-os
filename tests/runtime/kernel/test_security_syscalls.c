@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <sys/random.h>
 
 #include <uapi/syscall.h>
 
@@ -19,6 +22,13 @@
 static inline long syscall2(long n, long a1, long a2) {
     long ret;
     asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2) : "rcx", "r11", "memory");
+    return ret;
+}
+
+static inline long syscall3(long n, long a1, long a2, long a3) {
+    long ret;
+    asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2), "d"(a3)
+                 : "rcx", "r11", "memory");
     return ret;
 }
 
@@ -46,6 +56,36 @@ static int test_arch_prctl_invalid_code(void) {
     return TEST_PASS;
 }
 
+/* ===== random numbers ===== */
+
+/* With 4096 random bytes, each value comes 16 times on average, and hardly ever 60. */
+static bool looks_random(const unsigned char *bytes, size_t size)
+{
+    unsigned count[256] = { 0 };
+
+    for (size_t i = 0; i < size; i++)
+        if (++count[bytes[i]] > 60)
+            return false;
+    return true;
+}
+
+static int test_getrandom(void) {
+    static unsigned char a[4096], b[4096];
+    int fd = open("/dev/urandom", O_RDWR);
+
+    TEST_ASSERT_EQ(getrandom(a, sizeof(a), 0), sizeof(a), "as many as were asked for");
+    TEST_ASSERT(looks_random(a, sizeof(a)), "random bytes");
+    TEST_ASSERT_EQ(read(fd, b, sizeof(b)), sizeof(b), "the device gives them too");
+    TEST_ASSERT(looks_random(b, sizeof(b)) && memcmp(a, b, sizeof(a)), "and others each time");
+    TEST_ASSERT_EQ(write(fd, a, 13), 13, "anybody can add to them");
+    close(fd);
+    TEST_ASSERT_EQ(getentropy(a, 257), -1, "getentropy has a limit");
+    TEST_ASSERT_EQ(getentropy(a, 256), 0, "and works up to it");
+    TEST_ASSERT_EQ(syscall3(SYS_getrandom, (long)a, 1, 64), -EINVAL, "an unknown flag");
+    TEST_ASSERT_EQ(syscall3(SYS_getrandom, 8, 1, 0), -EFAULT, "a bad address");
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 struct test_suite test_security_syscalls = {
@@ -54,6 +94,7 @@ struct test_suite test_security_syscalls = {
         { "arch_prctl_get_fs", test_arch_prctl_get_fs_basic, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs_basic, false },
         { "arch_prctl_invalid_code", test_arch_prctl_invalid_code, false },
+        { "getrandom", test_getrandom, false },
     },
-    .num_cases = 3,
+    .num_cases = 4,
 };

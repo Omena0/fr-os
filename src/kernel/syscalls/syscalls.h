@@ -87,6 +87,7 @@ long sc_futex(struct syscall_regs *r);
 long sc_uname(struct syscall_regs *r);
 long sc_sysinfo(struct syscall_regs *r);
 long sc_shutdown(struct syscall_regs *r);
+long sc_getrandom(struct syscall_regs *r);
 
 /* devices.c */
 long sc_screen_claim(struct syscall_regs *r);

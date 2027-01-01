@@ -63,6 +63,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_getgroups] = sc_getgroups,
     [SYS_setgroups] = sc_setgroups,
     [SYS_getsid] = sc_getsid,
+    [SYS_getrandom] = sc_getrandom,
     [SYS_umask] = sc_umask,
     [SYS_faccessat] = sc_faccessat,
     [SYS_fchmodat] = sc_fchmodat,

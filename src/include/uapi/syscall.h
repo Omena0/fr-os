@@ -348,6 +348,12 @@ struct iovec {
 #define SYS_getgroups    266u
 #define SYS_setgroups    267u
 #define SYS_getsid       268u
+#define SYS_getrandom    269u
+
+/* Flags of getrandom(2). There always are enough random numbers, so they change nothing. */
+#define GRND_NONBLOCK    0x1u
+#define GRND_RANDOM      0x2u
+
 /* How many groups a process can be in, besides the one that new files get. */
 #define NGROUPS_MAX      32
 

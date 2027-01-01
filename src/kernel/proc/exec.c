@@ -5,7 +5,6 @@
  * leaves the process as it was.
  */
 #include <cmdline.h>
-#include <cpu_features.h>
 #include <cred.h>
 #include <initrd.h>
 #include <io.h>
@@ -13,6 +12,7 @@
 #include <kstring.h>
 #include <mm.h>
 #include <process.h>
+#include <random.h>
 #include <signals.h>
 #include <task.h>
 #include <uapi/errno.h>
@@ -138,24 +138,6 @@ static int strings_from_user(struct exec_strings *s, const char *path, u64 argv,
 
 /* ---------------------------------------------------------------- stack ----- */
 
-/* Random numbers for the program to start with. Without the instruction they are only hard to
- * guess, as there is no other source yet. */
-static u64 random_number(void)
-{
-    static u64 state;
-    u64 value;
-    bool ok = false;
-
-    if (cpu_has(CPU_FEATURE_RDRAND))
-        __asm__ volatile("rdrand %0; setc %1" : "=r"(value), "=qm"(ok) : : "cc");
-    if (ok)
-        return value;
-    state += rdtsc() | 1;
-    value = (state ^ state >> 30) * 0xBF58476D1CE4E5B9ull;
-    value = (value ^ value >> 27) * 0x94D049BB133111EBull;
-    return value ^ value >> 31;
-}
-
 /* Write the addresses of `count` strings and a 0. Returns what comes after them. */
 static u64 *put_pointers(u64 *to, const struct exec_strings *s, size_t *at, unsigned count,
                          u64 address)
@@ -178,7 +160,7 @@ static int build_stack(struct address_space *mm, const struct exec_strings *s,
                        u64 *stack_pointer)
 {
     const u64 strings = ALIGN_DOWN(USER_STACK_TOP - s->used, 16);
-    const u64 random[2] = { random_number(), random_number() };
+    const u64 random[2] = { random_u64(), random_u64() };
     const u64 random_at = strings - sizeof(random);
     const u64 auxiliary[][2] = {
         { AT_PHDR, info->phdr_vaddr }, { AT_PHNUM, info->phdr_count },
