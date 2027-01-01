@@ -15,6 +15,7 @@ A complete terminal layer with pseudo-terminals, a `/dev` directory, PCI with fa
 - Added `TIOCSWINSZ`, which sends `SIGWINCH`, and `FIONREAD`, `TIOCSCTTY`, `TIOCNOTTY`, `tcflush`, `tcflow`, `tcdrain`, `tcgetsid`, `cfsetospeed` and its companions.
 - `isatty` looks at the descriptor. It used to say yes to 0, 1 and 2 only, whatever they were.
 - A backspace moves the cursor and no longer erases the character on the screen.
+- A program that reads single keys no longer hangs at the start now and then, waiting for a whole line.
 - Pseudo-terminals: `/dev/ptmx` and `/dev/pts/N`, with `posix_openpt`, `openpty`, `forkpty`, `login_tty`, `ptsname`, `ttyname` and `ctermid`.
 
 ### Devices

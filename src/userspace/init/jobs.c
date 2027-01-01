@@ -157,9 +157,17 @@ void job_run(char **argv, bool background)
 
     /* Whatever is still buffered would be printed by the child as well. */
     fflush(stdout);
+
+    /* Before the program exists: it may choose a mode of its own before this
+     * process runs again, and that one has to stay. */
+    if (!background)
+        tcsetattr(0, TCSADRAIN, &program_term);
     pid = fork();
     if (pid < 0) {
-        printf("%s: %s\n", argv[0], strerror(errno));
+        int err = errno;
+
+        terminal_reclaim();
+        printf("%s: %s\n", argv[0], strerror(err));
         return;
     }
 
@@ -172,10 +180,8 @@ void job_run(char **argv, bool background)
 
     /* Parent and child both do this, so that it is done before either goes on. */
     setpgid(pid, pid ? pid : getpid());
-    if (!background) {
+    if (!background)
         tcsetpgrp(0, pid ? pid : getpid());
-        tcsetattr(0, TCSADRAIN, &program_term);
-    }
 
     if (pid == 0) {
         signal(SIGTTOU, SIG_DFL);
