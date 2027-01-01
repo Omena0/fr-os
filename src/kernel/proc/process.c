@@ -360,39 +360,29 @@ long user_write_range_prepare(struct address_space *mm, u64 addr, size_t len)
     return 0;
 }
 
+/* Returns the length of the string, -EFAULT, or -ENAMETOOLONG if it has no end within
+ * `max` bytes. Then `dst` has what fits. */
 long copy_string_from_user(char *dst, u64 src, size_t max)
 {
-    if (max == 0)
-        return -EFAULT;
     struct task *t = current_task();
+    const char *page = NULL;
 
-    if (!t || !t->mm)
+    if (!t || !t->mm || !max)
         return -EFAULT;
-    /* Check the full range up to max bytes, not just the start address.
-     * The loop walks up to max-1 bytes, so we must ensure src+max does
-     * not wrap or exceed USER_ADDRESS_MAX. */
-    if (src >= USER_ADDRESS_MAX || max > USER_ADDRESS_MAX - src)
-        return -EFAULT;
-
-    size_t i = 0;
-
-    while (i < max - 1) {
-        u64 page = ALIGN_DOWN(src + i, PAGE_SIZE);
+    for (size_t i = 0; i < max; i++) {
         size_t off = (size_t)((src + i) & (PAGE_SIZE - 1));
-        u8 *kp = user_page(t->mm, (virt_addr_t)page, false);
 
-        if (!kp)
+        if (src >= USER_ADDRESS_MAX || i >= USER_ADDRESS_MAX - src)
             return -EFAULT;
-        char c = (char)kp[off];
-
-        dst[i] = c;
-        if (c == '\0')
+        if (!page || !off)
+            page = (const char *)user_page(t->mm, src + i - off, false);
+        if (!page)
+            return -EFAULT;
+        dst[i] = page[off];
+        if (!dst[i])
             return (long)i;
-        i++;
     }
-    /* Ran out of room without finding a terminator: the caller's buffer is
-     * too small for the string, which is a bounds failure, not a fault. */
-    dst[i] = '\0';
+    dst[max - 1] = '\0';
     return -ENAMETOOLONG;
 }
 
