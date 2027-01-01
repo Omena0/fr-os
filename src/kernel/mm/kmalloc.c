@@ -16,8 +16,8 @@
 #include <pmm.h>
 #include <list.h>
 #include <percpu.h>
-#include <errno.h>
-#include <string.h>
+#include <uapi/errno.h>
+#include <kstring.h>
 #include <types.h>
 #include <spinlock.h>
 #include <panic.h>

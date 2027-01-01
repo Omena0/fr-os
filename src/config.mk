@@ -47,6 +47,11 @@ STRIP_DEBUG    := --strip-debug
 BUILD           := build
 OBJ             := $(BUILD)/obj
 
+# No header of the host either: one that is missing here has to be an error and not
+# the C library of the host. The headers of the compiler itself (stdint.h, stdarg.h)
+# are fine, as they belong to the language. Ours are in -I and come first.
+NO_HOST_HEADERS := -nostdinc -isystem $(shell $(HOST_GCC) -print-file-name=include)
+
 # ---------------------------------------------------------------- kernel ----
 # -mcmodel=kernel gives us RIP-relative addressing for everything above
 # 0xFFFFFFFF80000000, so no GOT indirection and no runtime relocation
@@ -126,7 +131,7 @@ OBJ             := $(BUILD)/obj
 # the sense that no other vector state exists to lose. Both halves of that
 # sentence are load-bearing and neither is enforced.
 KERNEL_CFLAGS := \
-    -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
+    $(NO_HOST_HEADERS) -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
     -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -fno-strict-aliasing -fno-common -fomit-frame-pointer \
     -m64 -mcmodel=kernel -mno-red-zone \
@@ -157,7 +162,7 @@ KERNEL_LDFLAGS := -T src/kernel/link.ld -z max-page-size=4096 --no-dynamic-linke
 
 # ------------------------------------------------------------- bootloader ----
 BOOT_CFLAGS := \
-    -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
+    $(NO_HOST_HEADERS) -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
     -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -fno-strict-aliasing -fno-common -fomit-frame-pointer \
     -m32 -mno-red-zone -mno-sse -mno-mmx -mno-80387 -msoft-float \
@@ -216,7 +221,7 @@ BOOT_ASFLAGS := -m32 -I src/include/ -I src/boot/
 # archive would be silently pulled into both. This list is therefore the
 # only thing standing between a future -march= and silent YMM corruption.
 USER_CFLAGS := \
-    -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
+    $(NO_HOST_HEADERS) -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
     -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -fno-strict-aliasing -fno-common -m64 -mno-red-zone -mcmodel=small \
     -ffunction-sections -fdata-sections \

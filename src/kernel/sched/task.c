@@ -13,7 +13,7 @@
 #include <stdbool.h>
 #include <io.h>
 #include <types.h>
-#include <string.h>
+#include <kstring.h>
 #include <list.h>
 #include <spinlock.h>
 #include <klog.h>

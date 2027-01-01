@@ -3,7 +3,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
-#include <syscall.h>
+#include <sys/syscall.h>
 
 static int test_passed = 0;
 static int test_failed = 0;
