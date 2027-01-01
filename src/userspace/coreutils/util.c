@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 void cu_perror(const char *prog, const char *what)
 {
@@ -11,6 +12,63 @@ void cu_perror(const char *prog, const char *what)
         fprintf(stderr, "%s: %s: %s\n", prog, what, strerror(errno));
     else
         fprintf(stderr, "%s: %s\n", prog, strerror(errno));
+}
+
+static void *check(void *memory)
+{
+    if (memory)
+        return memory;
+    fputs("there is not enough memory\n", stderr);
+    exit(2);
+}
+
+void *cu_allocate(size_t size)
+{
+    return check(malloc(size ? size : 1));
+}
+
+void *cu_resize(void *old, size_t size)
+{
+    return check(realloc(old, size ? size : 1));
+}
+
+char *cu_copy_string(const char *s)
+{
+    return check(strdup(s));
+}
+
+int cu_width(const char *s)
+{
+    int columns = 0;
+
+    for (; *s; s++)
+        columns += (*s & 0xC0) != 0x80;
+    return columns;
+}
+
+void cu_format_size(unsigned long long bytes, char *out, size_t size)
+{
+    static const char units[] = "KMGTPE";
+    unsigned long long tenths;
+    int unit = -1;
+
+    /* Rounded up, as df and du do. */
+    if (bytes < 1024) {
+        snprintf(out, size, "%llu", bytes);
+        return;
+    }
+    while (bytes >= 1024 * 1024) {
+        bytes = bytes / 1024 + (bytes % 1024 != 0);
+        unit++;
+    }
+    unit++;
+    tenths = (bytes * 10 + 1023) / 1024;
+    if (tenths < 100)
+        snprintf(out, size, "%llu.%llu%c", tenths / 10, tenths % 10, units[unit]);
+    else if (bytes > 1023 * 1024)
+        snprintf(out, size, "1.0%c", units[unit + 1]);
+    else
+        snprintf(out, size, "%llu%c", (bytes + 1023) / 1024, units[unit]);
 }
 
 bool cu_confirm(const char *fmt, ...)
@@ -26,19 +84,71 @@ bool cu_confirm(const char *fmt, ...)
            (answer[0] == 'y' || answer[0] == 'Y');
 }
 
-int cu_parse_int(const char *s, int def)
+char *cu_read_all(FILE *file, size_t *length)
 {
-    int n = 0;
-    int any = 0;
+    size_t room = 16384, n;
+    char *text = cu_allocate(room);
 
-    if (!s)
-        return def;
-    while (*s >= '0' && *s <= '9') {
-        n = n * 10 + (*s - '0');
-        any = 1;
-        s++;
+    *length = 0;
+    while ((n = fread(text + *length, 1, room - *length - 1, file)) > 0) {
+        *length += n;
+        if (*length + 1 == room)
+            text = cu_resize(text, room *= 2);
     }
-    return any ? n : def;
+    text[*length] = '\0';
+    return text;
+}
+
+size_t cu_last_lines(const char *text, size_t length, long count)
+{
+    size_t at = length;
+
+    if (!count)
+        return length;
+    /* The newline at the very end is that of the last line. */
+    while (at > 0 && !(text[at - 1] == '\n' && at != length && !--count))
+        at--;
+    return at;
+}
+
+int cu_finish(const char *program, int status, int failure)
+{
+    if (!fflush(stdout) && !ferror(stdout))
+        return status;
+    cu_perror(program, "standard output");
+    return failure;
+}
+
+int cu_each_file(const char *program, int count, char **names,
+                 void (*each)(FILE *file, const char *name))
+{
+    static char *standard_input[] = { "-", NULL };
+    int status = 0;
+
+    if (!count) {
+        names = standard_input;
+        count = 1;
+    }
+    for (int i = 0; i < count; i++) {
+        bool is_input = !strcmp(names[i], "-");
+        FILE *file = is_input ? stdin : fopen(names[i], "re");
+
+        if (!file) {
+            cu_perror(program, names[i]);
+            status = 1;
+            continue;
+        }
+        each(file, is_input ? "standard input" : names[i]);
+        if (ferror(file)) {
+            cu_perror(program, names[i]);
+            status = 1;
+        }
+        if (is_input)
+            clearerr(file);
+        else
+            fclose(file);
+    }
+    return cu_finish(program, status, 1);
 }
 
 int cu_copy_fd(int in, int out)

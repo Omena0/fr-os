@@ -1,38 +1,60 @@
-#include <stdio.h>
-#include <time.h>
+/*
+ * date.c - print the time.
+ */
+#include "util.h"
+#include <args.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 
-/* Days since 1970-01-01 to civil date, after Howard Hinnant's algorithm. */
-static void civil_from_days(long z, int *yy, int *mm, int *dd)
+static const char *when_text, *file;
+static bool utc, iso, mail;
+
+static const struct arg_option options[] = {
+    ARG_STRING('d', "date", &when_text, "TIME", "this time, such as \"yesterday 15:04\""),
+    ARG_STRING('r', "reference", &file, "FILE", "when this file was changed"),
+    ARG_FLAG('u', "utc", &utc, "in UTC"),
+    ARG_FLAG('I', "iso-8601", &iso, "only the date, as 2027-01-02"),
+    ARG_FLAG('R', "rfc-email", &mail, "as in an email"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "date", .operands = "[+format]",
+    .summary = "Print the time. The format is that of strftime(), such as \"+%F %T\".",
+    .options = options, .max = 1, .failure = 1,
+};
+
+int main(int argc, char **argv)
 {
-    z += 719468;
-    long era = (z >= 0 ? z : z - 146096) / 146097;
-    unsigned doe = (unsigned)(z - era * 146097);
-    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    long y = (long)yoe + era * 400;
-    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    unsigned mp = (5 * doy + 2) / 153;
-    unsigned d = doy - (153 * mp + 2) / 5 + 1;
-    unsigned m = mp + (mp < 10 ? 3 : -9);
+    int count = args_parse(&program, argc, &argv);
+    const char *format = iso ? "%F" : mail ? "%a, %d %b %Y %H:%M:%S %z"
+                                           : "%a %b %e %H:%M:%S %Z %Y";
+    struct timespec when;
+    struct stat st;
+    char text[1024];
+    struct tm tm;
 
-    *yy = (int)(y + (m <= 2));
-    *mm = (int)m;
-    *dd = (int)d;
-}
-
-int main(void)
-{
-    struct timespec ts;
-    long secs;
-    int y, m, d;
-
-    if (clock_gettime(CLOCK_REALTIME, &ts) < 0) {
-        perror("date");
+    if (count && argv[0][0] != '+')
+        args_fail(&program, "%s does not start with +", argv[0]);
+    if (count)
+        format = argv[0] + 1;
+    if (file) {
+        if (stat(file, &st) < 0) {
+            cu_perror("date", file);
+            return 1;
+        }
+        when = st.st_mtim;
+    } else if (!cu_parse_time(when_text ? when_text : "now", &when)) {
+        args_fail(&program, "%s is not a time", when_text);
+    }
+    (utc ? gmtime_r : localtime_r)(&when.tv_sec, &tm);
+    if (!*format)
+        text[0] = '\0';
+    else if (!strftime(text, sizeof(text), format, &tm)) {
+        fprintf(stderr, "date: the format is too long\n");
         return 1;
     }
-    secs = (long)ts.tv_sec;
-    civil_from_days(secs / 86400, &y, &m, &d);
-    printf("%04d-%02d-%02d %02d:%02d:%02d UTC\n", y, m, d,
-           (int)((secs / 3600) % 24), (int)((secs / 60) % 60),
-           (int)(secs % 60));
-    return 0;
+    puts(text);
+    return cu_finish("date", 0, 1);
 }

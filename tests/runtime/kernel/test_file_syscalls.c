@@ -757,11 +757,11 @@ static int test_fs_getdents_bin_contains_hello(void) {
     int found = 0;
 
     TEST_ASSERT(fd >= 0, "open /bin should succeed");
-    n = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
-    TEST_ASSERT(n > 0, "getdents on /bin should return entries");
-    for (long i = 0; i + 5 <= n; i++)
-        if (memcmp(buf + i, "hello", 5) == 0)
-            found = 1;
+    while ((n = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf))) > 0)
+        for (long i = 0; i + 5 <= n; i++)
+            if (memcmp(buf + i, "hello", 5) == 0)
+                found = 1;
+    TEST_ASSERT_EQ(n, 0, "getdents on /bin should come to an end");
     TEST_ASSERT(found, "getdents on /bin should list hello");
     syscall1(SYS_close, fd);
     return TEST_PASS;
@@ -777,8 +777,11 @@ static int test_fs_getdents_consumes(void) {
     TEST_ASSERT(fd >= 0, "open /bin should succeed");
     n1 = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
     TEST_ASSERT(n1 > 0, "the first getdents returns entries");
+    while ((n2 = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf))) > 0)
+        ;
+    TEST_ASSERT_EQ(n2, 0, "getdents on an exhausted dir returns 0");
     n2 = syscall3(SYS_getdents, fd, (long)buf, sizeof(buf));
-    TEST_ASSERT_EQ(n2, 0, "a second getdents on an exhausted dir returns 0");
+    TEST_ASSERT_EQ(n2, 0, "and it does so again");
     syscall1(SYS_close, fd);
 
     fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);

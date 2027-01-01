@@ -1,0 +1,79 @@
+printf 'a\nb\n\n\n\nc' >f; cat f; cat -n f; cat -b f; cat -s f; cat -E f; cat - f <f; cat -ns f f
+
+printf 'a\tb\001\177\344\n' | cat -A; printf 'x\ty\n' | cat -T; cat nothing; echo $?; cat .; echo $?
+
+seq 20 >f; head f; head -n 3 f; head -3 f; head -c 5 f; head -n -15 f; head -n3 f f; head -qn1 f f; head -v -n1 f; head -n 0 f
+
+seq 20 >f; tail f; tail -n 3 f; tail -3 f; tail -c 5 f; tail -n +18 f; tail -n2 f f; tail -qn1 f f; tail -c +45 f; printf 'a\nb' | tail -n1; tail -n 0 f
+
+seq 1000 | tail -n 1; seq 1000 | head -n 1; seq 20000 | tail -n 15000 | head -n 1
+
+printf 'one two\nthree\n\tfour  five\n' >f; wc f; wc -l f; wc -w <f; wc -c f f; wc -lw f; wc <f; printf 'äö\n' | wc -m; wc -L f; wc nothing; printf x | wc -l
+
+echo hi | tee a b; cat a b; echo more | tee -a a >b; cat a b; echo x | tee /nothing/x; echo $?
+
+seq 5; seq 2 4; seq 1 2 9; seq 5 -2 -3; seq -w 8 11; seq -s, 5; seq 0.5 0.25 1.5; seq 3 1; seq -5 -3; seq 1 2.5; seq -w -1 1; seq 1 .5 2
+
+basename /usr/lib/a.c .c; basename a; basename /; basename a/b/; basename -a x/y z/w; basename -s .c a.c b.c; basename .c .c; dirname /usr/lib a a/b / a//b/
+
+printf 'b\na\nc\nB\nA\n' | sort; printf 'b\na\nB\nA\n' | sort -f; printf '10\n9\n-3\n2.5\n2.45\n0\n' | sort -n; printf '10\n9\n' | sort; printf '3\n1\n2\n' | sort -r
+
+printf 'b 2\na 10\nc 1\na 2\n' >f; sort -k2 f; sort -k2n f; sort -k1,1 -k2,2n f; sort -k2,2nr -k1,1 f; sort -s -k1,1 f; sort -u -k1,1 f
+
+printf 'x:3:b\ny:1:a\nz:2:c\n' | sort -t: -k2; printf 'x:3:b\ny:1:a\nz:2:c\n' | sort -t : -k3,3r; printf 'a1\na10\na2\n' | sort -V; printf '1K\n2M\n3\n1G\n500\n' | sort -h
+
+printf 'b\nb\na\n' | sort -u; printf 'a\nb\n' | sort -c; echo $?; printf 'b\na\n' | sort -c; echo $?; seq 3 >f; sort -r f -o f; cat f; printf '  b\n a\nc\n' | sort -b; printf 'a-c\nab\n' | sort -d
+
+seq 3000 | sort -r | sort -n | tail -n 1; printf 'b\0a\0' | sort -z | tr '\0' '\n'; printf 'ab\naa\n' | sort -k1.2; printf 'b c\na d\n' | sort -k 2.1,2.1r
+
+printf 'a\na\nb\na\nA\n' >f; uniq f; uniq -c f; uniq -d f; uniq -u f; uniq -i f; uniq -ci f; printf '1 a\n2 a\n' | uniq -f1; printf 'xa\nya\n' | uniq -s1; printf 'ab\nac\n' | uniq -w1
+
+printf 'a:b:c\nd:e\nf\n' >f; cut -d: -f2 f; cut -d: -f1,3 f; cut -d: -f2- f; cut -sd: -f1 f; cut -d: -f-2 f; cut -c2-3 f; cut -b1 f; cut -d: -f1,3 --output-delimiter=-- f; cut -d: --complement -f1 f; cut -c1,3 f; cut -f1 f
+
+echo hello | tr a-y b-z; echo hello | tr -d l; echo aabbcc | tr -s ab; echo 'Hi There' | tr '[:upper:]' '[:lower:]'; echo 'a b' | tr ' ' '\n'; echo abc | tr a-c x; echo abc123 | tr -cd 0-9; echo; echo 'a  b' | tr -s ' '
+
+echo abc | tr abc 'x[y*]'; echo 'a/b' | tr / '\\'; echo aabb | tr -s ab xy; echo 'hi-you' | tr -- - _; echo abc | tr -t abc x; echo 'a1 b2' | tr -cs '[:alnum:]' '[\n*]'; echo abc | tr '\141' '\x'; echo aab | tr -ds a b
+
+printf 'apple\nbanana\ncherry\nApple pie\n' >f; grep an f; grep -i apple f; grep -v an f; grep -c p f; grep -n e f; grep -o an f; grep -x apple f; grep -w pie f; grep zzz f; echo $?; grep -q an f; echo $?
+
+printf 'apple\nbanana\ncherry\n' >f; cp f g; grep an f g; grep -h an f g; grep -l an f g; grep -L an f g; grep -c an f g; grep -H an f; grep -e an -e ch f; printf 'an\nap\n' >p; grep -f p f; grep -E 'an|ch' f; grep 'an\|ch' f
+
+seq 30 >f; grep -A2 15 f; grep -B2 15 f; grep -C1 15 f; grep -n -C1 -e 5 f; grep -1 15 f; grep -m2 1 f; grep -A1 -m1 1 f; grep -vc 1 f; grep -F 1. f; grep -F -x 12 f
+
+echo 'a.b*c' | grep -F '.b*'; echo 'foo_bar foo' | grep -ow foo; echo 'aXbXc' | grep -o '[a-z]X'; echo 'abab' | grep -E '(ab)\1'; echo '2027-01-02' | grep -E '^[0-9]{4}(-[0-9]{2}){2}$'; grep x nothing; echo $?; echo a | grep '['; echo $?
+
+mkdir -p d/e; echo hit >d/a; echo hit >d/e/b; echo miss >d/c; grep -r hit d | sort; grep -rl hit d | sort; grep -rh hit d; grep hit d/*; echo $?; echo Käse | grep -i 'kÄse'; echo äö | grep -o .; grep -c '' d/a; grep -v '' d/a; echo ab | grep -o ''
+
+echo a b c | xargs; echo a b c | xargs -n1; echo a b c | xargs -n 2 echo x; printf 'a b\nc\n' | xargs -I{} echo '<{}>'; printf 'a b\0c' | xargs -0 -n1 echo; echo "'a b' c\\ d" | xargs -n1; printf '' | xargs echo none; printf '' | xargs -r echo none
+
+printf 'a b\nc d\ne\n' | xargs -L1 echo; echo x | xargs false; echo $?; echo x | xargs nothing-here; echo $?; seq 5 | xargs -I N echo N-N; echo "a'b" | xargs; echo $?; echo a | xargs -t echo; seq 30000 | xargs | wc -w
+
+printf 'the cat\nthe dog\na cat\n' | tr ' ' '\n' | sort | uniq -c | sort -k1,1nr -k2 | head -n 2
+
+mkdir d; cd d; touch .h a b; mkdir sub; ln -s a l; ls; ls -a; ls -A; ls -1r; ls -d .; ls -F; ls sub; ls a b; ls -R; ls nothing; echo $?; ls -lA | tail -n +2 | cut -c1-10; ls -l | grep -c ^total
+
+mkdir d; cd d; printf 123 >small; seq 1000 >large; ls -S; ls -t; ls -rt; ls -U | sort; ls --nothing 2>/dev/null; echo $?; ls -Sr large small; ls large -d; ls -C; ls -i | wc -w
+
+mkdir a b; echo 1 >a/f; cp a/f g; cat g; cp a/f b; ls b; cp a b; echo $?; cp -r a b; ls -R b; cp -r a new; ls new; cp f nothing; echo $?; cp g g; echo $?; cp a/f g b/a; ls b/a; cp a/f g nowhere; echo $?
+
+echo x >f; chmod 640 f; ln -s f l; cp l copy; ls -l copy | cut -c1-10; cp -P l link; readlink link; mkdir d; cp -r l d; readlink d/l; cp -L l d/real; cat d/real; cp -a f kept; ls -l kept | cut -c1-10; cp -v f f2; cp -n g f 2>/dev/null; echo y >g; cp -n g f; cat f; cp -t d f g; ls d
+
+mkdir -p d/e/f; echo 1 >d/e/f/x; chmod 700 d/e; cp -r d c; ls -lR c | grep -v total | cut -c1-10; cp -r d d 2>/dev/null; echo $?; rm -rf d/d; cp -r d/e/. c; ls c; cp -r d f 2>/dev/null; ls f; echo z >plain; cp -r d plain 2>/dev/null; echo $?
+
+echo 1 >a; mv a b; ls; mkdir d; mv b d; ls d; mv d e; ls e; echo 2 >c; echo 3 >f; mv c f e; ls e; mv nothing x; echo $?; mv e/f .; cat f; mv f f; echo $?; mv -v f g; mkdir d; mv e d; ls d/e; echo 9 >h; mv -n h g; cat g; mv h g nowhere; echo $?
+
+echo 1 >a; ln a b; echo 2 >a; cat b; ln -s a s; readlink s; ln -s a s; echo $?; ln -sf b s; readlink s; mkdir d; ln a b d; ls d; ln -s nowhere x; cat x; echo $?; ln -s d dl; ln -s ../a dl; ls d; ln -sfn b dl; readlink dl; ln nothing y; echo $?; cd d; ln -s ../s; readlink s; ln -vs 1 2
+
+mkdir a; mkdir a; echo $?; mkdir b/c; echo $?; mkdir -p b/c/d b/c; ls b/c; mkdir -m 700 m; ls -ld m | cut -c1-10; mkdir -p -m 711 p/q; ls -lR p | grep q | cut -c1-10; ls -ld p | cut -c1-10; mkdir -p a//b/; ls a; echo >f; mkdir -p f; echo $?; mkdir -p f/g; echo $?; umask 077; mkdir u; ls -ld u | cut -c1-10
+
+mkdir -p a/b; echo >a/f; ln -s a l; ln -s l/f m; cd a; realpath . >/dev/null; cd ..; here=$(realpath .); for p in m l/b/.. ./a/../a/b/ nowhere; do p=$(realpath $p); echo "H${p#$here}"; done; p=$(readlink -f m); echo "H${p#$here}"; realpath no/where; echo $?; readlink f; echo $?; readlink -n l; ln -s loop loop; realpath loop; echo $?; realpath /
+
+f=$(mktemp); [ -f $f ] && echo ok; rm $f; d=$(mktemp -d); [ -d $d ] && echo ok; rmdir $d; f=$(mktemp ./aXXXXXX); echo ${#f}; mktemp aXX 2>/dev/null; echo $?
+
+seq 5 >a; seq 5 >b; cmp a b; echo $?; echo 6 >>b; cmp a b; echo $?; printf '1\n2\nx\n' | cmp a -; cmp -s a nothing; echo $?; printf abc >a; printf axc >b; cmp -l a b
+
+mkdir -p d/e; touch d/e/f x y; rm x; rm d; echo $?; rm nothing; echo $?; rm -f nothing; echo $?; rm -r d y; ls; rm -rf . 2>/dev/null; echo $?; rm -f; echo $?; touch -- -x; rm -- -x; ls; mkdir e; rm -dv e
+
+touch -d '2001-02-03 04:05:06' f; date -r f '+%F %T'; touch -r f g; date -u -r g +%s; touch -t 200203040506.07 f; date -r f +%F_%T; touch -t 0304 f 2>/dev/null; echo $?; touch -c new; ls; touch -a -d @5 f; date -r f +%Y; touch -m -d @86400 f; date -u -r f +%F; touch -d rubbish f 2>/dev/null; echo $?
+
+date -u -d @0 '+%c'; date -u -d @1000000000 '+%Y-%m-%d %H:%M:%S %j %a %A %b %B %e %I %p %y %% %u %w'; date -u -d '2027-01-02 15:04:05' +%s; date -u -d '2027-01-02T15:04' +%s; date -u -d 2027-03-01 +%F; date -u -d '2024-02-29 1 day' +%F; date -u -d '2024-01-31 2 days ago' +%F; date -d nonsense 2>/dev/null; echo $?; date -u -d @0 -I; date -u -R -d @0; date -u -d '2027-01-02 15:04:05' '+%D %R %H%M%S %h%n%t|'

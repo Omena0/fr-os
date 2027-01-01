@@ -100,7 +100,7 @@ fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
 environment variables. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
-`make check` runs, in order: `release-test`, `docs-check`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `shell-cases`, `host-share`,
+`make check` runs, in order: `release-test`, `docs-check`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `shell-cases`, `tool-cases`, `host-share`,
 `mount-disks`, `machine-smoke`, `display-smoke`, `input-smoke`, `usb-disks`, `partitions`, `accounts`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
@@ -137,6 +137,8 @@ you claim a kernel change works, run it and read the output.
   not part of `make check` because frscript is external. `--run-command` works
   for any program that exits; `triangle` is the exception, which waits for its
   frame marker.
+- `make tool-cases` compares the coreutils with those of GNU on `tests/tool_cases.txt`. Programs read
+  their options with `args.h` (`docs/src/userspace/programs.md`), and not by hand.
 - There is no separate lint or typecheck target. Compiler flags include
   `-Wall -Wextra -Werror=implicit-function-declaration -Werror=return-type`,
   so the build is the typecheck.

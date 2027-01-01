@@ -540,6 +540,13 @@ shell-cases: $(DISK) $(FS_IMAGE)
 	@python3 tests/shell_cases.py
 	@FS_IMAGE=$(BUILD)/fs-cases.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_cases.py --guest || [ $$? -eq 77 ]
 
+# The small programs, compared with those of GNU in the same way.
+.PHONY: tool-cases
+tool-cases: $(DISK) $(FS_IMAGE)
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-tools.img
+	@python3 tests/shell_cases.py --tools
+	@FS_IMAGE=$(BUILD)/fs-tools.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_cases.py --tools --guest || [ $$? -eq 77 ]
+
 # Directories that QEMU shares with the guest: changes from both sides, and one as the
 # root filesystem. The same rules about KVM as for shell-smoke.
 .PHONY: host-share
@@ -748,7 +755,7 @@ docs-check:
 	@python3 tests/docs_check.py
 
 .PHONY: check
-check: release-test docs-check verify-isa-test boot-smoke shell-smoke shell-cases host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions accounts sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test docs-check verify-isa-test boot-smoke shell-smoke shell-cases tool-cases host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions accounts sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -862,6 +869,7 @@ help:
 	@echo "make boot-smoke boot the image and assert the kernel reached init"
 	@echo "make shell-smoke type at the shell prompt and check job control"
 	@echo "make shell-cases compare the shell with bash, on this machine and in the guest"
+	@echo "make tool-cases  compare the small programs with those of GNU, in the same way"
 	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
 	@echo "make machine-smoke boot machines with other hardware"

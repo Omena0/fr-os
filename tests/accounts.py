@@ -119,7 +119,7 @@ def second_boot(guest):
     guest.command("su user -c 'cd; pwd; whoami'", "\n/home/user\nuser\n")
     guest.command("useradd -G users,disk -c 'Alice A' alice; id alice",
                   "uid=1001(alice) gid=1001(alice) groups=1001(alice),6(disk),100(users)\n")
-    guest.command("ls -ld /home/alice", "drwx------  2 alice alice ")
+    guest.command("ls -ld /home/alice", "drwx------ 2 alice alice ")
     guest.command("useradd alice", "exists already")
     set_password(guest, "passwd alice", ("New password: ", "a"), ("Again: ", "a"))
     guest.command("ls /etc/*+ 2>&1", "No such file")

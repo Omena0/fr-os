@@ -54,6 +54,9 @@
 - `rm` has `-r`, `-f`, `-i`, `-d` and `-v`. Without `-r` or `-d` it does not remove directories any more, and the new `rmdir` removes empty ones.
 - The libc has `nftw`, `fdopendir`, `execl`, `execlp` and `execle`, and the functions for `/etc/group`.
 - The libc has `fdopen`, `freopen`, `fseek`, `ftell`, `popen`, `crypt`, `getpass` and `getspnam`. `setenv`, `unsetenv` and `system` work, which always failed before, and files that are open when a program ends are written completely.
+- Options of programs can be combined, have long names, and can come after the files, as in `ls /tmp -lA`. Each program explains itself with `--help`.
+- New programs: `grep`, `sort`, `uniq`, `cut`, `tr`, `wc`, `tee`, `seq`, `xargs`, `basename`, `dirname`, `mv`, `ln`, `readlink`, `realpath`, `mktemp` and `cmp`.
+- `ls` has columns, colours and most of the usual options, `cp` copies directories, and `mkdir -p`, `tail -f`, `head -c`, `cat -n`, `touch -d` and `date -d` work.
 - Directories in `/tmp`, `/dev` and `/proc` list `.` and `..` too.
 - The libc has regular expressions, `realpath`, `mkstemp`, `mkdtemp`, `getdelim`, `scandir`, `wctype.h`, and `args.h` for the options of a program. Reading large blocks with `fread` is much faster, and an error while reading is no longer taken for the end of the file.
 - The kernel needs 700 KiB less memory.

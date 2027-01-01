@@ -1,25 +1,21 @@
 /*
- * rm.c - remove files: rm [-dfirRv] file...
- *
- *   -d  empty directories too
- *   -f  say nothing about files that do not exist, and do not ask
- *   -i  ask about each file
- *   -r  directories with everything in them (also -R)
- *   -v  say what was removed
- *
- * Without -i or -f it asks about files that cannot be written, if somebody is there to answer.
+ * rm.c - remove files.
  */
 #include "util.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
-#include <getopt.h>
+#include <args.h>
 #include <stdbool.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-static bool directories, force, ask, recursive, verbose;
+/* When to ask. WHEN_PROTECTED: if it cannot be written, and somebody is there to answer. */
+enum { WHEN_PROTECTED, WHEN_NEVER, WHEN_ALWAYS };
+
+static bool directories, recursive, verbose;
+static int when = WHEN_PROTECTED;
 static int status;
 
 static void failed(const char *path)
@@ -30,20 +26,20 @@ static void failed(const char *path)
 
 static bool confirmed(const char *path, const struct stat *st, const char *what)
 {
-    if (force)
+    if (when == WHEN_NEVER)
         return true;
-    if (ask || (isatty(STDIN_FILENO) && !S_ISLNK(st->st_mode) && eaccess(path, W_OK) < 0))
-        return cu_confirm("rm: %s '%s'%s? ", what, path, ask ? "" : ", which is write-protected");
+    if (when == WHEN_ALWAYS || (isatty(STDIN_FILENO) && !S_ISLNK(st->st_mode) && eaccess(path, W_OK) < 0))
+        return cu_confirm("rm: %s '%s'%s? ", what, path, when == WHEN_ALWAYS ? "" : ", which is write-protected");
     return true;
 }
 
 static void remove_one(const char *path, bool is_directory)
 {
     if ((is_directory ? rmdir(path) : unlink(path)) < 0) {
-        if (!force || errno != ENOENT)
+        if (when != WHEN_NEVER || errno != ENOENT)
             failed(path);
     } else if (verbose) {
-        printf("removed '%s'\n", path);
+        printf("removed %s'%s'\n", is_directory ? "directory " : "", path);
     }
 }
 
@@ -81,7 +77,7 @@ static void remove_path(const char *path)
     struct stat st;
 
     if (lstat(path, &st) < 0) {
-        if (!force || (errno != ENOENT && errno != ENOTDIR))
+        if (when != WHEN_NEVER || (errno != ENOENT && errno != ENOTDIR))
             failed(path);
     } else if (!S_ISDIR(st.st_mode)) {
         if (confirmed(path, &st, "remove"))
@@ -101,26 +97,28 @@ static void remove_path(const char *path)
     }
 }
 
+static const struct arg_option options[] = {
+    ARG_FLAG('r', "recursive", &recursive, "directories with everything in them"),
+    ARG_FLAG('R', NULL, &recursive, "the same"),
+    ARG_CHOICE('f', "force", &when, WHEN_NEVER, "never ask, and a missing file is no error"),
+    ARG_CHOICE('i', "interactive", &when, WHEN_ALWAYS, "ask about each of them"),
+    ARG_FLAG('d', "dir", &directories, "also empty directories"),
+    ARG_FLAG('v', "verbose", &verbose, "say what is removed"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "rm", .operands = "file...", .summary = "Remove files.", .options = options,
+    .failure = 1,
+};
+
 int main(int argc, char **argv)
 {
-    int opt;
+    int count = args_parse(&program, argc, &argv);
 
-    while ((opt = getopt(argc, argv, "dfirRv")) != -1) {
-        switch (opt) {
-        case 'd': directories = true; break;
-        case 'f': force = true; ask = false; break;
-        case 'i': ask = true; force = false; break;
-        case 'r':
-        case 'R': recursive = true; break;
-        case 'v': verbose = true; break;
-        default:  optind = argc; force = false;
-        }
-    }
-    if (optind == argc && !force) {
-        fprintf(stderr, "usage: rm [-dfirRv] file...\n");
-        return 2;
-    }
-    for (int i = optind; i < argc; i++)
+    if (!count && when != WHEN_NEVER)
+        args_fail(&program, "nothing to remove");
+    for (int i = 0; i < count; i++)
         remove_path(argv[i]);
-    return status;
+    return cu_finish("rm", status, 1);
 }
