@@ -518,10 +518,6 @@ void task_get(struct task *t);
 /* Terminate the calling task. Never returns. */
 __noreturn void task_exit_current(int code);
 
-/* Release everything a dead task owns (fds, mm, kernel stack) and drop it from
- * every list. Safe to call on a task that never ran. */
-void task_release_resources(struct task *t);
-
 /* The per-CPU bootstrap kernel stack, used before any task exists. */
 void *task_bootstrap_stack_top(void);
 

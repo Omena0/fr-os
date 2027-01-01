@@ -1276,27 +1276,10 @@ static u64 sched_switch_frame(struct task *prev, struct task *next)
     tss_set_kernel_stack((void *)((u64)next->kernel_stack +
                       TASK_KERNEL_STACK_SIZE));
 
-    /* The address space changes only when the mm actually differs, so a
-     * CLONE_VM thread switch costs no TLB flush at all.
-     *
-     * This runs *here*, before the call to context_switch() in schedule(),
-     * and that ordering is the resume contract rather than an optimisation.
-     * A suspended task's return address is the instruction after that call, so
-     * anything the switch itself does has to have already happened by the time
-     * the task comes back: CR3 here, the FPU below, both ahead of the frame
-     * hand-off. Doing the write after the call instead would re-run the
-     * outgoing pair's CR3 reload on the way back, installing the kernel PGD
-     * over a process's own address space, and then fpu_save() into the wrong
-     * task's save area.
-     *
-     * Verified in build/kernel.elf: `mov %rax,%cr3` at 0xffffffff8000b057,
-     * `call context_switch` at 0xffffffff8000b08a, and one `jmp` after it. */
-    if (prev->mm != next->mm) {
-        if (next->mm)
-            write_cr3(next->mm->pgd);
-        else
-            vmm_switch_to_kernel_pgd();
-    }
+    /* The address space only changes when it is another one, so switching between the threads
+     * of a process does not flush the TLB. */
+    if (prev->mm != next->mm)
+        write_cr3(next->mm ? next->mm->pgd : kernel_pgd);
 
     if (prev->fpu_state)
         fpu_save(prev->fpu_state);
@@ -1306,20 +1289,57 @@ static u64 sched_switch_frame(struct task *prev, struct task *next)
     return next->context_rsp;
 }
 
-__noreturn void sched_switch_to_new(struct task *t)
+/*
+ * Choose the next task and switch to it. Returns when `prev` runs again, or at once if it goes
+ * on. Interrupts are off: a tick in the middle of this would switch as well, and `prev` could
+ * then be asleep without being in a queue.
+ */
+static void switch_from(struct runqueue *rq, struct task *prev)
 {
-    context_restore(t->context_rsp);
+    struct task *next;
+
+    /* A running task is in no queue, so it cannot be its own successor. */
+    spinlock_acquire(&rq->lock);
+    if (prev->on_rq && !prev->in_global && prev->rq_cpu == this_cpu_id())
+        rq_dequeue_locked(rq, prev);
+    if (!task_is_idle(prev) && prev->state == TASK_RUNNABLE)
+        prev->state = TASK_RUNNING;         /* it was woken before it could go to sleep */
+    next = rq_pick_locked(rq);
+    spinlock_release(&rq->lock);
+    BUG_ON(next == prev);
+
+    if (!next) {
+        /* Only one that sleeps or is stopped has to leave. */
+        if (prev->state != TASK_BLOCKED && prev->state != TASK_STOPPED)
+            return;
+        next = rq->idle;
+    }
+
+    if (prev->state == TASK_RUNNING && !task_is_idle(prev)) {
+        prev->state = TASK_RUNNABLE;
+        /* Aging measures how long a task has waited since it had the CPU. */
+        prev->last_run = now_ticks();
+        spinlock_acquire(&rq->lock);
+        if (cpumask_test(&prev->cpumask, this_cpu_id())) {
+            rq_enqueue_locked(rq, prev, false);
+        } else {
+            spinlock_acquire(&global_lock);
+            prev->rq_cpu = sched_select_cpu(&prev->cpumask, this_cpu_id());
+            global_push_locked(prev);
+            spinlock_release(&global_lock);
+        }
+        spinlock_release(&rq->lock);
+    }
+
+    /* This returns on the stack of `prev`, when somebody switches back to it. */
+    context_switch(&prev->context_rsp, sched_switch_frame(prev, next));
 }
 
-/* Pick the next runnable task and hand the CPU to it. A suspended task resumes
- * at its context_switch() call and returns to the syscall or interrupt path
- * that asked to schedule. Picking again on that resume would switch away
- * before the task could finish its wake/block path. */
+/* Let another task run, if one is ready. */
 void schedule(void)
 {
     struct runqueue *rq;
     struct task *prev;
-    struct task *next;
     u64 flags;
 
     if (__atomic_load_n(&this_cpu()->preempt_count, __ATOMIC_ACQUIRE) != 0)
@@ -1330,182 +1350,29 @@ void schedule(void)
     if (!rq || !prev)
         panic("schedule() before the scheduler was initialised");
 
-    /*
-     * A task resumed here is already executing on its own stack. Every task
-     * on rq->retired has switched away, so reclaim its stack before selecting
-     * another runnable task. This also handles back-to-back exits: the list
-     * can hold several tasks if the idle context has not reached idle_thread
-     * between switches.
-     */
     sched_reap_retired(rq);
-
-    /* Anything the migration list is holding is ours to adopt. */
     sched_drain_global(rq);
-
-    /* A running task is off the queue, so it cannot be selected as its own
-     * successor. */
-    flags = spinlock_irqsave(&rq->lock);
-    if (prev->on_rq && !prev->in_global && prev->rq_cpu == this_cpu_id())
-        rq_dequeue_locked(rq, prev);
-    /* A prior no-next pass may have left the current task queued as runnable.
-     * It is executing now, so normalize it to the running/off-queue state. */
-    if (!task_is_idle(prev) && prev->state == TASK_RUNNABLE)
-        prev->state = TASK_RUNNING;
-    next = rq_pick_locked(rq);
-    spinlock_unlock_irqrestore(&rq->lock, flags);
-    /* `next` cannot be `prev`: `prev` is off the queue by now, and
-     * rq_pick_locked() only ever returns linked tasks. */
-    BUG_ON(next == prev);
-
-    if (!next) {
-        /* The running task stays off-queue when there is no competitor. */
-        klog_emit(KLOG_DEBUG, "sched", "schedule: no next, prev pid=%u state=%d on_rq=%d det=%d",
-              prev->pid, (int)prev->state, (int)prev->on_rq, (int)prev->detached);
-        if (prev->state == TASK_RUNNING && !prev->detached &&
-            !task_is_idle(prev))
-            return;
-        /* The idle task keeps the CPU: it is the one thing that is
-         * runnable when nothing is, so returning here drops it back
-         * into its own hlt loop. */
-        if (task_is_idle(prev))
-            return;
-        /*
-         * A task that *blocked* is a different case and must not take
-         * that return either. It is TASK_BLOCKED and off the queue, so
-         * returning would resume the syscall that just asked to sleep
-         * and spin it against an empty queue until an interrupt
-         * happens to fire. Hand it the CPU to the idle task instead;
-         * the wakeup that unblocks this task is what switches back.
-         *
-         * A stopped task (job control) is the same situation: the stop
-         * must take the task off the CPU for the full SIGSTOP/SIGCONT
-         * interval, and returning here would let the stopped task keep
-         * running to its exit instead.
-         *
-         * A resumed task returns from context_switch() below; it does not
-         * come through this no-next path.
-         */
-        if (prev->state != TASK_BLOCKED && prev->state != TASK_STOPPED)
-            return;
-        klog_emit(KLOG_DEBUG, "sched",
-              "schedule: blocked prev pid=%u yields cpu to idle",
-              prev->pid);
-        next = rq->idle;
-    }
-
-    klog_emit(KLOG_DEBUG, "sched", "schedule: switching from pid=%u to pid=%u",
-          prev->pid, next->pid);
-
-    if (__atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == TASK_RUNNING &&
-        !__atomic_load_n(&prev->detached, __ATOMIC_ACQUIRE) &&
-        !task_is_idle(prev)) {
-        prev->state = TASK_RUNNABLE;
-        /* The aging pass measures the wait from the moment a task left
-         * the CPU, so the timestamp is taken here rather than only in
-         * the tick: a task that ran for a long time and then blocked
-         * must not look starved the moment it wakes. */
-        prev->last_run = now_ticks();
-        flags = spinlock_irqsave(&rq->lock);
-        if (cpumask_test(&prev->cpumask, this_cpu_id())) {
-            rq_enqueue_locked(rq, prev, false);
-        } else {
-            u64 global_flags = spinlock_irqsave(&global_lock);
-            prev->rq_cpu = sched_select_cpu(&prev->cpumask, this_cpu_id());
-            global_push_locked(prev);
-            spinlock_unlock_irqrestore(&global_lock, global_flags);
-        }
-        spinlock_unlock_irqrestore(&rq->lock, flags);
-    }
-
-    /* Publish all switch state before handing off. `context_switch()` is
-     * returns_twice: when this task is selected again, it returns here on
-     * this task's saved stack, then returns to the original caller. */
-    context_switch(&prev->context_rsp, sched_switch_frame(prev, next));
-    return;
+    flags = irq_save();
+    switch_from(rq, prev);
+    irq_restore(flags);
 }
 
+/*
+ * Leave a task that has ended, for good. Its stack is in use until the switch, so the idle task
+ * drops the last reference. The caller has turned preemption off.
+ */
 __noreturn void sched_stop_current(void)
 {
-	struct task *t = current_task();
-	struct runqueue *rq = sched_runqueues[this_cpu_id()];
+    struct task *t = current_task();
+    struct runqueue *rq = sched_runqueues[this_cpu_id()];
 
-	/*
-	 * The task is dead and its saved frame must never be resumed: whatever
-	 * the C code below it was going to return into belongs to an object
-	 * that is being freed. Switching away with no requeue is the only way
-	 * to guarantee that.
-	 */
-	/*
-	 * The state is deliberately left alone: a task that exited is a
-	 * ZOMBIE, and wait4() is looking for exactly that. What stops it from
-	 * being scheduled is that it is on no queue and `detached` is set, not
-	 * the state.
-	 */
-     __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
-
- 	/*
- 	 * The task's own copy is false (task_exit_current() cleared it before
- 	 * calling here), and the per-CPU slot must agree with the task that is
- 	 * about to run rather than the one that is leaving. The idle task is
- 	 * the incoming one, so its copy is what gets installed — and since it
- 	 * is false, the idle task must never be switched to from a syscall
- 	 * entry expecting a sysretq.
- 	 */
- 	rq->idle->in_syscall_frame = false;
- 	syscall_ret_to_user_set(0);
-
-klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: pid=%u switching to idle=%p idle_pid=%u idle_context_rsp=%p",
- 		  t->pid, (void *)rq->idle, rq->idle->pid, (void *)rq->idle->context_rsp);
-
-	u64 flags = spinlock_irqsave(&rq->lock);
-
-	/*
-	 * Transfer the exiting task's live reference to the idle loop. The
-	 * reference is dropped there, not here: this function is still executing
-	 * on t's kernel stack, and a concurrent wait4() may already have dropped
-	 * the parent-held reference.
-	 */
-	list_add_tail(&t->retire_node, &rq->retired);
-	rq->current = rq->idle;
-	rq->idle->state = TASK_RUNNING;
-	spinlock_unlock_irqrestore(&rq->lock, flags);
-
-	per_cpu(current) = rq->idle;
-
-	/*
-	 * The exiting task's address space and kernel stack have already been
-	 * torn down by task_release_resources() before this function is entered:
-	 * CR3 still holds the freed PML4 and the TSS/syscall kernel-stack slots
-	 * still point at the freed kstack. A ring-3 interrupt or syscall entry
-	 * arriving on either of those would land in reclaimed memory, so point
-	 * all three at the idle task before handing the CPU off on its stack.
-	 */
-	void *idle_stack_top = (void *)((u64)rq->idle->kernel_stack +
-					TASK_KERNEL_STACK_SIZE);
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: idle_stack_top=%p idle_mm=%p",
-		  idle_stack_top, (void *)(rq->idle->mm ? rq->idle->mm->pgd : 0));
-	syscall_set_kernel_stack(idle_stack_top);
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: after syscall_set_kernel_stack");
-	tss_set_kernel_stack(idle_stack_top);
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: after tss_set_kernel_stack");
-
-	if (rq->idle->mm)
-		write_cr3(rq->idle->mm->pgd);
-	else
-		vmm_switch_to_kernel_pgd();
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: after cr3 switch");
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: after cr3 switch");
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: after cr3 switch");
-
-	if (rq->idle->fpu_state)
-		fpu_restore(rq->idle->fpu_state);
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: after fpu_restore");
-
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: about to context_restore idle");
-	context_restore(rq->idle->context_rsp);
-	/* context_restore() never returns: it pops the idle task's frame and
-	 * ret's into idle_thread(). If it ever does, the switch is broken. */
-	klog_emit(KLOG_DEBUG, "sched", "sched_stop_current: AFTER context_restore (BUG: should not reach)");
+    cli();                      /* the next task turns them on */
+    spinlock_acquire(&rq->lock);
+    list_add_tail(&t->retire_node, &rq->retired);
+    spinlock_release(&rq->lock);
+    spinlock_preempt_enable();
+    context_restore(sched_switch_frame(t, rq->idle));
+    __builtin_unreachable();
 }
 
 void sched_yield(void)

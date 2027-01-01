@@ -453,43 +453,34 @@ void task_get(struct task *t)
     refcount_inc(&t->refs);
 }
 
-/*
- * Release everything a dead task owns. Order matters: the address space is
- * dropped before the kernel stack, because the stack is mapped in the direct
- * map and the fault that would report the mistake is far away from where it is
- * made.
- */
-void task_release_resources(struct task *t)
+/* Give back what the current task uses and others could wait for. */
+static void release_resources(struct task *t)
 {
+    struct address_space *mm;
+
+    tty_screen_release();
     fd_table_put(fd_table_swap(t, NULL));
-    mm_put(task_swap_mm(t, NULL));
-
-    if (t->fpu_state) {
-        kfree((void *)((u64)t->fpu_state & ~63ULL),
-              TASK_FPU_STATE_SIZE + 64);
-        t->fpu_state = NULL;
-    }
-
-    /*
-     * Release screen ownership when this task exits.
-     */
-    if (tty_screen_owned() && tty_screen_owner_pid() == t->pid) {
-        tty_screen_release();
-    }
-
-    /* Dropped at exit, not at the final task_put(): it may be the last use of a
-     * removed directory, and freeing that does disk I/O. */
     vfs_path_put(&t->cwd);
 
-    /*
-     * The kernel stack is deliberately NOT freed here. A task that has
-     * exited is still running on its own stack — task_exit_current() calls
-     * this function and then continues to sched_stop_current(), which
-     * switches away. Freeing the stack before the switch would hand the
-     * CPU a freed page. The parent reaps the zombie through task_put(),
-     * whose refcount-zero path calls this function again and frees the
-     * stack then, when it is safe.
-     */
+    /* The processor must not use the tables of the process any more. */
+    mm = task_swap_mm(t, NULL);
+    write_cr3(kernel_pgd);
+    mm_put(mm);
+}
+
+static void task_free(struct task *t)
+{
+    /* One that never ran still has these. */
+    fd_table_put(t->fdtable);
+    mm_put(t->mm);
+    vfs_path_put(&t->cwd);
+
+    if (t->fpu_state)
+        kfree((void *)((u64)t->fpu_state & ~63ULL), TASK_FPU_STATE_SIZE + 64);
+    if (t->kernel_stack)
+        kstack_free(t->kernel_stack);
+    signal_free(t);
+    kfree(t, sizeof(*t));
 }
 
 void task_put(struct task *t)
@@ -511,21 +502,8 @@ void task_put(struct task *t)
         list_del(&t->all_node);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 
-    if (!release)
-        return;
-
-    task_release_resources(t);
-    /* Free the kernel stack last. task_release_resources() deliberately
-     * does not free it: a task that has exited is still running on its
-     * own stack until sched_stop_current() switches away, and freeing it
-     * earlier would hand the CPU a freed page. Here the task is gone, so
-     * it is safe. */
-    if (t->kernel_stack) {
-        kstack_free(t->kernel_stack);
-        t->kernel_stack = NULL;
-    }
-    signal_free(t);
-    kfree(t, sizeof(*t));
+    if (release)
+        task_free(t);
 }
 
 __noreturn void task_trampoline(void)
@@ -533,6 +511,8 @@ __noreturn void task_trampoline(void)
     struct task *t = current_task();
     void (*fn)(void *) = t->thread_fn;
     void *arg = t->thread_arg;
+
+    sti();                      /* they are off while tasks are switched */
 
     /*
      * fn is loaded before the call and not re-read afterwards: the callee
@@ -549,29 +529,30 @@ __noreturn void task_trampoline(void)
 __noreturn void task_exit_current(int code)
 {
     struct task *t = current_task();
+    struct task *heir, *unwanted[2];
+    u64 flags;
+    int n;
 
     if (!t)
         panic("task_exit_current with no current task");
 
-    klog_emit(KLOG_DEBUG, "task", "task_exit_current: pid=%u code=%d parent=%p",
-          t->pid, code, (void *)t->parent);
-
+    klog(KLOG_DEBUG, "task %u exits with %d", t->pid, code);
     futex_clear_child_tid(t);
     t->exit_code = code;
 
-    /*
-     * A zombie remains on its parent's child list until wait4() reaps it.
-     * Our own children go to another thread of the process, or to init or a
-     * subreaper with the last one, before this task can be reaped: their parent pointers must not
-     * outlive it.
-     *
-     * wait4's scan-and-block takes task_all_lock too. A waiter either sees the
-     * zombie under the lock or is blocked when it is woken here.
-     */
-    struct task *heir, *unwanted[2];
-    int n;
-    u64 flags = spinlock_irqsave(&task_all_lock);
+    /* All of this has to be done when the parent hears of the end: it may wait for what is in
+     * a file, or for the end of a pipe. It also is the last chance, as a task that has ended
+     * cannot be continued when something else runs in between. */
+    release_resources(t);
+    spinlock_preempt_disable();
 
+    /*
+     * From here on this is a zombie, in the list of its parent until that waits for it. wait4
+     * looks for zombies and goes to sleep under the same lock, so it cannot miss this one. The
+     * children go to another thread of the process, or with the last one to init or a
+     * subreaper, as they must not point to a task that is gone.
+     */
+    flags = spinlock_irqsave(&task_all_lock);
     __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
     t->reaped = false;
@@ -587,6 +568,7 @@ __noreturn void task_exit_current(int code)
         signal_wake_waiters_locked(t->parent);
     n = signal_exit_locked(t, unwanted);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
+
     while (n > 0)
         task_put(unwanted[--n]);
     if (t->process->live == 0) {
@@ -595,27 +577,8 @@ __noreturn void task_exit_current(int code)
             tty_end_session(t->sid);
     }
 
-    /*
-     * Release the address space and descriptors now rather than at reap
-     * time: a process that has exited should not keep its page tables
-     * pinned for as long as its parent takes to notice.
-     */
-    task_release_resources(t);
-
-    klog(KLOG_DEBUG, "task %u exited with %d", t->pid, code);
-
-    /*
-     * Tell the syscall entry path that this task's frame, if it is sitting
-     * in one, must not be returned to. Must happen before the switch away:
-     * after it, the code that would set the flag belongs to a task this CPU
-     * is no longer running.
-     */
-    klog_emit(KLOG_DEBUG, "task", "task %u about to abandon frame", t->pid);
-    t->in_syscall_frame = false;
+    /* The frame of the system call that led here is not used any more. */
     syscall_abandon_frame();
-
-    klog_emit(KLOG_DEBUG, "task", "task %u about to stop current", t->pid);
-    /* Hands the CPU to someone else and never comes back. */
     sched_stop_current();
 }
 

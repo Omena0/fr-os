@@ -261,9 +261,6 @@ void sched_interrupt_sleep(struct task *t);
 /* The CPU this task currently sits on, for /proc and getcpu(2). */
 u32 sched_task_cpu(struct task *t);
 
-/* Switch to a task that is being brought up for the first time. */
-__noreturn void sched_switch_to_new(struct task *t);
-
 /* The idle task for this CPU. */
 struct task *sched_idle_task(void);
 

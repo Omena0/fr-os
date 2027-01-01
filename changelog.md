@@ -38,6 +38,7 @@
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).
 - Programs can get up to 2 MiB of arguments and environment. It was an error to have more than 16 of them, or one with more than 127 characters. Running a directory is `EACCES`.
+- Fixed processes that sometimes never let go of their files, memory and the screen when they ended, so that the screen kept the picture of a program that was gone.
 - The last line of a file is visible when it does not end with a newline. The prompt was written over it; now it is marked with `%`, as in zsh.
 - Reading a directory, as with `cat`, is `EISDIR` and no longer `EBADF`.
 - The command line of the shell can be longer than a row of the screen, and have up to 4095 characters. It has more keys: `^A`, `^E`, `^K`, `^U` and `^L`, and Ctrl with the arrows. Characters that are not ASCII are deleted as a whole.
