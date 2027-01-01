@@ -56,6 +56,7 @@ class Node:
         self.ino = 0
         self.size = 0
         self.mtime = 0
+        self.perm = 0o644
         self.blocks = []          # data block numbers, in order
         self.indirect = 0
         self.children = []        # Node, sorted by name
@@ -68,6 +69,8 @@ def scan(path, name):
     node = Node(name, path, is_dir)
     node.size = 0 if is_dir else st.st_size
     node.mtime = int(st.st_mtime)
+    # Not the exact mode: that depends on the umask of whoever builds.
+    node.perm = 0o755 if st.st_mode & 0o111 else 0o644
     if is_dir:
         entries = sorted(os.listdir(path))
         for entry in entries:
@@ -245,7 +248,7 @@ def main():
     for n in nodes:
         direct = list(n.blocks[:12])
         direct += [0] * (12 - len(direct))
-        mode = (S_IFDIR if n.is_dir else S_IFREG) | (0o755 if n.is_dir else 0o644)
+        mode = S_IFDIR | 0o755 if n.is_dir else S_IFREG | n.perm
         size = len(n.dir_bytes) if n.is_dir else n.size
         # A directory is named by its parent, its own "." and each child's "..".
         nlink = 2 + sum(c.is_dir for c in n.children) if n.is_dir else 1

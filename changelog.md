@@ -30,6 +30,7 @@
 
 ### Files
 
+- `ls` sorts the names, lists several files, and has `-l`, `-a` and `-d`. `cp` keeps the permissions, and programs on the disk are executable.
 - Files have access, modification and change times with nanoseconds, and keep them on disk. Packed files have the time of their source file.
 - Added `utimensat`, `futimens`, `utimes` and `utime`. `touch` updates a file that exists.
 - Added `fallocate` and `posix_fallocate`, also to punch holes and to zero a range.
