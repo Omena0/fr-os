@@ -22,6 +22,7 @@
 
 ### Booting
 
+- The system starts on machines without a floppy controller, such as `q35` in QEMU.
 - The system starts on machines with about 8 GiB of memory or more, and uses memory above 4 GiB. It used to crash early in the boot.
 
 ### Files

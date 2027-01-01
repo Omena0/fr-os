@@ -177,9 +177,10 @@ reset_segments:
 read_geometry:
     xorw    %ax, %ax        /* AH=08h, request the current geometry */
     xorw    %cx, %cx        /* cylinder 0, sector 0 */
-    xorw    %dx, %dx        /* head 0 */
+    xorb    %dh, %dh        /* head 0 */
     movb    $0x08, %ah
     call    reset_segments
+    movb    drive, %dl        /* the drive we came from; 0 is a floppy */
     int    $0x13
     call    reset_segments
     jc    .geo_fail
