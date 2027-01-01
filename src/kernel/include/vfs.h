@@ -55,6 +55,8 @@
 #define VFS_SHARED 0x0002u
 /* The driver adds names by itself. So it is asked again for a name that did not exist. */
 #define VFS_VOLATILE 0x0004u
+/* Its readdir leaves out "." and "..", which the VFS then adds. */
+#define VFS_NO_DOTS 0x0008u
 
 struct vfs_inode;
 struct vfs_dentry;
@@ -217,7 +219,7 @@ struct super_ops {
 struct vfs_super {
     struct fs_type *s_type;             /* the VFS sets this one */
     u32 s_magic;
-    u32 s_flags;          /* VFS_RDONLY, VFS_SHARED, VFS_VOLATILE */
+    u32 s_flags;          /* VFS_RDONLY and the like */
     u32 s_blocksize;
     struct vfs_inode *s_root_inode;     /* referenced, as is s_root */
     struct vfs_dentry *s_root;          /* set by the VFS */

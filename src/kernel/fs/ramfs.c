@@ -504,6 +504,7 @@ static int ramfs_mount(const struct vfs_source *source, struct vfs_super **out)
     if (rs && dir && hash_init(&rs->names, HASH_BUCKETS) == 0) {
         list_init(&rs->orphans);
         rs->sb.s_magic = RAMFS_MAGIC;
+        rs->sb.s_flags = VFS_NO_DOTS;
         rs->sb.s_blocksize = PAGE_SIZE;
         rs->sb.s_name = "ramfs";
         rs->sb.s_ops = &ramfs_super_ops;

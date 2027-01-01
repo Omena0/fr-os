@@ -222,7 +222,7 @@ static int devfs_init(void)
     devfs_super.s_magic = DEVFS_MAGIC;
     devfs_super.s_blocksize = PAGE_SIZE;
     devfs_super.s_name = "devfs";
-    devfs_super.s_flags = VFS_VOLATILE;
+    devfs_super.s_flags = VFS_VOLATILE | VFS_NO_DOTS;
     vfs_super_init(&devfs_super);
     devfs_root = node_create(NULL, "", VFS_IFDIR | 0755, &devfs_dir_ops);
     if (!devfs_root)

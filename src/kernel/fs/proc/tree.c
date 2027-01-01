@@ -419,7 +419,7 @@ static int proc_init(void)
     proc_super.s_magic = PROC_MAGIC;
     proc_super.s_blocksize = PAGE_SIZE;
     proc_super.s_name = "proc";
-    proc_super.s_flags = VFS_SHARED;
+    proc_super.s_flags = VFS_SHARED | VFS_NO_DOTS;
     vfs_super_init(&proc_super);
     vfs_lock();
     if (proc_iget(&proc_super, &root, &proc_super.s_root_inode) < 0)

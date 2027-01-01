@@ -150,6 +150,43 @@ static int vfs_file_stat(struct file *f, struct kstat *st)
     return 0;
 }
 
+/* What readdir of a filesystem with VFS_NO_DOTS leaves out. The position is then that of the
+ * filesystem and DOTS more. */
+#define DOTS 2
+
+static int read_dot(struct file *f, struct kdirent *out, size_t cap)
+{
+    static const char names[DOTS][3] = { ".", ".." };
+    size_t length = (size_t)f->f_pos + 1;
+    struct vfs_dentry *dir = f->path.dentry;
+
+    if (sizeof(*out) + length + 1 > cap)
+        return -EINVAL;
+    if (length == 2 && dir->d_parent)
+        dir = dir->d_parent;
+    *out = (struct kdirent){
+        .d_ino = dir->d_inode->ino,
+        .d_off = (s64)length,
+        .d_reclen = (u16)(sizeof(*out) + length),
+        .d_type = VFS_IFDIR >> 12,
+        .d_namlen = (u8)length,
+    };
+    memcpy(out->d_name, names[f->f_pos], length + 1);
+    f->f_pos++;
+    return 1;
+}
+
+static int read_after_dots(struct file *f, struct vfs_inode *in, struct kdirent *out, size_t cap)
+{
+    u64 at = f->f_pos - DOTS;
+    int rc = in->i_ops->readdir(in, &at, out, cap);
+
+    f->f_pos = at + DOTS;
+    if (rc > 0)
+        out->d_off += DOTS;
+    return rc;
+}
+
 static int vfs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
 {
     struct vfs_inode *in = vfs_file_inode(f);
@@ -158,7 +195,12 @@ static int vfs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
     if (!in || !vfs_is_dir(in) || !in->i_ops->readdir)
         return -ENOTDIR;
     vfs_lock();
-    rc = in->i_ops->readdir(in, &f->f_pos, out, cap);
+    if (!(in->i_sb->s_flags & VFS_NO_DOTS))
+        rc = in->i_ops->readdir(in, &f->f_pos, out, cap);
+    else if (f->f_pos < DOTS)
+        rc = read_dot(f, out, cap);
+    else
+        rc = read_after_dots(f, in, out, cap);
     if (rc > 0)
         vfs_accessed(&f->path);
     vfs_unlock();
