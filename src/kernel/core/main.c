@@ -151,6 +151,7 @@ void kmain(uint64_t bootinfo_phys)
      *   init=CMD       command for init to run on startup (also: autorun=CMD)
      *   modules=A,B    modules to load once there is a root filesystem
      *   MODULE.NAME=V  a parameter of a module or of what is built in
+     *   NAME=V         a variable in the environment of init
      * Values may be double-quoted to include spaces.
      */
     {

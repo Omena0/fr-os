@@ -4,6 +4,7 @@
  * The new address space is complete before anything of the old one is given up, so a failure
  * leaves the process as it was.
  */
+#include <cmdline.h>
 #include <cpu_features.h>
 #include <initrd.h>
 #include <io.h>
@@ -104,29 +105,32 @@ static int strings_add_all(struct exec_strings *s, u64 array, unsigned *count)
     return 0;
 }
 
-/* A program has at least its name. */
-static int strings_add_name(struct exec_strings *s, const char *name)
+/* Add bytes of the kernel, with the 0 at the end of the last string. */
+static int strings_add_bytes(struct exec_strings *s, const char *bytes, size_t size)
 {
-    size_t size = strlen(name) + 1;
-
     while (s->size - s->used < size) {
         int rc = strings_grow(s);
 
         if (rc < 0)
             return rc;
     }
-    memcpy(s->data + s->used, name, size);
+    memcpy(s->data + s->used, bytes, size);
     s->used += size;
-    s->argc = 1;
     return 0;
+}
+
+static int strings_add_argument(struct exec_strings *s, const char *argument)
+{
+    s->argc++;
+    return strings_add_bytes(s, argument, strlen(argument) + 1);
 }
 
 static int strings_from_user(struct exec_strings *s, const char *path, u64 argv, u64 envp)
 {
     int rc = strings_add_all(s, argv, &s->argc);
 
-    if (rc == 0 && !s->argc)
-        rc = strings_add_name(s, path);
+    if (rc == 0 && !s->argc)            /* a program has at least its name */
+        rc = strings_add_argument(s, path);
     s->arguments_size = s->used;
     return rc < 0 ? rc : strings_add_all(s, envp, &s->envc);
 }
@@ -270,13 +274,43 @@ static int load(struct task *t, const void *image, size_t size, const char *name
     return 0;
 }
 
+/* Words of the command line such as PS1="$ " are variables for init, and with it for all
+ * programs. What the kernel itself understands never is in capitals. */
+static int add_boot_variables(struct exec_strings *s)
+{
+    const char *text = boot_cmdline();
+    char key[32], value[128];
+    bool has_value;
+
+    while (cmdline_next(&text, key, sizeof(key), value, sizeof(value), &has_value)) {
+        size_t n = 0;
+        int rc;
+
+        while ((key[n] >= 'A' && key[n] <= 'Z') || (n && key[n] >= '0' && key[n] <= '9') ||
+               key[n] == '_')
+            n++;
+        if (!n || key[n] || !has_value)
+            continue;
+        key[n] = '=';           /* the 0 at the end comes with the value */
+        rc = strings_add_bytes(s, key, n + 1);
+        if (rc == 0)
+            rc = strings_add_bytes(s, value, strlen(value) + 1);
+        if (rc < 0)
+            return rc;
+        s->envc++;
+    }
+    return 0;
+}
+
 int process_load_init(struct task *t, const void *image, size_t size)
 {
     struct exec_strings s = { 0 };
     struct address_space *old = NULL;
-    int rc = strings_add_name(&s, "init");
+    int rc = strings_add_argument(&s, "init");
 
     s.arguments_size = s.used;
+    if (rc == 0)
+        rc = add_boot_variables(&s);
     if (rc == 0)
         rc = load(t, image, size, "init", &s, NULL, &old);
     strings_free(&s);
@@ -331,6 +365,77 @@ static long program_find(const char *path, struct program *p)
     return p->image ? 0 : rc;
 }
 
+/* --------------------------------------------------------------- scripts ---- */
+
+#define SCRIPT_LINE_MAX     256
+#define SCRIPT_DEPTH_MAX    4   /* of scripts that run with other scripts */
+
+static bool is_script(const struct program *p)
+{
+    return p->size > 2 && !memcmp(p->image, "#!", 2);
+}
+
+/* Cut off the word at *at, and go to the next one. */
+static char *cut_word(char **at)
+{
+    char *word = *at, *end = word;
+
+    while (*end && *end != ' ' && *end != '\t')
+        end++;
+    while (*end == ' ' || *end == '\t')
+        *end++ = '\0';
+    *at = end;
+    return word;
+}
+
+/*
+ * A script starts with "#!", a program, and maybe one argument. Put the program in its place:
+ * that gets this argument, the path of the script, and the arguments of the script without the
+ * first one.
+ */
+static long script_replace(struct program *p, struct exec_strings *s, const char *path)
+{
+    struct exec_strings new = { .envc = s->envc };
+    char line[SCRIPT_LINE_MAX], *at = line, *interpreter;
+    size_t length = 0, name_size = strlen(s->data) + 1, last;
+    const char *text = (const char *)p->image + 2;
+    long rc;
+
+    while (length < p->size - 2 && text[length] != '\n')
+        if (++length == sizeof(line))
+            return -ENOEXEC;
+    memcpy(line, text, length);
+    while (length && (line[length - 1] == ' ' || line[length - 1] == '\t' ||
+                      line[length - 1] == '\r'))
+        length--;
+    line[length] = '\0';
+    while (*at == ' ' || *at == '\t')
+        at++;
+    interpreter = cut_word(&at);
+    if (!*interpreter)
+        return -ENOEXEC;
+
+    rc = strings_add_argument(&new, interpreter);
+    if (rc == 0 && *at)
+        rc = strings_add_argument(&new, at);
+    if (rc == 0)
+        rc = strings_add_argument(&new, path);
+    last = new.used;
+    if (rc == 0)
+        rc = strings_add_bytes(&new, s->data + name_size, s->used - name_size);
+    if (rc < 0) {
+        strings_free(&new);
+        return rc;
+    }
+    new.argc += s->argc - 1;
+    new.arguments_size = last + s->arguments_size - name_size;
+    strings_free(s);
+    *s = new;
+    program_put(p);
+    *p = (struct program){ 0 };
+    return program_find(interpreter, p);
+}
+
 long process_exec(const char *path, u64 argv, u64 envp)
 {
     struct task *t = current_task();
@@ -341,6 +446,8 @@ long process_exec(const char *path, u64 argv, u64 envp)
 
     if (rc == 0)
         rc = program_find(path, &p);
+    for (int depth = 0; rc == 0 && is_script(&p); depth++)
+        rc = depth < SCRIPT_DEPTH_MAX ? script_replace(&p, &s, path) : -ELOOP;
     if (rc == 0)
         rc = load(t, p.image, p.size, path, &s, p.file, &old);
     program_put(&p);

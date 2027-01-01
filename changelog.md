@@ -42,6 +42,8 @@
 - The last line of a file is visible when it does not end with a newline. The prompt was written over it; now it is marked with `%`, as in zsh.
 - Reading a directory, as with `cat`, is `EISDIR` and no longer `EBADF`.
 - The command line of the shell can be longer than a row of the screen, and have up to 4095 characters. It has more keys: `^A`, `^E`, `^K`, `^U` and `^L`, and Ctrl with the arrows. Characters that are not ASCII are deleted as a whole.
+- Names in capitals on the command line of the kernel, such as `PS1=`, are variables for all programs.
+- Scripts that start with `#!` can be run like programs.
 - The libc has `glob`, `fnmatch`, `setjmp`, `strsignal` and `getpwnam`, and `fopen` knows `e`.
 - Fixed `realloc`: making a block smaller by 16 or 32 bytes damaged the memory after it.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.

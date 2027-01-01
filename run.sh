@@ -168,8 +168,8 @@ if [ "$FS_BUS" = ide ]; then
 fi
 
 # Positional arguments are kernel command-line words. --gdb is the one run.sh
-# option: it adds QEMU's GDB stub. Values containing spaces are re-quoted for
-# the kernel's cmdline parser.
+# option: it adds QEMU's GDB stub. Values that need it are quoted for the
+# kernel's cmdline parser.
 kernel_cmd=""
 for arg in "$@"; do
     case "$arg" in
@@ -178,8 +178,10 @@ for arg in "$@"; do
             continue
             ;;
     esac
-    if [[ "$arg" == *=* && "${arg#*=}" == *" "* ]]; then
-        arg="${arg%%=*}=\"${arg#*=}\""
+    if [[ "$arg" == *=* && "${arg#*=}" == *[\ \"\\]* ]]; then
+        value="${arg#*=}"
+        value="${value//\\/\\\\}"
+        arg="${arg%%=*}=\"${value//\"/\\\"}\""
     fi
     kernel_cmd="${kernel_cmd:+$kernel_cmd }$arg"
 done
@@ -191,7 +193,8 @@ if [ ${#modules[@]} -gt 0 ] && [[ "$kernel_cmd" != *"modules="* ]]; then
     kernel_cmd="${kernel_cmd:+$kernel_cmd }modules=$(IFS=,; echo "${modules[*]}")"
 fi
 if [ -n "$kernel_cmd" ]; then
-    qemu_args+=(-fw_cfg "name=opt/fr-os/cmdline,string=${kernel_cmd}")
+    # QEMU ends an option at a comma, unless there are two of them.
+    qemu_args+=(-fw_cfg "name=opt/fr-os/cmdline,string=${kernel_cmd//,/,,}")
 fi
 
 if [ -z "$RUN_TIMEOUT" ] || [ "$RUN_TIMEOUT" = 0 ]; then
