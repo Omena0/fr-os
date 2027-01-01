@@ -545,7 +545,7 @@ def read_log(path):
         return b""
 
 
-def run_boot(root, image, log, errlog, timeout, allow_tcg, extra_args,
+def run_boot(root, image, log, errlog, timeout, extra_args,
              command=None, wait_for=None):
     """Boot the image via run.sh and return a dict describing what happened.
 
@@ -599,8 +599,6 @@ def run_boot(root, image, log, errlog, timeout, allow_tcg, extra_args,
     }
     if command is not None:
         env["BOOT_SMOKE_SERIAL_SOCKET"] = serial_path
-    if allow_tcg:
-        env["FORCE_TCG"] = "1"
 
     started = time.time()
     with open(errlog, "wb") as errfh:
@@ -1330,7 +1328,7 @@ def main(argv):
         else:
             wait_for = "Fr Init> "
         info = run_boot(
-            ROOT, mine, log, errlog, timeout, allow_tcg, extra, command,
+            ROOT, mine, log, errlog, timeout, extra, command,
             wait_for,
         )
     finally:
