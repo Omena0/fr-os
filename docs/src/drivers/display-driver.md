@@ -4,6 +4,21 @@
 
 The display driver provides a framebuffer abstraction to the rest of the OS. All graphical output goes through the framebuffer — the GUI system writes pixels into the framebuffer, and the display driver outputs those pixels to the physical (or virtual) display.
 
+## Implementation Status
+
+- `src/kernel/drivers/video/display.c` decides what is drawn on. The interface for drivers is in `src/kernel/include/display.h`. A driver registers a display, and the newest one is used.
+- The framebuffer that the boot loader found with VBE is the first display. It has one size, and the card shows its memory all the time.
+- `virtio_gpu.c` is the module `virtiogpu`, for the card of QEMU. It is loaded when there is one. It takes the size that the window of the host has, and follows it. The picture is in normal memory, and the card copies what has changed when it is told to (`flush()`). Without 3D.
+- If a driver is removed, the display before it is used again.
+- A new size is a new `struct surface`: the driver makes it, the console draws on it, then it becomes visible and the old one is freed. While a program has claimed the screen the size stays, because programs ask for it only once.
+- The console (`src/kernel/console/`) keeps its text and draws only the characters that have changed, once for each write. It also works in the text mode of a VGA card, if there is no display at all.
+- A panic takes the screen from any program, and waits until its report is visible.
+- `make display-smoke` reads the text on the screen back from pictures, with each card.
+
+Not there yet: several screens, page flipping and waiting for the vertical blank, a cursor in hardware, 3D, choosing a mode from a program, and drivers for real cards. Those use the framebuffer of the boot loader.
+
+The rest of this page is the design for a driver in userspace, which does not exist.
+
 ## QEMU Environment
 
 In QEMU, the display device is a standard VGA/VESA-compatible device or `virtio-gpu`. The initial framebuffer is set up by the bootloader (stage 2) using the VESA BIOS extension (VBE), and its parameters (address, width, height, bytes-per-pixel) are passed to the kernel in the `BootInfo` struct.

@@ -4,6 +4,7 @@
  * Capabilities in the configuration space say where the registers are. Devices that
  * also have the older interface work, as long as they have these.
  */
+#include <export.h>
 #include <virtio.h>
 #include <io.h>
 #include <klog.h>
@@ -24,6 +25,7 @@ KLOG_SUBSYSTEM("virtio");
 
 #define CAP_COMMON      1
 #define CAP_NOTIFY      2
+#define CAP_INTERRUPT   3
 #define CAP_DEVICE      4
 
 struct virtio_common_config {
@@ -52,6 +54,7 @@ _Static_assert(sizeof(struct virtio_common_config) == 56, "virtio 1.x, 4.1.4.3")
 #define STATUS_FEATURES_OK 0x08
 #define STATUS_FAILED      0x80
 
+#define NO_VECTOR          0xFFFF
 #define RESET_TIMEOUT_US   1000000
 
 /* ------------------------------------------------- the device --------------- */
@@ -99,6 +102,7 @@ void virtio_reset(struct virtio_device *vdev)
         pause_cpu();
     }
 }
+EXPORT_SYMBOL(virtio_reset);
 
 static u64 device_features(struct virtio_device *vdev)
 {
@@ -119,6 +123,7 @@ int virtio_open(struct virtio_device *vdev, struct pci_device *pci, u64 wanted)
     pci_enable(pci);
     vdev->common = map_registers(pci, CAP_COMMON, &vdev->common_size, NULL);
     vdev->notify = map_registers(pci, CAP_NOTIFY, &vdev->notify_size, &notify_cap);
+    vdev->interrupt = map_registers(pci, CAP_INTERRUPT, &vdev->interrupt_size, NULL);
     vdev->config = map_registers(pci, CAP_DEVICE, &vdev->config_size, NULL);
     if (!vdev->common || vdev->common_size < sizeof(*vdev->common) || !vdev->notify)
         return -ENODEV;
@@ -139,11 +144,13 @@ int virtio_open(struct virtio_device *vdev, struct pci_device *pci, u64 wanted)
         return -EOPNOTSUPP;
     return 0;
 }
+EXPORT_SYMBOL(virtio_open);
 
 void virtio_start(struct virtio_device *vdev)
 {
     add_status(vdev, STATUS_DRIVER_OK);
 }
+EXPORT_SYMBOL(virtio_start);
 
 void virtio_close(struct virtio_device *vdev)
 {
@@ -153,11 +160,47 @@ void virtio_close(struct virtio_device *vdev)
         mmio_unmap(vdev->common, vdev->common_size);
     }
     mmio_unmap(vdev->notify, vdev->notify_size);
+    mmio_unmap(vdev->interrupt, vdev->interrupt_size);
     mmio_unmap(vdev->config, vdev->config_size);
     vdev->common = NULL;
     vdev->notify = NULL;
+    vdev->interrupt = NULL;
     vdev->config = NULL;
 }
+EXPORT_SYMBOL(virtio_close);
+
+/* ------------------------------------------------- interrupts --------------- */
+
+int virtio_irq_request(struct virtio_device *vdev, irq_fn fn, void *arg, const char *name)
+{
+    int rc = pci_irq_request(vdev->pci, fn, arg, name);
+
+    if (rc < 0)
+        return rc;
+    if (vdev->pci->irq_kind != PCI_IRQ_MSIX && !vdev->interrupt) {
+        pci_irq_free(vdev->pci, arg);
+        return -ENODEV;
+    }
+    /* pci.h has one vector for everything. */
+    if (vdev->pci->irq_kind == PCI_IRQ_MSIX)
+        vdev->common->msix_config = 0;
+    return 0;
+}
+EXPORT_SYMBOL(virtio_irq_request);
+
+void virtio_irq_free(struct virtio_device *vdev, void *arg)
+{
+    if (vdev->pci->irq_kind != PCI_IRQ_NONE)
+        pci_irq_free(vdev->pci, arg);
+}
+EXPORT_SYMBOL(virtio_irq_free);
+
+bool virtio_interrupted(struct virtio_device *vdev)
+{
+    /* Reading it also ends the interrupt of a line. */
+    return vdev->pci->irq_kind == PCI_IRQ_MSIX || *vdev->interrupt;
+}
+EXPORT_SYMBOL(virtio_interrupted);
 
 /* ------------------------------------------------- queues ------------------- */
 
@@ -254,7 +297,7 @@ struct virtqueue *virtqueue_create(struct virtio_device *vdev, u16 index,
     vq->doorbell = (volatile u16 *)(vdev->notify + doorbell);
     for (u16 i = 0; i < size; i++)
         vq->desc[i].next = i + 1;
-    /* Everything that uses a queue polls it. */
+    common->queue_msix_vector = NO_VECTOR;
     vq->avail->flags = AVAIL_F_NO_INTERRUPT;
 
     common->queue_size = size;
@@ -264,6 +307,7 @@ struct virtqueue *virtqueue_create(struct virtio_device *vdev, u16 index,
     common->queue_enable = 1;
     return vq;
 }
+EXPORT_SYMBOL(virtqueue_create);
 
 void virtqueue_destroy(struct virtqueue *vq)
 {
@@ -272,11 +316,22 @@ void virtqueue_destroy(struct virtqueue *vq)
     pmm_free_pages(vq->pages, QUEUE_PAGE_ORDER);
     kfree(vq, sizeof(*vq) + vq->size * sizeof(void *));
 }
+EXPORT_SYMBOL(virtqueue_destroy);
 
 u16 virtqueue_size(const struct virtqueue *vq)
 {
     return vq->size;
 }
+
+void virtqueue_interrupt(struct virtio_device *vdev, struct virtqueue *vq)
+{
+    if (vdev->pci->irq_kind == PCI_IRQ_MSIX) {
+        vdev->common->queue_select = vq->index;
+        vdev->common->queue_msix_vector = 0;
+    }
+    vq->avail->flags = 0;
+}
+EXPORT_SYMBOL(virtqueue_interrupt);
 
 int virtqueue_add(struct virtqueue *vq, const struct virtq_buffer *buffers,
                   unsigned count, void *token)
@@ -310,12 +365,14 @@ int virtqueue_add(struct virtqueue *vq, const struct virtq_buffer *buffers,
     vq->avail->idx++;
     return 0;
 }
+EXPORT_SYMBOL(virtqueue_add);
 
 void virtqueue_notify(struct virtqueue *vq)
 {
     cpu_serialize();
     *vq->doorbell = vq->index;
 }
+EXPORT_SYMBOL(virtqueue_notify);
 
 void *virtqueue_take(struct virtqueue *vq, u32 *written)
 {
@@ -344,3 +401,4 @@ void *virtqueue_take(struct virtqueue *vq, u32 *written)
     vq->tokens[head] = NULL;
     return token;
 }
+EXPORT_SYMBOL(virtqueue_take);

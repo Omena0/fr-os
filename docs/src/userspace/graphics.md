@@ -4,7 +4,8 @@ The freestanding libc includes a small 32-bit framebuffer drawing API in
 `<gfx.h>`. It keeps a software backbuffer in the process, clips drawing
 operations to the display, and sends a complete frame to the kernel with
 `gfx_present()`. The kernel validates the user buffer and copies each row to
-the bootloader-selected framebuffer, respecting its pitch and channel layout.
+the display that is used, respecting its pitch and channel layout. While a program has claimed the
+screen its size does not change.
 
 ```c
 #include <gfx.h>
@@ -26,7 +27,7 @@ int main(void) {
 
 The API also provides clipped pixel writes, Bresenham lines, and filled
 rectangles. The `triangle` initrd program is a small complete example; at the
-init prompt, run `run triangle`.
+prompt, run `triangle`.
 
 Keyboard input continues to use standard input. Arrow keys are delivered
 as the terminal sequences `ESC [ A`, `ESC [ B`, `ESC [ C`, and `ESC [ D`, so a

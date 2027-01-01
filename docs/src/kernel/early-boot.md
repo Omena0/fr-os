@@ -77,13 +77,13 @@ PMM parses the E820 map, builds buddy free lists, and makes memory available. VM
 
 Initializes generic kmalloc caches (8 bytes through 4 KiB). `kmalloc` becomes available after this point.
 
-### Step 8 — Framebuffer Console (if present)
+### Step 8 — The screen
 
 ```c
-    console_init(&boot);  // Attaches framebuffer backend, allocates cell buffer
+    display_init(&boot);
 ```
 
-The framebuffer backend is attached here (after `kmalloc_init`) because it allocates the cell buffer.
+The framebuffer that the boot loader found becomes the first display, or the text mode of the VGA card if there is none. This is after `kmalloc_init()` because the text of the console needs memory. Until here everything is only on the serial port. The driver of the graphics card takes over when its module is loaded; see [display-driver.md](../drivers/display-driver.md).
 
 ### Step 9 — Structured Logging
 

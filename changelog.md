@@ -31,6 +31,9 @@
 - Added USB (xHCI), with hubs, keyboards, mice and tablets, which can be plugged in at any time. `run.sh` uses them, and `INPUT=ps2` the PS/2 ones. Added `lsusb` and `/proc/usb`.
 - Added USB sticks and disks. They are `/dev/sda` and so on, and can be mounted. One that is pulled out while it is in use gives errors, and can be unmounted.
 - Partitions of disks (MBR and GPT) are in `/dev`, such as `/dev/sda1`, and in `/proc/partitions`. `root=` on the command line of the kernel chooses the disk or partition for `/`, and `ro` mounts it read-only. A partition is never used for `/` without that.
+- Added a driver for the graphics card of QEMU (virtio-gpu). The screen has the size of the window, also when that changes, and programs in the foreground get `SIGWINCH`. `GPU=vga ./run.sh` uses the old card.
+- The screen has a visible cursor, and knows many more escape sequences: moving the cursor relatively, inserting and deleting characters and lines, erasing parts, and scrolling a region. Text that fills the last column no longer scrolls too early.
+- The text comes back when a program that draws on the screen ends, and a panic is visible even if a program had the screen.
 - Modules for PCI devices are loaded when their device is there.
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).

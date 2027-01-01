@@ -57,6 +57,8 @@ with shell-style quoting.
 | `CPU` | `host`, or `max` with TCG | The model for `-cpu`, for example `host,-x2apic` |
 | `FORCE_TCG` | unset | Any value pins `-cpu max` (TCG) instead of KVM |
 | `HEADLESS` | unset | Any value forces `-display none` |
+| `VNC` | unset | A path: show the screen on a VNC server at that Unix socket, and not in a window |
+| `GPU` | `virtio`, or `vga` if QEMU does not have it | The graphics card: `virtio`, `vga` for the old one, or `virtio-only` for one that the BIOS cannot use, so nothing is visible until its driver is loaded |
 | `AUDIO` | `1` | `0` omits the sound card and its module |
 | `INPUT` | `usb` | Keyboard and pointer: `usb` (with a tablet, so the pointer is where that of the host is), `usb-mouse`, `usb-hub` or `ps2` |
 | `AUDIO_CARD` | `hda` | The sound card: `hda` or `sb16` |
@@ -75,7 +77,7 @@ with shell-style quoting.
   serial is a unix socket instead, the guest starts when somebody connects, and
   that program writes the log. QEMU puts a byte in its own log file twice each
   time the reader of a socket is slow.
-- **Display**: a window only when `HEADLESS` is unset and `DISPLAY` or
+- **Display**: with `GPU=virtio` the guest follows the size of the window. There is a window only when `HEADLESS` is unset and `DISPLAY` or
   `WAYLAND_DISPLAY` is set. It uses SDL with guest GL disabled
   (`-display sdl,gl=off`); the GTK backend on a Wayland-only session froze
   its own menus while the guest animated. Otherwise `-display none`.

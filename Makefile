@@ -43,7 +43,7 @@ KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
 # The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
 # MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
 # the kernel instead.
-MODULES := ahci ata frfs hda nvme ps2 sb16 usbcore usbhid usbstorage xhci
+MODULES := ahci ata frfs hda nvme ps2 sb16 usbcore usbhid usbstorage virtiogpu xhci
 MODULE_SRC_ahci := src/kernel/drivers/block/ahci.c
 MODULE_SRC_ata := src/kernel/drivers/block/ata.c
 MODULE_SRC_frfs := src/kernel/fs/frfs.c
@@ -54,11 +54,12 @@ MODULE_SRC_sb16 := src/kernel/drivers/sound/sb16.c
 MODULE_SRC_usbcore := $(addprefix src/kernel/drivers/usb/,device.c driver.c hub.c)
 MODULE_SRC_usbhid := $(sort $(wildcard src/kernel/drivers/usb/hid/*.c))
 MODULE_SRC_usbstorage := src/kernel/drivers/usb/storage.c
+MODULE_SRC_virtiogpu := src/kernel/drivers/video/virtio_gpu.c
 MODULE_SRC_xhci := src/kernel/drivers/usb/xhci.c
 BUILTIN ?=
 MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
 # For a root filesystem that needs them, these are in the initrd too.
-INITRD_MODULES := $(filter ahci ata frfs nvme ps2 usbcore usbhid xhci,$(MODULE_NAMES))
+INITRD_MODULES := $(filter ahci ata frfs nvme ps2 usbcore usbhid virtiogpu xhci,$(MODULE_NAMES))
 MODULE_SOURCES := $(foreach m,$(MODULE_NAMES),$(MODULE_SRC_$m))
 KERNEL_C_SRC := $(filter-out $(MODULE_SOURCES),$(KERNEL_C_SRC))
 
@@ -569,6 +570,11 @@ machine-smoke: $(DISK) $(FS_IMAGE)
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/machine_smoke.py $(DISK) || [ $$? -eq 77 ]
 
 # Press keys and move the mouse.
+.PHONY: display-smoke
+display-smoke: $(DISK) $(FS_IMAGE) $(TEST_MODULES)
+	@echo "== display =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/display_smoke.py $(DISK) || [ $$? -eq 77 ]
+
 .PHONY: input-smoke
 input-smoke: $(DISK) $(FS_IMAGE)
 	@echo "== input =="
@@ -645,8 +651,9 @@ build/test-runner: $(TEST_MODULES) $(RUNTIME_TESTS) $(INIT_ELF) $(HELLO_ELF) $(B
 		$(RUNTIME_TESTS) $(BUILD)/libc.a
 	strip --strip-all --strip-debug $@
 
-# This initrd is part of its kernel, where there is little room. USB comes from the disk.
-RUNTIME_MODULES := $(filter-out usb% xhci,$(INITRD_MODULES))
+# This initrd is part of its kernel, where there is little room. The tests need no USB and no better
+# display.
+RUNTIME_MODULES := $(filter-out usb% virtiogpu xhci,$(INITRD_MODULES))
 RUNTIME_MODULE_FILES := $(RUNTIME_MODULES:%=$(FS_DIR)/lib/modules/%.ko)
 $(BUILD)/initrd-runtime-modules.devices: $(RUNTIME_MODULE_FILES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
 	python3 tools/modules_index.py $@ $(RUNTIME_MODULE_FILES)
@@ -721,7 +728,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke input-smoke usb-disks partitions sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -837,6 +844,7 @@ help:
 	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
 	@echo "make machine-smoke boot machines with other hardware"
+	@echo "make display-smoke read the screen, with each graphics card"
 	@echo "make input-smoke  press keys and move the mouse"
 	@echo "make usb-disks    plug in USB disks and pull them out"
 	@echo "make partitions   mount partitions, also as the root filesystem"

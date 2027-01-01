@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `input/` (what keys and mice mean), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`,
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `input/` (what keys and mice mean), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`, `video/` (displays),
   `virtio/`, `block/`, `sound/`, `usb/` and single files), `module/` (the loader of `.ko` files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`mount-disks`, `machine-smoke`, `input-smoke`, `usb-disks`, `partitions`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `machine-smoke`, `display-smoke`, `input-smoke`, `usb-disks`, `partitions`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -137,8 +137,7 @@ you claim a kernel change works, run it and read the output.
   frame marker.
 - There is no separate lint or typecheck target. Compiler flags include
   `-Wall -Wextra -Werror=implicit-function-declaration -Werror=return-type`,
-  so the build is the typecheck. `console.c` already emits an unused-variable
-  warning; leave it unless you are touching that code.
+  so the build is the typecheck.
 
 ### Build and scratch environment
 

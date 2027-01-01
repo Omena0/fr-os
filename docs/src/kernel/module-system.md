@@ -26,6 +26,7 @@ These parts of Fr OS are modules, because they are for old hardware or volumes:
 | `frfs` | The FrFS filesystem |
 | `hda` | Intel High Definition Audio. Loaded when there is such a device |
 | `nvme` | NVM Express disks, `/dev/nvme0n1` and so on. Loaded when there is such a controller |
+| `virtiogpu` | The graphics card of virtual machines |
 | `ps2` | PS/2 keyboard and mouse. Always loaded |
 | `usbcore`, `xhci`, `usbhid` | [USB](../drivers/usb.md), with keyboards, mice and tablets |
 | `usbstorage` | USB sticks and disks |

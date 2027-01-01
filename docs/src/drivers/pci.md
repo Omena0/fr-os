@@ -86,7 +86,8 @@ while ((request = virtqueue_take(vq, &written)) != NULL)
 The buffers of a request belong to the device until `virtqueue_take()` returns it. If a
 device stops answering, `virtio_reset()` is the only way to get them back.
 
-`src/kernel/drivers/block/virtio_blk.c` is an example of a whole driver.
+`src/kernel/drivers/block/virtio_blk.c` is an example of a whole driver, and
+`src/kernel/drivers/video/virtio_gpu.c` of one that uses interrupts.
 
 ## Not Implemented
 

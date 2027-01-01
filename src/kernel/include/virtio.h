@@ -26,6 +26,8 @@ struct virtio_device {
     size_t config_size;
     volatile u8 *notify;
     size_t notify_size;
+    volatile u8 *interrupt;     /* why it interrupted, which a line needs */
+    size_t interrupt_size;
     u32 notify_multiplier;
     u64 features;               /* what both sides have */
 };
@@ -47,6 +49,16 @@ struct virtqueue;
 int virtio_open(struct virtio_device *vdev, struct pci_device *pci, u64 wanted);
 void virtio_start(struct virtio_device *vdev);
 
+/*
+ * Have `fn` called when the device has finished requests of the queues that
+ * virtqueue_interrupt() is used for, and when its configuration changes. Before
+ * virtio_start(). virtio_interrupted() says if it was this device, and has to be called once
+ * in `fn`.
+ */
+int virtio_irq_request(struct virtio_device *vdev, irq_fn fn, void *arg, const char *name);
+void virtio_irq_free(struct virtio_device *vdev, void *arg);
+bool virtio_interrupted(struct virtio_device *vdev);
+
 /* Stop the device. It does not touch memory any more when this returns. */
 void virtio_reset(struct virtio_device *vdev);
 void virtio_close(struct virtio_device *vdev);
@@ -57,6 +69,8 @@ struct virtqueue *virtqueue_create(struct virtio_device *vdev, u16 index,
 /* Only for a device that has been reset. */
 void virtqueue_destroy(struct virtqueue *vq);
 u16 virtqueue_size(const struct virtqueue *vq);
+/* Interrupt when a request is done. Without this a queue has to be polled. */
+void virtqueue_interrupt(struct virtio_device *vdev, struct virtqueue *vq);
 
 /*
  * The caller serializes the use of a queue.

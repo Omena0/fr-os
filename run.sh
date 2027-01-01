@@ -26,7 +26,9 @@ HEADLESS="${HEADLESS:-}"
 HDA_OPTIONS="${HDA_OPTIONS:-}"
 BOOT_SMOKE_SERIAL_SOCKET="${BOOT_SMOKE_SERIAL_SOCKET:-}"
 QMP="${QMP:-}"
+VNC="${VNC:-}"
 INPUT="${INPUT:-usb}"
+GPU="${GPU:-}"
 
 note() {
     if [ "$DEBUG" = 1 ]; then
@@ -121,14 +123,32 @@ fi
 
 qemu_args+=(
     -debugcon "file:${LOG%.log}.debug"
-    -device VGA
 )
+
+# Some distributions have the better card in a package of its own.
+if [ -z "$GPU" ]; then
+    GPU=virtio
+    if ! qemu-system-x86_64 -device virtio-vga,help >/dev/null 2>&1; then
+        note "this QEMU has no virtio-vga"
+        GPU=vga
+    fi
+fi
+
+# The BIOS can use all but the last one, which shows nothing before its driver is loaded.
+case "$GPU" in
+    virtio) qemu_args+=(-device virtio-vga) ;;
+    vga) qemu_args+=(-device VGA) ;;
+    virtio-only) qemu_args+=(-vga none -device virtio-gpu-pci) ;;
+    *) echo "run.sh: GPU has to be virtio, vga or virtio-only" >&2; exit 2 ;;
+esac
 
 if [ -n "$QMP" ]; then
     qemu_args+=(-qmp "unix:${QMP},server=on,wait=off")
 fi
 
-if [ -n "$HEADLESS" ]; then
+if [ -n "$VNC" ]; then
+    qemu_args+=(-display "vnc=unix:${VNC}")
+elif [ -n "$HEADLESS" ]; then
     qemu_args+=(-display none)
 elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     # The gtk backend on a Wayland-only session froze its own window until the
