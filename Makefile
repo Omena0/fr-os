@@ -412,7 +412,8 @@ all: $(DISK) $(FS_IMAGE)
 # scratch copy of it. $(FS_IMAGE) belongs to `make run`, and QEMU locks it.
 #
 # Each test uses a different machine, so that all of them are covered: boot-smoke a PC
-# with PCI Express, shell-smoke an IDE disk, and test-runtime the defaults of run.sh.
+# with PCI Express and a sound card that plays to nowhere, because CI has no sound
+# server, shell-smoke an IDE disk, and test-runtime the defaults of run.sh.
 
 # Boot smoke test: the only check that starts a CPU. It builds the image it
 # boots, so a stale image cannot be mistaken for a boot bug, and reuses run.sh
@@ -422,7 +423,7 @@ all: $(DISK) $(FS_IMAGE)
 boot-smoke: $(DISK) $(FS_IMAGE)
 	@rm -f $(BUILD)/.boot-smoke-skipped
 	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-smoke.img
-	@MACHINE=$${MACHINE:-q35,acpi=off} FS_IMAGE=$(BUILD)/fs-smoke.img python3 tests/boot_smoke.py --image $(DISK) $(BOOT_SMOKE_ARGS); \
+	@MACHINE=$${MACHINE:-q35,acpi=off} AUDIO_BACKEND=$${AUDIO_BACKEND:-none} FS_IMAGE=$(BUILD)/fs-smoke.img python3 tests/boot_smoke.py --image $(DISK) $(BOOT_SMOKE_ARGS); \
 	 rc=$$?; \
 	 if [ $$rc -eq 0 ]; then exit 0; fi; \
 	 if [ $$rc -eq 77 ]; then \
