@@ -299,6 +299,9 @@ typedef void (*irq_handler_t)(struct interrupt_frame *frame);
 void idt_set_handler(uint8_t vector, irq_handler_t handler, uint8_t ist,
              uint8_t dpl);
 
+/* Give a vector back. Its line has to be masked already. */
+void idt_clear_handler(uint8_t vector);
+
 /* Build the IDT, install the IST stacks, and load IDTR. */
 void idt_init(void);
 
@@ -326,6 +329,7 @@ void pic_eoi(uint8_t vector);
 
 /* Let one interrupt line through. Install its handler first. */
 void pic_unmask(uint8_t irq);
+void pic_mask(uint8_t irq);
 
 /*
  * The two 8259 mask registers as one value: master in the low byte, slave in

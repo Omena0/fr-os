@@ -6,12 +6,11 @@
 /*
  * audio.h — userspace PCM audio API.
  *
- * audio_write() feeds mono 8-bit unsigned PCM samples into the kernel's
- * SB16 DMA ring buffer. The caller must supply samples at the rate the
- * SB16 is programmed for (default 22050 Hz), or pitch will shift.
+ * audio_write() adds mono 8-bit unsigned samples to what the sound card will play. They
+ * are at the rate that audio_set_format() has set, or 22050 Hz.
  *
- * Returns the number of bytes actually consumed (may be less than count if
- * the DMA ring is full); -1 on error.
+ * Returns how many were taken, which is fewer than `count` when the buffer is full, or -1.
+ * errno is ENODEV if there is no sound card.
  */
 ssize_t audio_write(const void *buf, size_t count);
 

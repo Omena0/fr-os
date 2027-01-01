@@ -1567,6 +1567,7 @@ fail:
 }
 
 static struct fs_type frfs_type = {
+    .owner = THIS_MODULE,
     .name = "frfs",
     .flags = VFS_ON_DEVICE,
     .mount = frfs_mount,
@@ -1577,4 +1578,12 @@ static int frfs_init(void)
     return vfs_register_type(&frfs_type);
 }
 
+static void frfs_exit(void)
+{
+    vfs_unregister_type(&frfs_type);
+}
+
 fs_initcall(frfs_init);
+module_exit(frfs_exit);
+
+MODULE_DESCRIPTION("FrFS, the first filesystem of Fr OS");

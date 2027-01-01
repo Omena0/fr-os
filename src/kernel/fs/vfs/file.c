@@ -1,6 +1,7 @@
 /*
  * file.c - open files.
  */
+#include <export.h>
 #include <kstring.h>
 #include <process.h>
 #include <uapi/errno.h>
@@ -200,6 +201,7 @@ const struct file_ops vfs_file_ops = {
     .mmap    = vfs_file_mmap,
     .release = vfs_file_release,
 };
+EXPORT_SYMBOL(vfs_file_ops);
 
 /* Read a whole regular file into a kmalloc buffer of max(*size, 1) bytes. The
  * lock is dropped between chunks so a large program does not hold off every

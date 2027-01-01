@@ -5,7 +5,6 @@
 #include <console.h>
 #include <drivers/ps2kbd.h>
 #include <drivers/ps2mouse.h>
-#include <drivers/sb16.h>
 #include <drivers/serial.h>
 #include <interrupt.h>
 #include <klog.h>

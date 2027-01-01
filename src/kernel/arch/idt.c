@@ -9,6 +9,7 @@
  * docs/src/kernel/interrupt-handling.md. That document is why the table is laid
  * out this way; if it and this file disagree, the document is wrong.
  */
+#include <export.h>
 #include <interrupt.h>
 
 #include <console.h>
@@ -205,6 +206,13 @@ static void unhandled_vector(struct interrupt_frame *f)
         unhandled_irqs++;
 }
 
+void idt_clear_handler(uint8_t vector)
+{
+    handlers[vector] = NULL;
+    claimed[vector] = false;
+}
+EXPORT_SYMBOL(idt_clear_handler);
+
 void idt_set_handler(uint8_t vector, irq_handler_t handler, uint8_t ist,
              uint8_t dpl)
 {
@@ -234,6 +242,7 @@ void idt_set_handler(uint8_t vector, irq_handler_t handler, uint8_t ist,
         idt_set_gate(vector, (void (*)(void))handler, ist, dpl);
     }
 }
+EXPORT_SYMBOL(idt_set_handler);
 
 /*
  * The generic exception handler, installed on all 32 vectors so none can reach
@@ -686,6 +695,15 @@ void pic_unmask(uint8_t irq)
 
     outb(port, (uint8_t)(inb(port) & ~(1u << (irq & 7))));
 }
+EXPORT_SYMBOL(pic_unmask);
+
+void pic_mask(uint8_t irq)
+{
+    uint16_t port = (irq < 8) ? PIC1_DATA : PIC2_DATA;
+
+    outb(port, (uint8_t)(inb(port) | 1u << (irq & 7)));
+}
+EXPORT_SYMBOL(pic_mask);
 
 /* ------------------------------------------------- PIT (8253/8254) -------- */
 

@@ -91,7 +91,7 @@ The VFS and block interfaces above are the target. What the tree has today:
   IDE. See [storage-driver.md](../drivers/storage-driver.md).
 - **Root filesystem.** ext4, as [ext4-overview.md](ext4-overview.md) describes it, or else
   FrFS. It is the first disk with such a volume, and read-only if the disk is.
-- **FrFS** (`src/kernel/fs/frfs.c`, formatted by `tools/mkfs.py`) is a small filesystem of
+- **FrFS** (the module `frfs`, `src/kernel/fs/frfs.c`, formatted by `tools/mkfs.py`) is a small filesystem of
   our own: 4 KiB blocks, 128-byte inodes, 12 direct block pointers plus one
   single-indirect block, so at most 4 MiB for each file. There is no journal; writes are
   ordered so that a crash can leak space but not corrupt the tree.

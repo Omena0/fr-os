@@ -43,7 +43,7 @@ def plain(text):
 class Guest:
     """A booted image with its serial port on a socket."""
 
-    def __init__(self, image, scratch):
+    def __init__(self, image, scratch, **settings):
         pid = os.getpid()
         self.log = os.path.join(scratch, f"shell-{pid}.log")
         self.image = os.path.join(scratch, f"shell-{pid}.img")
@@ -55,7 +55,7 @@ class Guest:
             "IMAGE": self.image, "LOG": self.log, "HEADLESS": "1",
             "AUDIO": "0", "RUN_TIMEOUT": "", "TMPDIR": scratch,
             "BOOT_SMOKE_SERIAL_SOCKET": self.path,
-        }
+        } | settings
         self.proc = subprocess.Popen(
             ["./run.sh"], cwd=boot.ROOT, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

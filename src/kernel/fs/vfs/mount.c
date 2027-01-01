@@ -43,8 +43,10 @@ static void super_close(struct vfs_super *sb)
         rc = sb->s_ops->stop(sb);
     if (rc < 0)
         klog(KLOG_ERROR, "could not write all of %s: %d", sb->s_name, rc);
-    if (sb->s_dev)
+    if (sb->s_dev) {
         sb->s_dev->super = NULL;
+        module_put(sb->s_dev->owner);
+    }
     if (sb->s_ops && sb->s_ops->release)
         sb->s_ops->release(sb);         /* sb is not there any more */
 }
@@ -106,8 +108,10 @@ int vfs_super_open(struct fs_type *fs, const struct vfs_source *source,
         sb->s_dev = source->dev;
         sb->s_dev_id = sb->s_dev ? block_device_number(sb->s_dev)
                                  : DEV_MAKE(0u, ++anonymous);
-        if (sb->s_dev)
+        if (sb->s_dev) {
             sb->s_dev->super = sb;
+            module_get(sb->s_dev->owner);       /* it was found under vfs_lock() */
+        }
         if (source->read_only)
             sb->s_flags |= VFS_RDONLY;
         list_add_tail(&sb->s_list, &vfs_supers);

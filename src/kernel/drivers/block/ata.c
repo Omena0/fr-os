@@ -17,6 +17,8 @@
 #include <wait.h>
 #include <uapi/errno.h>
 
+MODULE_DESCRIPTION("Old disks: ATA with fixed ports and programmed I/O");
+
 KLOG_SUBSYSTEM("ata");
 
 #define ATA_PRIMARY_IO    0x1F0
@@ -259,6 +261,7 @@ static int ata_init(void)
             if (ata_identify(d) < 0)
                 continue;
 
+            b->owner = THIS_MODULE;
             b->name = unit ? (ch == 0 ? "hdb" : "hdd")
                            : channels[ch].name;
             b->sectors = d->sectors;
@@ -273,4 +276,12 @@ static int ata_init(void)
     return found ? 0 : -ENODEV;
 }
 
+static void ata_exit(void)
+{
+    for (int i = 0; i < ATA_MAX_DRIVES; i++)
+        if (ata_devices[i].node)
+            block_unregister(&ata_devices[i]);
+}
+
 module_init(ata_init);
+module_exit(ata_exit);

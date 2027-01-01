@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`mount-disks`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `sound-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -324,7 +324,8 @@ offsets, not all of them.
 
 - The root filesystem is ext4 on the second disk; `/tmp` is a ramfs, `/dev` a devfs
   (`devfs.h`) and `/proc` a procfs (`procfs.h`). What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
-  virtio-blk or ATA PIO, and both poll.
+  virtio-blk or ATA PIO, and both poll. Drivers for old hardware, and FrFS, are modules in
+  `filesystem/lib/modules/` (`MODULES` in the Makefile), and `run.sh` passes `modules=` for them.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
   off during disk I/O. A thread ends only on its own way back to user mode,
   so a sleeping lock could replace it.

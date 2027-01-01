@@ -442,11 +442,13 @@ static int test_pipe_signals(void)
 static int test_audio_write_pointers(void)
 {
     static char samples[1200];
+    long rc;
 
     TEST_ASSERT_EQ(syscall3(SYS_audio_write, 0, 16, 0), -EFAULT,
                    "a null pointer is EFAULT");
-    TEST_ASSERT_EQ(syscall3(SYS_audio_write, (long)samples, sizeof(samples), 0),
-                   (long)sizeof(samples), "a write of several pieces is taken");
+    rc = syscall3(SYS_audio_write, (long)samples, sizeof(samples), 0);
+    TEST_ASSERT(rc == (long)sizeof(samples) || rc == -ENODEV,
+                "a write of several pieces is taken, if there is a sound card");
     TEST_ASSERT_EQ(syscall3(SYS_audio_stop, 0, 0, 0), 0, "stop");
     return TEST_PASS;
 }

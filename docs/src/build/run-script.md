@@ -51,7 +51,7 @@ with shell-style quoting.
 | `DEBUG` | `0` | `1` enables run.sh diagnostics and tails the log |
 | `FORCE_TCG` | unset | Any value pins `-cpu max` (TCG) instead of KVM |
 | `HEADLESS` | unset | Any value forces `-display none` |
-| `AUDIO` | `1` | `0` omits the SB16 device |
+| `AUDIO` | `1` | `0` omits the sound card and its module |
 | `AUDIO_BACKEND` | `pa` | QEMU `-audiodev` backend (`pa`, `alsa`, `sdl`, `none`, ...) |
 | `RUN_CMD` | unset | Startup command passed as `init=` |
 | `BOOT_SMOKE_SERIAL_SOCKET` | unset | Put serial on a unix socket instead of stdio (used by `boot_smoke.py`) |

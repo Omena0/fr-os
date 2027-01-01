@@ -43,9 +43,14 @@ KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
 # The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
 # MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
 # the kernel instead.
-MODULES :=
+MODULES := ata frfs sb16
+MODULE_SRC_ata := src/kernel/drivers/block/ata.c
+MODULE_SRC_frfs := src/kernel/fs/frfs.c
+MODULE_SRC_sb16 := src/kernel/drivers/sound/sb16.c
 BUILTIN ?=
 MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
+# For a root filesystem that needs them, these are in the initrd too.
+INITRD_MODULES := $(filter ata frfs,$(MODULE_NAMES))
 MODULE_SOURCES := $(foreach m,$(MODULE_NAMES),$(MODULE_SRC_$m))
 KERNEL_C_SRC := $(filter-out $(MODULE_SOURCES),$(KERNEL_C_SRC))
 
@@ -106,7 +111,7 @@ FS_DIR := filesystem
 FS_IMAGE := build/fs.img
 FS_PROGRAM_NAMES := init $(USERSPACE_NAMES) gfx_sound_test
 FS_BIN := $(addprefix $(FS_DIR)/bin/,$(FS_PROGRAM_NAMES))
-FS_SOURCES := $(shell find $(FS_DIR) -type f 2>/dev/null | sort)
+FS_SOURCES := $(filter-out $(FS_DIR)/lib/modules/%,$(shell find $(FS_DIR) -type f 2>/dev/null | sort))
 
 # The content digest of every input that can change what an object compiles to.
 # Defined here, used as a prerequisite of every object rule below, and built
@@ -273,10 +278,13 @@ $(BUILD)/gfx_sound_test.elf: $(GFX_TEST_SRC) $(LIBC_OBJ) $(BUILD)/libc.a \
 # Everything else lives in filesystem/ and is packed into the disk image.
 INITRD_PROGRAMS := init hello
 
-$(INITRD): $(INIT_ELF) $(USERSPACE_ELVES) tools/initrd.py
+INITRD_MODULE_FILES := $(INITRD_MODULES:%=$(FS_DIR)/lib/modules/%.ko)
+INITRD_MODULE_ARGS := $(foreach m,$(INITRD_MODULES),--program $m.ko=$(FS_DIR)/lib/modules/$m.ko)
+$(INITRD): $(INIT_ELF) $(USERSPACE_ELVES) $(INITRD_MODULE_FILES) tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ \
-		$(foreach p,$(INITRD_PROGRAMS),--program $(p)=$(BUILD)/$(p).elf)
+		$(foreach p,$(INITRD_PROGRAMS),--program $(p)=$(BUILD)/$(p).elf) \
+		$(INITRD_MODULE_ARGS)
 
 # version.h supplies KERNEL_VERSION/KERNEL_GIT_REV/KERNEL_BUILD_STAMP, which
 # reach the image as -D flags on the link line rather than through a header
@@ -395,6 +403,16 @@ $(DISK): $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel.boot $(INITRD) 
 # Install the programs the build produces into the filesystem tree. Only the
 # listed programs are touched: a program placed in filesystem/bin by hand is
 # left alone and still packed into the image.
+FS_MODULES := $(MODULE_NAMES:%=$(FS_DIR)/lib/modules/%.ko)
+$(foreach m,$(MODULE_NAMES),$(eval $(call module_rules,$m,$(MODULE_SRC_$m),$(FS_DIR)/lib/modules/$m.ko)))
+
+# A symbol that a module needs and nothing exports is an error here and not when somebody
+# loads it.
+MODULES_CHECKED := $(BUILD)/.modules-checked.stamp
+$(MODULES_CHECKED): $(BUILD)/kernel.elf $(FS_MODULES) tools/check_modules.py
+	python3 tools/check_modules.py $(BUILD)/kernel.elf $(FS_MODULES)
+	@touch $@
+
 $(FS_DIR)/bin/%: $(BUILD)/%.elf
 	@mkdir -p $(dir $@)
 	cp -f $< $@
@@ -415,7 +433,7 @@ $(FS_TYPE_STAMP): FORCE
 	@mkdir -p $(dir $@)
 	@if [ "$$(cat $@ 2>/dev/null)" != "$(FS_TYPE)" ]; then echo "$(FS_TYPE)" > $@; fi
 
-$(FS_IMAGE): $(FS_BIN) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py
+$(FS_IMAGE): $(FS_BIN) $(MODULES_CHECKED) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py
 	@mkdir -p $(dir $@)
 	$(FS_PACK) $@
 
@@ -482,7 +500,7 @@ boot-smoke: $(DISK) $(FS_IMAGE)
 # Types at the shell prompt: ^C, ^Z, jobs, fg, bg and &. Runs under
 # emulation where there is no KVM, and skips only when there is no QEMU.
 .PHONY: shell-smoke
-shell-smoke: $(DISK) $(FS_BIN) $(FS_SOURCES) tools/mkfs.py
+shell-smoke: $(DISK) $(FS_BIN) $(MODULES_CHECKED) $(FS_SOURCES) tools/mkfs.py
 	@$(FS_PACK_frfs) $(BUILD)/fs-shell.img
 	@FS_BUS=$${FS_BUS:-ide} FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
 	@python3 tools/fsck_image.py $(BUILD)/fs-shell.img
@@ -511,6 +529,12 @@ $(BUILD)/fs-stress: tests/fs_stress.c $(INIT_ELF) $(BUILD)/libc.a
 .PHONY: fs-stress
 fs-stress: $(DISK) $(FS_BIN) $(BUILD)/fs-stress
 	@python3 tests/fs_stress.py $(FS_STRESS_ARGS)
+
+# Play a tone on each sound card, and measure what comes out.
+.PHONY: sound-smoke
+sound-smoke: $(DISK) $(FS_IMAGE)
+	@echo "== sound =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/sound_smoke.py $(DISK) || [ $$? -eq 77 ]
 
 .PHONY: gfx-sound-smoke
 gfx-sound-smoke: $(DISK) $(FS_BIN)
@@ -561,11 +585,11 @@ build/test-runner: $(TEST_MODULES) $(RUNTIME_TESTS) $(INIT_ELF) $(HELLO_ELF) $(B
 		$(RUNTIME_TESTS) $(BUILD)/libc.a
 	strip --strip-all --strip-debug $@
 
-$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) tools/initrd.py
+$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) $(INITRD_MODULE_FILES) tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ --program init=$(INIT_ELF) \
 		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF) \
-		$(foreach m,$(TEST_MODULES),--program $(notdir $m)=$m)
+		$(foreach m,$(TEST_MODULES),--program $(notdir $m)=$m) $(INITRD_MODULE_ARGS)
 
 $(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.boot $(BUILD)/initrd-runtime.img $(FS_IMAGE) tools/disk.py
 	@echo "--stage1 build/stage1.bin \\"
@@ -634,7 +658,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks sound-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \

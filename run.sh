@@ -108,6 +108,15 @@ else
     qemu_args+=(-display none)
 fi
 
+# Drivers for old hardware are modules, which the kernel loads when it is told to.
+modules=()
+if [ "$AUDIO" = 1 ]; then
+    modules+=(sb16)
+fi
+if [ "$FS_BUS" = ide ]; then
+    modules+=(ata)
+fi
+
 # Positional arguments are kernel command-line words. --gdb is the one run.sh
 # option: it adds QEMU's GDB stub. Values containing spaces are re-quoted for
 # the kernel's cmdline parser.
@@ -127,6 +136,9 @@ done
 
 if [ -n "$RUN_CMD" ] && [[ "$kernel_cmd" != *"init="* && "$kernel_cmd" != *"autorun="* ]]; then
     kernel_cmd="${kernel_cmd:+$kernel_cmd }init=\"$RUN_CMD\""
+fi
+if [ ${#modules[@]} -gt 0 ] && [[ "$kernel_cmd" != *"modules="* ]]; then
+    kernel_cmd="${kernel_cmd:+$kernel_cmd }modules=$(IFS=,; echo "${modules[*]}")"
 fi
 if [ -n "$kernel_cmd" ]; then
     qemu_args+=(-fw_cfg "name=opt/fr-os/cmdline,string=${kernel_cmd}")

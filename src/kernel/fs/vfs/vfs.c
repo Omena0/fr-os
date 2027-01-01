@@ -15,7 +15,7 @@
 #include <klog.h>
 #include <kprintf.h>
 #include <kstring.h>
-#include <export.h>
+#include <module.h>
 #include <uapi/errno.h>
 #include "internal.h"
 
@@ -117,9 +117,12 @@ static int open_any_disk(struct fs_type *fs, struct vfs_super **out)
     for (int i = 0; i < block_device_count(); i++) {
         struct block_device *dev = block_device_at(i);
         struct vfs_source source = {
-            .name = "", .dev = dev, .read_only = !dev->write, .data = "",
+            .name = "", .dev = dev, .data = "",
         };
 
+        if (!dev)
+            continue;
+        source.read_only = !dev->write;
         if (vfs_super_open(fs, &source, out) == 0)
             return 0;
     }
@@ -158,6 +161,19 @@ void vfs_init(void)
     vfs_i_init();
 }
 
+/* Old drivers that are not part of the kernel, for a root that nothing else can read. */
+static const char *const last_resorts[] = { "frfs", "ata" };
+
+static int mount_root(void)
+{
+    int rc;
+
+    vfs_lock();
+    rc = mount_first();
+    vfs_unlock();
+    return rc;
+}
+
 /* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp, the
  * devices at /dev and procfs at /proc. main.c calls this when the drivers have started. */
 int vfs_mount_root(void)
@@ -167,9 +183,10 @@ int vfs_mount_root(void)
     } others[] = { { "ramfs", "/tmp" }, { "devfs", "/dev" }, { "proc", "/proc" } };
     int rc;
 
-    vfs_lock();
-    rc = mount_first();
-    vfs_unlock();
+    rc = mount_root();
+    for (size_t i = 0; rc < 0 && i < ARRAY_SIZE(last_resorts); i++)
+        if (module_request(last_resorts[i]) == 0)
+            rc = mount_root();
     if (rc < 0) {
         klog_emit(KLOG_ERROR, "vfs", "nothing to mount at /: %d", rc);
         return rc;

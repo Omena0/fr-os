@@ -1,6 +1,7 @@
 /*
  * pagecache.c - the contents of files that are in memory. See pagecache.h.
  */
+#include <export.h>
 #include <filemap.h>
 #include <kstring.h>
 #include <pagecache.h>
@@ -348,6 +349,7 @@ ssize_t pagecache_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
     }
     return (ssize_t)done;
 }
+EXPORT_SYMBOL(pagecache_read);
 
 /* ------------------------------------------------------------ changing ------- */
 
@@ -427,6 +429,7 @@ void pagecache_update(struct vfs_inode *in, u64 off, const void *buf, size_t len
         done += n;
     }
 }
+EXPORT_SYMBOL(pagecache_update);
 
 static int zero_part(struct vfs_inode *in, u64 off, size_t len)
 {
@@ -479,6 +482,7 @@ int pagecache_zero(struct vfs_inode *in, u64 from, u64 to)
         drop_range(in, first, last);
     return rc;
 }
+EXPORT_SYMBOL(pagecache_zero);
 
 int pagecache_resize(struct vfs_inode *in, u64 size)
 {
@@ -497,6 +501,7 @@ int pagecache_resize(struct vfs_inode *in, u64 size)
     drop_range(in, pages_for(size), ~0ULL);
     return 0;
 }
+EXPORT_SYMBOL(pagecache_resize);
 
 void pagecache_drop(struct vfs_inode *in)
 {
@@ -550,6 +555,7 @@ int pagecache_write(struct vfs_inode *in)
     }
     return 0;
 }
+EXPORT_SYMBOL(pagecache_write);
 
 int pagecache_write_super(struct vfs_super *sb)
 {
@@ -563,6 +569,7 @@ int pagecache_write_super(struct vfs_super *sb)
     }
     return 0;
 }
+EXPORT_SYMBOL(pagecache_write_super);
 
 void pagecache_balance(void)
 {

@@ -5,6 +5,7 @@
 #include <block.h>
 #include <devfs.h>
 #include <kstring.h>
+#include <module.h>
 #include <process.h>
 #include <vfs.h>
 #include <vmm.h>
@@ -123,12 +124,13 @@ static int device_release(struct file *f)
 {
     struct block_device *dev = f->private;
 
-    if (!opened_for_writing(f))
-        return 0;
-    vfs_lock();
-    dev->writers--;
-    block_flush(dev);
-    vfs_unlock();
+    if (opened_for_writing(f)) {
+        vfs_lock();
+        dev->writers--;
+        block_flush(dev);
+        vfs_unlock();
+    }
+    module_put(dev->owner);
     return 0;
 }
 
@@ -152,15 +154,19 @@ static int device_open(void *data, u32 flags, struct file **out)
     /* The filesystem has its own idea of what is on the disk. */
     if (write && dev->super && !(dev->super->s_flags & VFS_RDONLY))
         return -EBUSY;
+    if (!module_get(dev->owner))
+        return -ENXIO;
     *out = file_alloc(&block_file_ops, dev, flags);
-    if (!*out)
+    if (!*out) {
+        module_put(dev->owner);
         return -ENOMEM;
+    }
     dev->writers += write;
     return 0;
 }
 
 int block_add_node(struct block_device *dev)
 {
-    return devfs_add_block(dev->name, 0660, block_device_number(dev), device_open, dev)
-               ? 0 : -ENOMEM;
+    dev->node = devfs_add_block(dev->name, 0660, block_device_number(dev), device_open, dev);
+    return dev->node ? 0 : -ENOMEM;
 }

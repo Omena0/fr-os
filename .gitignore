@@ -14,3 +14,4 @@ docs.index
 # Installed userland copies; the source tree is filesystem/.
 filesystem/bin/*
 !filesystem/bin/.gitkeep
+filesystem/lib/modules/*.ko

@@ -1,6 +1,7 @@
 /*
  * inode.c - inodes: their life, times, attributes and storage.
  */
+#include <export.h>
 #include <hashtable.h>
 #include <klog.h>
 #include <kstring.h>
@@ -37,6 +38,7 @@ void vfs_super_init(struct vfs_super *sb)
     list_init(&sb->s_inodes);
     list_init(&sb->s_dirty);
 }
+EXPORT_SYMBOL(vfs_super_init);
 
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
 {
@@ -58,6 +60,7 @@ struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
     }
     return in;
 }
+EXPORT_SYMBOL(vfs_inode_create);
 
 struct vfs_inode *vfs_inode_get(struct vfs_inode *in)
 {
@@ -71,6 +74,7 @@ void vfs_inode_hash(struct vfs_inode *in, u64 key)
     in->i_key = key;
     list_add(&in->i_hash, hash_bucket(&inodes, inode_hash(in->i_sb, key)));
 }
+EXPORT_SYMBOL(vfs_inode_hash);
 
 void vfs_inode_unhash(struct vfs_inode *in)
 {
@@ -86,6 +90,7 @@ struct vfs_inode *vfs_inode_find(struct vfs_super *sb, u64 key)
             return vfs_inode_get(in);
     return NULL;
 }
+EXPORT_SYMBOL(vfs_inode_find);
 
 /* What was written to a file that still has a name has to get to the disk. */
 static void drop_pages(struct vfs_inode *in)
@@ -115,6 +120,7 @@ void vfs_inode_put(struct vfs_inode *in)
     }
     vfs_unlock();
 }
+EXPORT_SYMBOL(vfs_inode_put);
 
 /* ------------------------------------------------------------- times ------- */
 
@@ -122,11 +128,13 @@ void vfs_touch_ctime(struct vfs_inode *in)
 {
     in->ctime = ktime_realtime_ns();
 }
+EXPORT_SYMBOL(vfs_touch_ctime);
 
 void vfs_touch(struct vfs_inode *in)
 {
     in->mtime = in->ctime = ktime_realtime_ns();
 }
+EXPORT_SYMBOL(vfs_touch);
 
 /* How old the access time gets before a read updates it. */
 #define ATIME_MAX_AGE_NS (24ULL * 3600 * NSEC_PER_SEC)

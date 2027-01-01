@@ -5,6 +5,7 @@
  * than the calibrated monotonic clock: these helpers must work during early
  * boot, before ktime_init() and before the scheduler exists.
  */
+#include <export.h>
 #include <wait.h>
 #include <io.h>
 #include <types.h>
@@ -26,6 +27,7 @@ u64 wait_us_to_tsc(u64 us)
     /* khz cycles per millisecond == cycles per 1000 us. */
     return (us * khz) / 1000ULL;
 }
+EXPORT_SYMBOL(wait_us_to_tsc);
 
 bool wait_scheduler_ready(void)
 {

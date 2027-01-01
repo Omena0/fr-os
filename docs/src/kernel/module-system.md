@@ -17,6 +17,16 @@ On the command line of the kernel, `modules=a,b` loads modules at boot, and `<mo
 
 `mount -t <type>` loads the module of that name when the kernel does not know the type.
 
+These parts of Fr OS are modules, because they are for old hardware or volumes:
+
+| Module | |
+|---|---|
+| `ata` | IDE disks, `/dev/hda` to `/dev/hdd` |
+| `frfs` | The FrFS filesystem |
+| `sb16` | The Sound Blaster 16 |
+
+`run.sh` asks for the ones that the machine needs. When no driver finds a root filesystem, the kernel tries `frfs` and `ata` from the initrd.
+
 ## Writing One
 
 ```c
@@ -47,7 +57,7 @@ The same source can be built into the kernel. The init function then runs at boo
 - `MODULE_DEPENDS("a,b")` names the modules whose symbols it uses. They are loaded first, and stay as long as this one.
 - A parameter is a `bool`, `int`, `u32` or an array of `char`.
 
-In the Makefile, a module is a name in `MODULES` with its sources in `MODULE_SRC_<name>`. `make BUILTIN="name"` links it into the kernel.
+In the Makefile, a module is a name in `MODULES` with its sources in `MODULE_SRC_<name>`. `make BUILTIN="name"` links it into the kernel. The build stops when a module needs a symbol that nothing exports.
 
 ## Symbols
 
@@ -61,6 +71,8 @@ The kernel counts who uses a module, and `delete_module` is `EBUSY` while the co
 |---|---|
 | `struct file_ops` | a file with them is open |
 | `struct fs_type` | a filesystem of the type is mounted |
+| `struct block_device` | the disk is mounted, or open in `/dev` |
+| `struct audio_device` | it plays |
 | The module itself | another module depends on it |
 
 ## System Calls
