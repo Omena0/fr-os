@@ -35,10 +35,6 @@ struct ramfs_file {
     size_t capacity;
 };
 
-struct ramfs_super {
-    u32 next_ino;
-};
-
 /* ------------------------------------------------------------------- util */
 
 static const struct inode_ops ramfs_inode_ops;
@@ -504,66 +500,40 @@ static const struct inode_ops ramfs_inode_ops = {
     .iput     = ramfs_iput,
 };
 
-/* ------------------------------------------------------------- file ops ---- */
-
-/* File-level I/O is shared: see vfs_file_ops in vfs/file.c, which dispatches
- * through the inode's i_ops. ramfs inodes point at it via i_fops. */
-
 /* ---------------------------------------------------------------- mount ---- */
 
-static int ramfs_mount(struct fs_type *fs, const char *devname,
-                       struct vfs_mount **mount_ret)
+static void ramfs_release(struct vfs_super *sb)
+{
+    kfree(sb, sizeof(*sb));
+}
+
+static const struct super_ops ramfs_super_ops = {
+    .release = ramfs_release,
+};
+
+static int ramfs_mount(const struct vfs_source *source, struct vfs_super **out)
 {
     struct vfs_super *sb = kmalloc_zeroed(sizeof(*sb));
-    struct ramfs_super *rs = kmalloc_zeroed(sizeof(*rs));
-    struct ramfs_dir *rootd = ramfs_new_dir();
-    struct vfs_inode *root;
-    struct vfs_dentry *rootdentry;
-    struct vfs_mount *mnt = kmalloc_zeroed(sizeof(*mnt));
+    struct ramfs_dir *dir = ramfs_new_dir();
+    struct vfs_inode *root = NULL;
 
-    (void)fs;
-    (void)devname;
-    if (!sb || !rs || !rootd || !mnt) {
-        kfree(sb, sizeof(*sb));
-        kfree(rs, sizeof(*rs));
-        kfree(rootd, sizeof(*rootd));
-        kfree(mnt, sizeof(*mnt));
-        return -ENOMEM;
+    (void)source;
+    if (sb && dir) {
+        sb->s_magic = RAMFS_MAGIC;
+        sb->s_blocksize = PAGE_SIZE;
+        sb->s_name = "ramfs";
+        sb->s_ops = &ramfs_super_ops;
+        list_init(&sb->s_inodes);
+        root = ramfs_mkinode(sb, VFS_IFDIR | 0777, dir);
     }
-    sb->s_magic = RAMFS_MAGIC;
-    sb->s_blocksize = 4096;
-    sb->s_private = rs;
-    sb->s_name = "ramfs";
-    list_init(&sb->s_inodes);
-    rs->next_ino = 1;
-
-    root = vfs_inode_create(sb);
     if (!root) {
+        kfree(dir, sizeof(*dir));
         kfree(sb, sizeof(*sb));
-        kfree(rs, sizeof(*rs));
-        kfree(rootd, sizeof(*rootd));
-        kfree(mnt, sizeof(*mnt));
         return -ENOMEM;
     }
-    root->mode = VFS_IFDIR | 0777;
     root->nlink = 2;
-    root->i_private = rootd;
-    root->i_ops = &ramfs_inode_ops;
-    root->i_fops = &vfs_file_ops;
-
-    rootdentry = vfs_dentry_create(root, "/", NULL);
-    if (!rootdentry) {
-        vfs_inode_put(root);
-        kfree(sb, sizeof(*sb));
-        kfree(rs, sizeof(*rs));
-        kfree(mnt, sizeof(*mnt));
-        return -ENOMEM;
-    }
     sb->s_root_inode = root;
-
-    mnt->mnt_sb = sb;
-    mnt->mnt_root = rootdentry;
-    *mount_ret = mnt;
+    *out = sb;
     return 0;
 }
 

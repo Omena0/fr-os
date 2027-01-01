@@ -7,20 +7,56 @@
 #include <uapi/errno.h>
 #include "internal.h"
 
-/* The directory above `d`, crossing out of mounts. The root is its own parent.
- * Returns a new reference. */
-static struct vfs_dentry *vfs_parent(struct vfs_dentry *d)
+/* Move on to the directory above, out of a mount if this is its root. The root of
+ * everything is its own parent, and so is that of a mount that is not in the tree. */
+static void path_up(struct vfs_path *path)
 {
-    struct vfs_dentry *cur = d;
+    struct vfs_path up = *path;
 
-    while (!cur->d_parent) {
-        struct vfs_mount *m = vfs_mount_at_root(cur);
+    while (up.dentry == up.mnt->mnt_root && up.mnt->mnt_on.dentry)
+        up = up.mnt->mnt_on;
+    if (up.dentry == up.mnt->mnt_root || !up.dentry->d_parent)
+        return;
+    up.dentry = up.dentry->d_parent;
+    up = vfs_path_get(&up);
+    vfs_path_put(path);
+    *path = up;
+    vfs_follow_mounts(path);
+}
 
-        if (!m || !m->mnt_mountpoint)
-            return vfs_dentry_get(d);
-        cur = m->mnt_mountpoint;
-    }
-    return vfs_follow_mount(vfs_dentry_get(cur->d_parent));
+/* Move on to `name` in the directory. */
+static int path_down(const struct vfs_path *dir, const char *name, struct vfs_path *out)
+{
+    struct vfs_dentry *d;
+    int rc = vfs_child(dir->dentry, name, &d);
+
+    if (rc < 0)
+        return rc;
+    *out = (struct vfs_path){ dir->mnt, d };
+    *out = vfs_path_get(out);
+    vfs_dentry_put(d);
+    vfs_follow_mounts(out);
+    return 0;
+}
+
+static struct vfs_path path_root(void)
+{
+    struct vfs_path root = { vfs_root, vfs_root->mnt_root };
+
+    root = vfs_path_get(&root);
+    vfs_follow_mounts(&root);
+    return root;
+}
+
+static struct vfs_path path_start(const struct vfs_path *base, const char *path)
+{
+    struct task *t = current_task();
+
+    if (*path != '/' && base && base->dentry)
+        return vfs_path_get(base);
+    if (*path != '/' && t && t->cwd.dentry)
+        return vfs_path_get(&t->cwd);
+    return path_root();
 }
 
 /* Build the path that replaces a symlink: its target, then `rest`. The result
@@ -53,275 +89,193 @@ static int vfs_expand_link(struct vfs_inode *link, const char *rest, char **out)
     return 0;
 }
 
-/*
- * Resolve `path` from `base` (or the root, if it is absolute). When follow_final
- * is false, a symlink in the last component is returned itself (readlink and
- * lstat). A symlink restarts the loop on its expanded path instead of recursing,
- * so a chain of them costs no kernel stack.
- */
-int vfs_walk(const char *path, struct vfs_dentry *base,
-                    struct vfs_dentry **out, bool follow_final)
+/* Take the next component off *path. Returns its length, 0 at the end, or an error. */
+static int next_name(const char **path, char name[VFS_NAME_MAX + 1])
 {
-    struct vfs_dentry *cur, *next;
+    const char *p = *path;
+    int len = 0;
+
+    while (*p == '/')
+        p++;
+    while (*p && *p != '/') {
+        if (len == VFS_NAME_MAX)
+            return -ENAMETOOLONG;
+        name[len++] = *p++;
+    }
+    name[len] = '\0';
+    while (*p == '/')
+        p++;
+    *path = p;
+    return len;
+}
+
+/*
+ * A symlink restarts the loop on its expanded path instead of recursing, so a chain of
+ * them costs no kernel stack.
+ */
+int vfs_walk(const struct vfs_path *base, const char *path, bool follow_final,
+             struct vfs_path *out)
+{
+    struct vfs_path cur, next;
     char name[VFS_NAME_MAX + 1];
     const char *p = path;
     char *expanded = NULL;
     int hops = 0;
-    int rc = 0;
+    int rc;
 
     if (!path || !*path || !vfs_root)
         return -ENOENT;
-    cur = vfs_dentry_get(*path == '/' || !base ? vfs_root->mnt_root : base);
+    cur = path_start(base, path);
 
-    for (;;) {
-        size_t len = 0;
-
-        while (*p == '/')
-            p++;
-        if (!*p)
-            break;
-        while (*p && *p != '/') {
-            if (len == VFS_NAME_MAX) {
-                rc = -ENAMETOOLONG;
-                goto out;
-            }
-            name[len++] = *p++;
-        }
-        name[len] = '\0';
-        while (*p == '/')
-            p++;
-
-        if (!vfs_is_dir(cur->d_inode)) {
+    while ((rc = next_name(&p, name)) > 0) {
+        if (!vfs_is_dir(cur.dentry->d_inode)) {
             rc = -ENOTDIR;
-            goto out;
+            break;
         }
         if (!strcmp(name, "."))
             continue;
         if (!strcmp(name, "..")) {
-            next = vfs_parent(cur);
-        } else {
-            rc = vfs_child(cur, name, &next);
-            if (rc < 0)
-                goto out;
-            next = vfs_follow_mount(next);
+            path_up(&cur);
+            continue;
         }
+        rc = path_down(&cur, name, &next);
+        if (rc < 0)
+            break;
 
-        if ((next->d_inode->mode & VFS_IFMT) == VFS_IFLNK &&
-            (*p || follow_final)) {
+        if ((next.dentry->d_inode->mode & VFS_IFMT) == VFS_IFLNK && (*p || follow_final)) {
             char *buf = NULL;
 
             rc = ++hops > VFS_SYMLINK_MAX
-                 ? -ELOOP : vfs_expand_link(next->d_inode, p, &buf);
-            vfs_dentry_put(next);
+                 ? -ELOOP : vfs_expand_link(next.dentry->d_inode, p, &buf);
+            vfs_path_put(&next);
             if (rc < 0)
-                goto out;
+                break;
             kfree(expanded, VFS_PATH_MAX);
             p = expanded = buf;
             /* A relative target starts in the link's own directory: `cur`. */
             if (*p == '/') {
-                vfs_dentry_put(cur);
-                cur = vfs_dentry_get(vfs_root->mnt_root);
+                vfs_path_put(&cur);
+                cur = path_root();
             }
             continue;
         }
-        vfs_dentry_put(cur);
+        vfs_path_put(&cur);
         cur = next;
     }
-
-out:
     kfree(expanded, VFS_PATH_MAX);
     if (rc < 0)
-        vfs_dentry_put(cur);
+        vfs_path_put(&cur);
     else
         *out = cur;
     return rc;
 }
 
-int vfs_path_lookup(const char *path, struct vfs_dentry *base,
-                    struct vfs_dentry **out)
+int vfs_lookup(const struct vfs_path *base, const char *path, bool follow,
+               struct vfs_path *out)
 {
     int rc;
 
     vfs_lock();
-    rc = vfs_walk(path, base, out, true);
+    rc = vfs_walk(base, path, follow, out);
     vfs_unlock();
     return rc;
 }
 
-/* Like vfs_path_lookup, but the final component is not dereferenced if it is a
- * symlink: the caller gets the link's own dentry (readlink/lstat). */
-int vfs_path_lookup_nofollow(const char *path, struct vfs_dentry *base,
-                             struct vfs_dentry **out)
+int vfs_dirfd_path(int dirfd, struct vfs_path *out)
 {
-    int rc;
-
-    vfs_lock();
-    rc = vfs_walk(path, base, out, false);
-    vfs_unlock();
-    return rc;
-}
-
-/* Resolve a path against a directory file descriptor, following the
- * openat/fstatat rules: AT_FDCWD uses the task's cwd; a directory fd uses its
- * dentry. Returns a new-ref base dentry via *base (caller puts it). */
-int vfs_dirfd_base(int dirfd, struct vfs_dentry **base)
-{
-    struct task *t = current_task();
     struct file *f;
+    int rc = 0;
 
-    *base = NULL;
-    if (dirfd == AT_FDCWD) {
-        *base = vfs_cwd();
+    *out = (struct vfs_path){ 0 };
+    if (dirfd == AT_FDCWD)
         return 0;
-    }
-    f = fd_get(t, dirfd);
+    f = fd_get(current_task(), dirfd);
     if (!f)
         return -EBADF;
-    /* POSIX: the dirfd must refer to a directory. */
-    if (!vfs_file_is_fs(f) || !vfs_is_dir(f->dentry->d_inode)) {
-        file_put(f);
-        return -ENOTDIR;
-    }
-    *base = vfs_dentry_get(f->dentry);
+    if (vfs_file_is_fs(f) && vfs_is_dir(f->path.dentry->d_inode))
+        *out = vfs_path_get(&f->path);
+    else
+        rc = -ENOTDIR;
     file_put(f);
-    return 0;
-}
-
-static int vfs_d_path_locked(const struct vfs_dentry *d, char *buf,
-                             size_t size)
-{
-    char stack[VFS_PATH_MAX];
-    const struct vfs_dentry *cur = d;
-    size_t len = 1;         /* the leading '/' */
-    size_t components = 0;
-    size_t pos;
-
-    if (!buf || !size)
-        return -EINVAL;
-
-    /* First pass: length of "/" plus every component name plus a '/' between
-     * neighbours. A mount root has no parent; climb through its mountpoint
-     * (e.g. ramfs at /tmp resolves as /tmp/...) exactly like ".." does. */
-    for (;;) {
-        if (cur->d_parent) {
-            len += strlen(cur->d_name) + (components ? 1 : 0);
-            components++;
-            cur = cur->d_parent;
-            continue;
-        }
-        struct vfs_mount *m = vfs_mount_at_root(cur);
-
-        if (!m || !m->mnt_mountpoint) {
-            /* The real root: its name "/" is the stack's leading slash and
-             * there is nothing to its left, so it contributes no length. */
-            break;
-        }
-        cur = m->mnt_mountpoint;
-    }
-    if (len >= sizeof(stack))
-        return -ENAMETOOLONG;
-
-    /* Second pass: fill from the end so the root component lands right
-     * after '/'. */
-    cur = d;
-    pos = len;
-    stack[len] = '\0';
-    stack[0] = '/';
-    for (;;) {
-        if (cur->d_parent) {
-            size_t nl = strlen(cur->d_name);
-
-            pos -= nl;
-            memcpy(stack + pos, cur->d_name, nl);
-            if (pos > 1)
-                stack[--pos] = '/';
-            cur = cur->d_parent;
-            continue;
-        }
-        struct vfs_mount *m = vfs_mount_at_root(cur);
-
-        if (!m || !m->mnt_mountpoint)
-            break;
-        cur = m->mnt_mountpoint;
-    }
-
-    if (size <= strlen(stack))
-        return -ERANGE;
-    strlcpy(buf, stack, size);
-    return (int)strlen(buf);
-}
-
-int vfs_d_path(const struct vfs_dentry *d, char *buf, size_t size)
-{
-    int rc;
-
-    vfs_lock();
-    rc = vfs_d_path_locked(d, buf, size);
-    vfs_unlock();
     return rc;
 }
 
-/* ------------------------------------------------------------- cwd ------ */
-
-struct vfs_dentry *vfs_task_cwd_base(void)
+/* Write the path to the end of `buf`. Returns where it begins, or an error. */
+static int path_build(struct vfs_path at, char *buf, size_t size)
 {
-    struct task *t = current_task();
+    size_t pos = size - 1;
 
-    if (!t || !t->cwd_dentry)
-        return vfs_root ? vfs_root->mnt_root : NULL;
-    return t->cwd_dentry;
+    buf[pos] = '\0';
+    for (;;) {
+        size_t len;
+
+        if (at.dentry == at.mnt->mnt_root) {
+            if (!at.mnt->mnt_on.dentry)
+                break;
+            at = at.mnt->mnt_on;
+            continue;
+        }
+        if (!at.dentry->d_parent)
+            return -ENOENT;         /* moved out of what the mount shows */
+        len = strlen(at.dentry->d_name);
+        if (len + 1 > pos)
+            return -ENAMETOOLONG;
+        pos -= len;
+        memcpy(buf + pos, at.dentry->d_name, len);
+        buf[--pos] = '/';
+        at.dentry = at.dentry->d_parent;
+    }
+    if (at.mnt != vfs_root)
+        return -ENOENT;             /* unmounted with MNT_DETACH */
+    if (pos == size - 1)
+        buf[--pos] = '/';
+    return (int)pos;
 }
 
-struct vfs_dentry *vfs_cwd(void)
+/* Returns the length, or -ENOENT for a place that no path leads to. */
+int vfs_d_path(const struct vfs_path *path, char *buf, size_t size)
 {
-    return vfs_dentry_get(vfs_task_cwd_base());
-}
-
-int vfs_set_cwd(const char *path)
-{
-    struct task *t = current_task();
-    struct vfs_dentry *d = NULL;
+    char *whole = kmalloc(VFS_PATH_MAX);
     int rc;
 
-    if (!t)
-        return -ESRCH;
-    rc = vfs_path_lookup(path, vfs_task_cwd_base(), &d);
-    if (rc < 0)
-        return rc;
-    if (!vfs_is_dir(d->d_inode)) {
-        vfs_dentry_put(d);
-        return -ENOTDIR;
+    if (!whole)
+        return -ENOMEM;
+    vfs_lock();
+    rc = path_build(*path, whole, VFS_PATH_MAX);
+    vfs_unlock();
+    if (rc >= 0) {
+        size_t len = VFS_PATH_MAX - 1 - (size_t)rc;
+
+        if (len < size)
+            memcpy(buf, whole + rc, len + 1);
+        rc = len < size ? (int)len : -ERANGE;
     }
-    vfs_dentry_put(t->cwd_dentry);
-    t->cwd_dentry = d;
-    return 0;
+    kfree(whole, VFS_PATH_MAX);
+    return rc;
 }
 
-/* fchdir(2): adopt an already-resolved directory dentry (a reference moves
- * in from the caller) as the task's cwd. Takes ownership of `d` even on the
- * error path. */
-int vfs_set_cwd_dentry(struct vfs_dentry *d)
+/* ------------------------------------------------------- working directory -- */
+
+int vfs_set_cwd(const struct vfs_path *path)
 {
     struct task *t = current_task();
+    struct vfs_path old = t->cwd;
 
-    if (!t) {
-        vfs_dentry_put(d);
-        return -ESRCH;
-    }
-    if (!d || !d->d_inode || !vfs_is_dir(d->d_inode)) {
-        vfs_dentry_put(d);
+    if (!vfs_is_dir(path->dentry->d_inode))
         return -ENOTDIR;
-    }
-    vfs_dentry_put(t->cwd_dentry);
-    t->cwd_dentry = d;
+    t->cwd = vfs_path_get(path);
+    vfs_path_put(&old);
     return 0;
 }
 
 int vfs_getcwd(char *buf, size_t size)
 {
-    struct vfs_dentry *base = vfs_task_cwd_base();
+    struct vfs_path cwd;
+    int rc = vfs_lookup(NULL, ".", true, &cwd);
 
-    if (!base)
-        return -ENOENT;
-    return vfs_d_path(base, buf, size);
+    if (rc < 0)
+        return rc;
+    rc = cwd.dentry->d_inode->nlink ? vfs_d_path(&cwd, buf, size) : -ENOENT;
+    vfs_path_put(&cwd);
+    return rc;
 }

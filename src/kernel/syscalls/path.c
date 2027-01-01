@@ -9,6 +9,143 @@
 #include <syscall.h>
 #include "syscalls.h"
 
+/* ---------------------------------------------------------- path arguments -- */
+
+long path_from_user(u64 user, char **out)
+{
+    char *path = kmalloc(VFS_PATH_MAX);
+    long rc;
+
+    if (!path)
+        return -ENOMEM;
+    rc = copy_string_from_user(path, user, VFS_PATH_MAX);
+    if (rc < 0) {
+        kfree(path, VFS_PATH_MAX);
+        return rc;
+    }
+    *out = path;
+    return 0;
+}
+
+void path_free(char *path)
+{
+    kfree(path, VFS_PATH_MAX);
+}
+
+/* A path and the directory it is relative to. The calls without a descriptor are the
+ * ones that have one, with AT_FDCWD. */
+struct at {
+    struct vfs_path base;
+    char *path;
+};
+
+static long at_get(struct at *at, int dirfd, u64 user)
+{
+    long rc = path_from_user(user, &at->path);
+
+    if (rc < 0)
+        return rc;
+    /* An absolute path does not use the descriptor, which can be anything. */
+    rc = vfs_dirfd_path(at->path[0] == '/' ? AT_FDCWD : dirfd, &at->base);
+    if (rc < 0)
+        path_free(at->path);
+    return rc;
+}
+
+static void at_put(struct at *at)
+{
+    vfs_path_put(&at->base);
+    path_free(at->path);
+}
+
+static long lookup_at(int dirfd, u64 user, bool follow, struct vfs_path *out)
+{
+    struct at at;
+    long rc = at_get(&at, dirfd, user);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_lookup(&at.base, at.path, follow, out);
+    at_put(&at);
+    return rc;
+}
+
+/* ----------------------------------------------------------------- opening -- */
+
+/* Whether a file of this mode can be opened like this. */
+static long check_open(const struct vfs_path *path, u32 flags)
+{
+    u32 type = path->dentry->d_inode->mode & VFS_IFMT;
+    bool write = (flags & O_ACCMODE) != O_RDONLY;
+
+    if ((flags & O_DIRECTORY) && type != VFS_IFDIR)
+        return -ENOTDIR;
+    if (type == VFS_IFDIR && (write || (flags & (O_CREAT | O_TRUNC))))
+        return -EISDIR;
+    /* Say so here, and not at the first write. A device is not on the filesystem. */
+    if ((write || (flags & O_TRUNC)) && type == VFS_IFREG)
+        return vfs_may_write(path);
+    return 0;
+}
+
+static long open_at(int dirfd, u64 user, u32 flags, u32 mode)
+{
+    const u32 supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC |
+                          O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC |
+                          O_NOCTTY;
+    /* These say how to open it, and are no state of the open file. O_NOCTTY is for a
+     * terminal, which takes it out itself. */
+    const u32 only_open = O_CLOEXEC | O_DIRECTORY | O_CREAT | O_EXCL | O_TRUNC;
+    struct vfs_path path;
+    struct vfs_inode *in;
+    struct file *f;
+    struct at at;
+    long rc;
+
+    if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE)
+        return -EINVAL;
+    rc = at_get(&at, dirfd, user);
+    if (rc < 0)
+        return rc;
+    rc = vfs_lookup(&at.base, at.path, true, &path);
+    if (rc == 0 && (flags & O_EXCL) && (flags & O_CREAT)) {
+        vfs_path_put(&path);
+        rc = -EEXIST;
+    } else if (rc == -ENOENT && (flags & O_CREAT)) {
+        rc = vfs_create(&at.base, at.path, (mode & 07777) | VFS_IFREG, &path);
+    }
+    at_put(&at);
+    if (rc < 0)
+        return rc;
+
+    in = path.dentry->d_inode;
+    rc = check_open(&path, flags);
+    /* There is nothing to cut off in a device. */
+    if (rc == 0 && (flags & O_TRUNC) && (in->mode & VFS_IFMT) == VFS_IFREG)
+        rc = vfs_truncate_inode(in, 0);
+    if (rc == 0)
+        rc = vfs_open_path(&path, flags & ~only_open, &f);
+    vfs_path_put(&path);
+    if (rc < 0)
+        return rc;
+    rc = fd_install(caller(), f, flags & O_CLOEXEC ? FD_CLOEXEC : 0);
+    if (rc < 0)
+        file_put(f);
+    return rc;
+}
+
+long sc_open(struct syscall_regs *r)
+{
+    return open_at(AT_FDCWD, arg0(r), (u32)arg1(r), (u32)arg2(r));
+}
+
+long sc_openat(struct syscall_regs *r)
+{
+    return open_at((int)(s32)arg0(r), arg1(r), (u32)arg2(r), (u32)arg3(r));
+}
+
+/* ------------------------------------------------------------- information -- */
+
 long sc_fstat(struct syscall_regs *r)
 {
     struct file *f = fd_get(caller(), (int)(s32)arg0(r));
@@ -34,85 +171,36 @@ long sc_fstat(struct syscall_regs *r)
     return rc;
 }
 
-/* stat(2) / lstat(2): fill a kstat by resolving a path against the cwd. */
+static long stat_at(int dirfd, u64 user, u64 ust, bool follow)
+{
+    struct vfs_path path;
+    struct kstat st;
+    long rc = lookup_at(dirfd, user, follow, &path);
+
+    if (rc < 0)
+        return rc;
+    vfs_stat_inode(path.dentry->d_inode, &st);
+    vfs_path_put(&path);
+    return copy_to_user(ust, &st, sizeof(st)) < 0 ? -EFAULT : 0;
+}
+
 long sc_stat(struct syscall_regs *r)
 {
-    char path[256];
-    struct vfs_dentry *base;
-    struct vfs_dentry *d = NULL;
-    struct kstat st;
-    long rc;
-
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    base = vfs_cwd();
-    rc = vfs_path_lookup(path, base, &d);
-    vfs_dentry_put(base);
-    if (rc < 0)
-        return rc;
-    vfs_stat_inode(d->d_inode, &st);
-    vfs_dentry_put(d);
-    if (copy_to_user(arg1(r), &st, sizeof(st)) < 0)
-        return -EFAULT;
-    return 0;
+    return stat_at(AT_FDCWD, arg0(r), arg1(r), true);
 }
 
-/* lstat(2): like stat, but the final component is not dereferenced when it is
- * a symlink — the caller sees the link's own metadata. */
 long sc_lstat(struct syscall_regs *r)
 {
-    char path[256];
-    struct vfs_dentry *base;
-    struct vfs_dentry *d = NULL;
-    struct kstat st;
-    long rc;
-
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    base = vfs_cwd();
-    rc = vfs_path_lookup_nofollow(path, base, &d);
-    vfs_dentry_put(base);
-    if (rc < 0)
-        return rc;
-    vfs_stat_inode(d->d_inode, &st);
-    vfs_dentry_put(d);
-    if (copy_to_user(arg1(r), &st, sizeof(st)) < 0)
-        return -EFAULT;
-    return 0;
+    return stat_at(AT_FDCWD, arg0(r), arg1(r), false);
 }
 
-/* fstatat(2): stat relative to a directory fd (or the cwd for AT_FDCWD). With
- * AT_SYMLINK_NOFOLLOW, a trailing symlink reports its own metadata. */
 long sc_fstatat(struct syscall_regs *r)
 {
-    char path[256];
-    int dirfd = (int)(s32)arg0(r);
     u32 flags = (u32)arg3(r);
-    struct vfs_dentry *base;
-    struct vfs_dentry *d = NULL;
-    struct kstat st;
-    long rc;
 
     if (flags & ~AT_SYMLINK_NOFOLLOW)
         return -EINVAL;
-    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
-        return -EFAULT;
-    if (path[0] == '\0')
-        return -ENOENT;
-    rc = vfs_dirfd_base(dirfd, &base);
-    if (rc < 0)
-        return rc;
-    rc = (flags & AT_SYMLINK_NOFOLLOW)
-             ? vfs_path_lookup_nofollow(path, base, &d)
-             : vfs_path_lookup(path, base, &d);
-    vfs_dentry_put(base);
-    if (rc < 0)
-        return rc;
-    vfs_stat_inode(d->d_inode, &st);
-    vfs_dentry_put(d);
-    if (copy_to_user(arg2(r), &st, sizeof(st)) < 0)
-        return -EFAULT;
-    return 0;
+    return stat_at((int)(s32)arg0(r), arg1(r), arg2(r), !(flags & AT_SYMLINK_NOFOLLOW));
 }
 
 /* access(2): check whether the file exists and the requested access bits.
@@ -120,257 +208,217 @@ long sc_fstatat(struct syscall_regs *r)
  * today; a read-only mount refuses W_OK. */
 long sc_access(struct syscall_regs *r)
 {
-    char path[256];
     int mode = (int)(s32)arg1(r);
-    struct vfs_dentry *base;
-    struct vfs_dentry *d = NULL;
+    struct vfs_path path;
     long rc;
 
     if (mode & ~(R_OK | W_OK | X_OK))
         return -EINVAL;
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    base = vfs_cwd();
-    rc = vfs_path_lookup(path, base, &d);
-    vfs_dentry_put(base);
+    rc = lookup_at(AT_FDCWD, arg0(r), true, &path);
     if (rc < 0)
         return rc;
-    if (mode & W_OK && d->d_inode->i_sb &&
-        (d->d_inode->i_sb->s_flags & VFS_RDONLY))
-        rc = -EROFS;
-    else
-        rc = 0;
-    vfs_dentry_put(d);
+    if (mode & W_OK)
+        rc = vfs_may_write(&path);
+    vfs_path_put(&path);
     return rc;
 }
 
-/* chdir(2): resolve a path against the current directory, require a
- * directory, and record it as the task's cwd. */
-long sc_chdir(struct syscall_regs *r)
+long sc_readlink(struct syscall_regs *r)
 {
-    char user[256];
+    size_t size = MIN((size_t)arg2(r), (size_t)VFS_PATH_MAX);
+    struct vfs_path path;
+    char *target;
     long rc;
 
-    if (copy_string_from_user(user, arg0(r), sizeof(user)) < 0)
-        return -EFAULT;
-    rc = vfs_set_cwd(user);
+    if (!size)
+        return -EINVAL;
+    rc = lookup_at(AT_FDCWD, arg0(r), false, &path);
     if (rc < 0)
         return rc;
-    return 0;
+    target = kmalloc(size);
+    rc = target ? vfs_readlink(&path, target, size) : -ENOMEM;
+    vfs_path_put(&path);
+    /* Without a terminator: the length is the return value. */
+    if (rc > 0 && copy_to_user(arg1(r), target, (size_t)rc) < 0)
+        rc = -EFAULT;
+    kfree(target, size);
+    return rc;
 }
 
-/* fchdir(2): change the working directory to the directory an open fd refers
- * to. */
+/* ------------------------------------------------------- working directory -- */
+
+long sc_chdir(struct syscall_regs *r)
+{
+    struct vfs_path path;
+    long rc = lookup_at(AT_FDCWD, arg0(r), true, &path);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_set_cwd(&path);
+    vfs_path_put(&path);
+    return rc;
+}
+
 long sc_fchdir(struct syscall_regs *r)
 {
-    struct task *t = caller();
-    int fd = (int)(s32)arg0(r);
-    struct file *f;
-    struct vfs_dentry *d;
+    struct file *f = fd_get(caller(), (int)(s32)arg0(r));
     long rc;
 
-    if (!t)
-        return -ESRCH;
-    f = fd_get(t, fd);
     if (!f)
         return -EBADF;
-    if (!vfs_file_is_fs(f) || !f->dentry) {
-        file_put(f);
-        return -EBADF;
-    }
-    d = vfs_dentry_get(f->dentry);
+    rc = vfs_file_is_fs(f) ? vfs_set_cwd(&f->path) : -ENOTDIR;
     file_put(f);
-    rc = vfs_set_cwd_dentry(d);
     return rc;
 }
 
 long sc_getcwd(struct syscall_regs *r)
 {
-    size_t size = (size_t)arg1(r);
-    char buf[VFS_PATH_MAX];
-    int rc;
+    size_t size = MIN((size_t)arg1(r), (size_t)VFS_PATH_MAX);
+    char *buf;
+    long rc;
 
-    rc = vfs_getcwd(buf, sizeof(buf));
-    if (rc < 0)
-        return rc;
-    if (strlen(buf) + 1 > size)
-        return -ERANGE;
-    return copy_to_user(arg0(r), buf, strlen(buf) + 1) < 0 ? -EFAULT : 0;
+    if (!size)
+        return -EINVAL;
+    buf = kmalloc(size);
+    if (!buf)
+        return -ENOMEM;
+    rc = vfs_getcwd(buf, size);
+    if (rc >= 0)
+        rc = copy_to_user(arg0(r), buf, (size_t)rc + 1) < 0 ? -EFAULT : 0;
+    kfree(buf, size);
+    return rc;
 }
 
-/* --------------- mutating path operations (VFS inode_ops) --------------- */
+/* ------------------------------------------------------------------- names -- */
+
+static long mkdir_at(int dirfd, u64 user, u32 mode)
+{
+    struct at at;
+    long rc = at_get(&at, dirfd, user);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_mkdir(&at.base, at.path, mode & 07777);
+    at_put(&at);
+    return rc;
+}
 
 long sc_mkdir(struct syscall_regs *r)
 {
-    char path[256];
-    u32 mode = (u32)arg1(r);
-
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    return vfs_mkdir(path, mode & 07777);
+    return mkdir_at(AT_FDCWD, arg0(r), (u32)arg1(r));
 }
 
-/* mkdirat(2)/unlinkat(2)/renameat(2): the dirfd-relative mutating forms.
- * unlinkat honours AT_REMOVEDIR (rmdir) when set. */
 long sc_mkdirat(struct syscall_regs *r)
 {
-    char path[256];
-    int dirfd = (int)(s32)arg0(r);
-    u32 mode = (u32)arg2(r);
-    struct vfs_dentry *base;
-    long rc;
+    return mkdir_at((int)(s32)arg0(r), arg1(r), (u32)arg2(r));
+}
 
-    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
-        return -EFAULT;
-    rc = vfs_dirfd_base(dirfd, &base);
+static long remove_at(int dirfd, u64 user, bool dir)
+{
+    struct at at;
+    long rc = at_get(&at, dirfd, user);
+
     if (rc < 0)
         return rc;
-    rc = vfs_mkdir_base(base, path, mode & 07777);
-    vfs_dentry_put(base);
+    rc = dir ? vfs_rmdir(&at.base, at.path) : vfs_unlink(&at.base, at.path);
+    at_put(&at);
     return rc;
 }
 
 long sc_rmdir(struct syscall_regs *r)
 {
-    char path[256];
-
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    return vfs_rmdir(path);
+    return remove_at(AT_FDCWD, arg0(r), true);
 }
 
 long sc_unlink(struct syscall_regs *r)
 {
-    char path[256];
-
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    return vfs_unlink(path);
+    return remove_at(AT_FDCWD, arg0(r), false);
 }
 
 long sc_unlinkat(struct syscall_regs *r)
 {
-    char path[256];
-    int dirfd = (int)(s32)arg0(r);
     u32 flags = (u32)arg2(r);
-    struct vfs_dentry *base;
-    long rc;
 
     if (flags & ~AT_REMOVEDIR)
         return -EINVAL;
-    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
-        return -EFAULT;
-    rc = vfs_dirfd_base(dirfd, &base);
+    return remove_at((int)(s32)arg0(r), arg1(r), flags & AT_REMOVEDIR);
+}
+
+/* rename(2) and link(2), which take the same arguments. */
+typedef int (*two_paths_fn)(const struct vfs_path *obase, const char *oldpath,
+                            const struct vfs_path *nbase, const char *newpath);
+
+static long two_paths_at(two_paths_fn fn, int odirfd, u64 uold, int ndirfd, u64 unew)
+{
+    struct at from, to;
+    long rc = at_get(&from, odirfd, uold);
+
     if (rc < 0)
         return rc;
-    rc = (flags & AT_REMOVEDIR) ? vfs_rmdir_base(base, path)
-                                : vfs_unlink_base(base, path);
-    vfs_dentry_put(base);
+    rc = at_get(&to, ndirfd, unew);
+    if (rc == 0) {
+        rc = fn(&from.base, from.path, &to.base, to.path);
+        at_put(&to);
+    }
+    at_put(&from);
     return rc;
 }
 
 long sc_rename(struct syscall_regs *r)
 {
-    char oldpath[256];
-    char newpath[256];
-
-    if (copy_string_from_user(oldpath, arg0(r), sizeof(oldpath)) < 0)
-        return -EFAULT;
-    if (copy_string_from_user(newpath, arg1(r), sizeof(newpath)) < 0)
-        return -EFAULT;
-    return vfs_rename(oldpath, newpath);
+    return two_paths_at(vfs_rename, AT_FDCWD, arg0(r), AT_FDCWD, arg1(r));
 }
 
 long sc_renameat(struct syscall_regs *r)
 {
-    char oldpath[256];
-    char newpath[256];
-    int odirfd = (int)(s32)arg0(r);
-    int ndirfd = (int)(s32)arg2(r);
-    struct vfs_dentry *obase, *nbase;
-    long rc;
-
-    if (copy_string_from_user(oldpath, arg1(r), sizeof(oldpath)) < 0)
-        return -EFAULT;
-    if (copy_string_from_user(newpath, arg3(r), sizeof(newpath)) < 0)
-        return -EFAULT;
-    rc = vfs_dirfd_base(odirfd, &obase);
-    if (rc < 0)
-        return rc;
-    rc = vfs_dirfd_base(ndirfd, &nbase);
-    if (rc < 0) {
-        vfs_dentry_put(obase);
-        return rc;
-    }
-    rc = vfs_rename_base(obase, nbase, oldpath, newpath);
-    vfs_dentry_put(nbase);
-    vfs_dentry_put(obase);
-    return rc;
-}
-
-long sc_symlink(struct syscall_regs *r)
-{
-    char target[VFS_PATH_MAX];
-    char linkpath[256];
-
-    if (copy_string_from_user(target, arg0(r), sizeof(target)) < 0)
-        return -EFAULT;
-    if (copy_string_from_user(linkpath, arg1(r), sizeof(linkpath)) < 0)
-        return -EFAULT;
-    return vfs_symlink(target, linkpath);
+    return two_paths_at(vfs_rename, (int)(s32)arg0(r), arg1(r), (int)(s32)arg2(r),
+                        arg3(r));
 }
 
 long sc_link(struct syscall_regs *r)
 {
-    char oldpath[256];
-    char newpath[256];
-
-    if (copy_string_from_user(oldpath, arg0(r), sizeof(oldpath)) < 0)
-        return -EFAULT;
-    if (copy_string_from_user(newpath, arg1(r), sizeof(newpath)) < 0)
-        return -EFAULT;
-    return vfs_link(oldpath, newpath);
+    return two_paths_at(vfs_link, AT_FDCWD, arg0(r), AT_FDCWD, arg1(r));
 }
 
-long sc_readlink(struct syscall_regs *r)
+long sc_symlink(struct syscall_regs *r)
 {
-    char path[256];
-    size_t size = (size_t)arg2(r);
-    char buf[VFS_PATH_MAX];
-    int rc;
+    char *target;
+    struct at at;
+    long rc = path_from_user(arg0(r), &target);
 
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    if (size > sizeof(buf))
-        return -EINVAL;
-    rc = vfs_readlink(path, buf, size);
     if (rc < 0)
         return rc;
-    /* readlink returns the byte count written into the user buffer: the
-     * link contents without a terminator. */
-    if (copy_to_user(arg1(r), buf, (size_t)rc) < 0)
-        return -EFAULT;
+    rc = at_get(&at, AT_FDCWD, arg1(r));
+    if (rc == 0) {
+        rc = vfs_symlink(target, &at.base, at.path);
+        at_put(&at);
+    }
+    path_free(target);
     return rc;
 }
 
-static long setattr_path(u64 upath, const struct vfs_attr *attr)
-{
-    char path[256];
+/* -------------------------------------------------------------- attributes -- */
 
-    if (copy_string_from_user(path, upath, sizeof(path)) < 0)
-        return -EFAULT;
-    return vfs_setattr_path(path, attr);
+static long setattr_at(int dirfd, u64 user, bool follow, const struct vfs_attr *attr)
+{
+    struct vfs_path path;
+    long rc = lookup_at(dirfd, user, follow, &path);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_setattr(&path, attr);
+    vfs_path_put(&path);
+    return rc;
 }
 
 static long setattr_fd(int fd, const struct vfs_attr *attr)
 {
     struct file *f = fd_get(caller(), fd);
-    long rc = -EINVAL;
+    long rc;
 
     if (!f)
         return -EBADF;
-    if (vfs_file_is_fs(f))
-        rc = vfs_setattr_inode(vfs_file_inode(f), attr);
+    rc = vfs_file_is_fs(f) ? vfs_setattr(&f->path, attr) : -EINVAL;
     file_put(f);
     return rc;
 }
@@ -390,7 +438,7 @@ long sc_chmod(struct syscall_regs *r)
 {
     struct vfs_attr attr = { .valid = VFS_ATTR_MODE, .mode = (u32)arg1(r) };
 
-    return setattr_path(arg0(r), &attr);
+    return setattr_at(AT_FDCWD, arg0(r), true, &attr);
 }
 
 long sc_fchmod(struct syscall_regs *r)
@@ -404,7 +452,7 @@ long sc_chown(struct syscall_regs *r)
 {
     struct vfs_attr attr = owner_attr((u32)arg1(r), (u32)arg2(r));
 
-    return setattr_path(arg0(r), &attr);
+    return setattr_at(AT_FDCWD, arg0(r), true, &attr);
 }
 
 long sc_fchown(struct syscall_regs *r)
@@ -447,8 +495,6 @@ long sc_utimensat(struct syscall_regs *r)
     int dirfd = (int)(s32)arg0(r);
     u32 flags = (u32)arg3(r);
     struct vfs_attr attr = { 0 };
-    struct vfs_dentry *base, *d = NULL;
-    char path[256];
     long rc;
 
     if (flags & ~AT_SYMLINK_NOFOLLOW)
@@ -458,34 +504,27 @@ long sc_utimensat(struct syscall_regs *r)
         return rc;
     if (!arg1(r))
         return flags ? -EINVAL : setattr_fd(dirfd, &attr);
-
-    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
-        return -EFAULT;
-    if (path[0] == '\0')
-        return -ENOENT;
-    rc = vfs_dirfd_base(dirfd, &base);
-    if (rc < 0)
-        return rc;
-    rc = flags & AT_SYMLINK_NOFOLLOW ? vfs_path_lookup_nofollow(path, base, &d)
-                                     : vfs_path_lookup(path, base, &d);
-    vfs_dentry_put(base);
-    if (rc < 0)
-        return rc;
-    rc = vfs_setattr_inode(d->d_inode, &attr);
-    vfs_dentry_put(d);
-    return rc;
+    return setattr_at(dirfd, arg1(r), !(flags & AT_SYMLINK_NOFOLLOW), &attr);
 }
+
+/* -------------------------------------------------------------------- size -- */
 
 long sc_truncate(struct syscall_regs *r)
 {
-    char path[256];
     s64 len = (s64)arg1(r);
+    struct vfs_path path;
+    long rc;
 
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
     if (len < 0)
         return -EINVAL;
-    return vfs_truncate_path(path, (u64)len);
+    rc = lookup_at(AT_FDCWD, arg0(r), true, &path);
+    if (rc < 0)
+        return rc;
+    rc = vfs_may_write(&path);
+    if (rc == 0)
+        rc = vfs_truncate_inode(path.dentry->d_inode, (u64)len);
+    vfs_path_put(&path);
+    return rc;
 }
 
 long sc_ftruncate(struct syscall_regs *r)

@@ -99,8 +99,8 @@ The VFS and block interfaces above are the target. What the tree has today:
   checks one.
 - **Directories of the host**, over 9P: at `/host`, or as the root. See
   [host-share.md](host-share.md).
-- **VFS surface.** Mounts are made at boot: the root, a ramfs at `/tmp`, the devices at
-  `/dev` and what the host shares.
+- **VFS surface.** The root, a ramfs at `/tmp`, the devices at `/dev` and what the host
+  shares are mounted at boot, and anything else with `mount`.
   Dentries and inodes are cached without eviction, so each on-disk inode exists
   once in memory. ext4 has a cache of blocks with a limited size, and there is no page
   cache. An unlinked file keeps its storage until its last descriptor closes. One lock,
@@ -113,5 +113,5 @@ The VFS and block interfaces above are the target. What the tree has today:
   `filesystem/bin/`; files added there by hand are packed and left alone.
   `init`'s `run` searches `PATH` (default `/bin:/usr/bin`).
 
-`mount(2)`, the page cache and the eviction of dentries and inodes are design targets, not
+The page cache and the eviction of dentries and inodes are design targets, not
 current behaviour.

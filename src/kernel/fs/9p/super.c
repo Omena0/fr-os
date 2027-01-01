@@ -9,31 +9,49 @@ KLOG_SUBSYSTEM("9p");
 
 #define V9FS_MAGIC 0x01021997u
 
-/* `devname` is the tag of the server. */
-static int v9fs_mount(struct fs_type *fs, const char *devname, struct vfs_mount **out)
+static int v9fs_statfs(struct vfs_super *sb, struct statfs *out)
 {
-    struct p9_channel *ch = p9_channel_find(devname);
+    return p9_statfs(sb->s_private, v9fs_node(sb->s_root_inode)->fid, out);
+}
+
+static void v9fs_release(struct vfs_super *sb)
+{
+    struct p9_client *c = sb->s_private;
+
+    c->channel->used = false;
+    p9_disconnect(c);
+    kfree(c, sizeof(*c));
+    kfree(sb, sizeof(*sb));
+}
+
+static const struct super_ops v9fs_super_ops = {
+    .statfs = v9fs_statfs,
+    .release = v9fs_release,
+};
+
+/* The source is the tag of the server. */
+static int v9fs_mount(const struct vfs_source *source, struct vfs_super **out)
+{
+    struct p9_channel *ch = p9_channel_find(source->name);
     struct p9_client *c;
     struct vfs_super *sb;
-    struct vfs_mount *mnt;
     struct vfs_inode *root = NULL;
     struct p9_qid qid;
     u32 fid;
     int rc = -ENOMEM;
 
-    (void)fs;
     if (!ch)
         return -ENODEV;
     if (ch->used)
         return -EBUSY;
     c = kmalloc_zeroed(sizeof(*c));
     sb = kmalloc_zeroed(sizeof(*sb));
-    mnt = kmalloc_zeroed(sizeof(*mnt));
-    if (!c || !sb || !mnt)
+    if (!c || !sb)
         goto fail;
     sb->s_magic = V9FS_MAGIC;
     sb->s_name = "9p";
     sb->s_private = c;
+    sb->s_ops = &v9fs_super_ops;
     sb->s_flags = VFS_SHARED;
     sb->s_blocksize = PAGE_SIZE;
     list_init(&sb->s_inodes);
@@ -41,24 +59,17 @@ static int v9fs_mount(struct fs_type *fs, const char *devname, struct vfs_mount 
     rc = p9_connect(c, ch, &fid, &qid);
     if (rc == 0)
         rc = v9fs_iget(sb, fid, &qid, &root);
-    if (rc == 0) {
-        mnt->mnt_root = vfs_dentry_create(root, "/", NULL);
-        rc = mnt->mnt_root ? 0 : -ENOMEM;
-    }
     if (rc < 0) {
-        vfs_inode_put(root);
         p9_disconnect(c);
         klog(KLOG_ERROR, "%s: could not mount: %d", ch->tag, rc);
         goto fail;
     }
     sb->s_root_inode = root;
-    mnt->mnt_sb = sb;
     ch->used = true;
-    *out = mnt;
+    *out = sb;
     return 0;
 
 fail:
-    kfree(mnt, sizeof(*mnt));
     kfree(sb, sizeof(*sb));
     kfree(c, sizeof(*c));
     return rc;
@@ -76,9 +87,9 @@ void vfs_mount_shares(void)
             continue;           /* it is the root */
         ksnprintf(target, sizeof(target), "/%s", ch->tag);
         rc = strchr(ch->tag, '/') || !strcmp(ch->tag, ".") || !strcmp(ch->tag, "..")
-             ? -EINVAL : vfs_mkdir(target, 0755);
+             ? -EINVAL : vfs_mkdir(NULL, target, 0755);
         if (rc == 0 || rc == -EEXIST)
-            rc = vfs_mount("9p", ch->tag, target, 0);
+            rc = vfs_mount(ch->tag, target, "9p", 0, "");
         if (rc < 0)
             klog(KLOG_ERROR, "could not mount \"%s\" at %s: %d", ch->tag, target, rc);
     }

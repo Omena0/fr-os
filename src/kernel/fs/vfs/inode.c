@@ -74,14 +74,19 @@ void vfs_touch(struct vfs_inode *in)
  * read into a write, so it is done if the last access was before the last change,
  * which is what programs look at, or a day ago. Under vfs_lock().
  */
-void vfs_accessed(struct vfs_inode *in)
+void vfs_accessed(const struct vfs_path *path)
 {
+    struct vfs_inode *in = path->dentry->d_inode;
+    u32 flags = path->mnt->mnt_flags;
     u64 now = ktime_realtime_ns();
 
-    if (in->i_sb->s_flags & (VFS_RDONLY | VFS_SHARED))
-        return;                 /* the other side does it, if it is shared */
+    if (vfs_may_write(path) < 0 || (flags & MS_NOATIME) ||
+        ((flags & MS_NODIRATIME) && vfs_is_dir(in)))
+        return;
+    if (in->i_sb->s_flags & VFS_SHARED)
+        return;                 /* the other side does it */
     if (in->atime > in->mtime && in->atime > in->ctime &&
-        now - in->atime < ATIME_MAX_AGE_NS)
+        now - in->atime < ATIME_MAX_AGE_NS && !(flags & MS_STRICTATIME))
         return;
     in->atime = now;
     /* The read itself has worked, and a lost access time is not worth failing it. */
@@ -121,6 +126,7 @@ void vfs_stat_inode(struct vfs_inode *in, struct kstat *st)
     st->uid = in->uid;
     st->gid = in->gid;
     st->rdev = in->rdev;
+    st->dev = in->i_sb->s_dev_id;
     st->atime_sec = (s64)(in->atime / NSEC_PER_SEC);
     st->atime_nsec = in->atime % NSEC_PER_SEC;
     st->mtime_sec = (s64)(in->mtime / NSEC_PER_SEC);
@@ -128,17 +134,6 @@ void vfs_stat_inode(struct vfs_inode *in, struct kstat *st)
     st->ctime_sec = (s64)(in->ctime / NSEC_PER_SEC);
     st->ctime_nsec = in->ctime % NSEC_PER_SEC;
     vfs_unlock();
-}
-
-/* Refuse a mutating operation when the target's superblock is mounted
- * read-only: POSIX reports EROFS, not EACCES, for a read-only mount. */
-int vfs_may_write(struct vfs_inode *in)
-{
-    if (!in || !in->i_sb)
-        return -ENXIO;
-    if (in->i_sb->s_flags & VFS_RDONLY)
-        return -EROFS;
-    return 0;
 }
 
 /* A driver without fsync has no storage behind it, so there is nothing to do. */
@@ -156,10 +151,8 @@ int vfs_fsync_inode(struct vfs_inode *in)
 
 int vfs_truncate_inode(struct vfs_inode *in, u64 size)
 {
-    int rc = vfs_may_write(in);
+    int rc;
 
-    if (rc < 0)
-        return rc;
     if (vfs_is_dir(in))
         return -EISDIR;
     if ((in->mode & VFS_IFMT) != VFS_IFREG)
@@ -174,10 +167,8 @@ int vfs_truncate_inode(struct vfs_inode *in, u64 size)
 
 int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len)
 {
-    int rc = vfs_may_write(in);
+    int rc;
 
-    if (rc < 0)
-        return rc;
     if ((in->mode & VFS_IFMT) != VFS_IFREG)
         return vfs_is_dir(in) ? -EISDIR : -ENODEV;
     if (!in->i_ops->fallocate)
@@ -188,9 +179,10 @@ int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len)
     return rc;
 }
 
-int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr)
+int vfs_setattr(const struct vfs_path *path, const struct vfs_attr *attr)
 {
-    int rc = vfs_may_write(in);
+    struct vfs_inode *in = path->dentry->d_inode;
+    int rc = vfs_may_write(path);
 
     /* A request to change nothing does not even change the ctime. */
     if (rc < 0 || !attr->valid)

@@ -22,6 +22,7 @@
 #include <console.h>
 #include <drivers/serial.h>
 #include <drivers/block/block_drivers.h>
+#include <block.h>
 #include <p9_channel.h>
 #include <pci.h>
 #include <vfs.h>
@@ -449,6 +450,7 @@ void kmain(uint64_t bootinfo_phys)
     vfs_init_devfs();
     mem_devices_init();
     tty_devices_init();
+    block_nodes_init();
     vfs_mount_root();
     vfs_mount_shares();
 

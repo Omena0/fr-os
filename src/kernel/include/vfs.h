@@ -6,11 +6,10 @@
  * into the tree. The syscalls (open, stat, mkdir, ...) talk only to the VFS;
  * each filesystem driver fills in the inode and file operation tables.
  *
- * Mount model: a mountpoint dentry (DCACHE_MOUNTED) owns a list of mounts whose
- * mnt_mountpoint is that dentry. Path lookup crosses downward from the
- * mountpoint to the mount's root on entry, and ".." at a mount root jumps back
- * to the mountpoint and continues upward there. A mount root has no parent
- * dentry, so each driver's tree stays self-contained.
+ * Mount model: a mount shows a filesystem, or a directory of it, at a path in another
+ * mount. So places are given as struct vfs_path, a mount and a dentry. Path lookup
+ * crosses from a path with something mounted on it to the root of that mount, and ".."
+ * at such a root goes back. The same dentry can be seen in several mounts.
  *
  * The dentry tree is the cache: names resolved by inode_ops.lookup are hung
  * under the parent dentry's d_subdirs and reused. Symlinks are followed during
@@ -26,6 +25,8 @@
 #include <list.h>
 #include <spinlock.h>
 #include <process.h>
+#include <vfs_path.h>
+#include <uapi/mount.h>
 
 #define VFS_NAME_MAX    255
 #define VFS_PATH_MAX    4096
@@ -35,19 +36,20 @@
 #define VFS_IFMT  0170000
 #define VFS_IFCHR 0020000
 #define VFS_IFDIR 0040000
+#define VFS_IFBLK 0060000
 #define VFS_IFREG 0100000
 #define VFS_IFLNK 0120000
 
 /* Flags of a mounted filesystem. */
-#define VFS_RDONLY 0x0001u
+#define VFS_RDONLY 0x0001u               /* the same as MS_RDONLY */
 /* Somebody else changes it too. So every name is looked up by the driver, each time, and
  * an inode is dropped with its last user. */
 #define VFS_SHARED 0x0002u
 
 struct vfs_inode;
 struct vfs_dentry;
-struct vfs_mount;
 struct vfs_super;
+struct block_device;
 
 /*
  * Inode operations, always called under vfs_lock().
@@ -147,20 +149,24 @@ struct vfs_dentry {
     struct vfs_super *d_sb;
     struct list_head d_child;     /* sibling link in parent->d_subdirs */
     struct list_head d_subdirs;   /* children of this directory */
-    struct list_head d_mounts;    /* mounts grafted onto this dentry */
+    struct list_head d_mounts;    /* what is mounted on it, in any mount */
     u32 d_flags;
     refcount_t d_refs;
 };
-#define DCACHE_MOUNTED 0x0001u
+#define DCACHE_MOUNTED 0x0001u    /* d_mounts is not empty */
 
 struct vfs_mount {
     struct vfs_super *mnt_sb;
-    struct vfs_dentry *mnt_root;       /* root dentry of the mounted tree */
-    struct vfs_dentry *mnt_mountpoint; /* dentry in the parent fs */
-    struct list_head mnt_child;        /* on the mountpoint's d_mounts */
-    u32 mnt_flags;
-    char mnt_devname[64];
-    struct list_head mnt_global;       /* on the global mount list */
+    struct vfs_dentry *mnt_root;    /* what it shows: a directory of mnt_sb */
+    struct vfs_path mnt_on;         /* where; none for the root and after MNT_DETACH */
+    struct list_head mnt_child;     /* on the d_mounts of mnt_on.dentry */
+    struct list_head mnt_list;      /* of all mounts, each after the one it is on */
+    struct vfs_mount *mnt_copy;     /* while a tree of mounts is copied */
+    u32 mnt_refs;       /* paths in it, mounts on it, and 1 while it is in the tree */
+    u32 mnt_writers;    /* files that are open for writing */
+    u32 mnt_flags;      /* MS_* that say how it can be used */
+    u32 mnt_id;
+    char *mnt_source;   /* what mount(2) was given, for people to read */
 };
 
 /* Optional operations of a mounted filesystem, called under vfs_lock(). */
@@ -170,29 +176,52 @@ struct super_ops {
     /* The machine is about to be turned off: write everything, and leave nothing to
      * recover or check. The filesystem is read-only afterwards. */
     int (*stop)(struct vfs_super *sb);
+    /* Change between reading and writing. Without this, only the flag changes. */
+    int (*remount)(struct vfs_super *sb, bool read_only);
+    /* Fill in what is known of f_blocks to f_ffree, which are 0. */
+    int (*statfs)(struct vfs_super *sb, struct statfs *out);
+    /* Free `sb` and everything behind it. Nobody uses it or its inodes any more, and
+     * stop() was called. */
+    void (*release)(struct vfs_super *sb);
 };
 
 struct vfs_super {
     u32 s_magic;
     u32 s_flags;          /* VFS_RDONLY, VFS_SHARED */
     u32 s_blocksize;
-    struct vfs_inode *s_root_inode;
+    struct vfs_inode *s_root_inode;     /* referenced, as is s_root */
+    struct vfs_dentry *s_root;          /* set by the VFS */
     struct list_head s_inodes;
+    struct list_head s_list;            /* of all superblocks */
+    struct block_device *s_dev;         /* or NULL */
+    u32 s_dev_id;                       /* for st_dev */
+    u32 s_mounts;                       /* goes with the last one */
+    u32 s_writers;                      /* the sum of mnt_writers */
     void *s_private;      /* driver-private superblock state */
     const char *s_name;
     const struct super_ops *s_ops;      /* NULL without any */
 };
 
-/* Driver registration. */
+/* What a filesystem is made from. */
+struct vfs_source {
+    const char *name;           /* never NULL. What it means is up to the driver */
+    struct block_device *dev;   /* with VFS_ON_DEVICE */
+    bool read_only;             /* do not write to the device */
+    const char *data;           /* options, separated by commas; never NULL */
+};
+
+/* A kind of filesystem. */
 struct fs_type {
     const char *name;
-    /* Build a superblock for `devname` ("" for the first device that has this
-     * filesystem, or for RAM drivers) and hang its root dentry off *mount. Returns 0
-     * or -errno, which is -ENODEV if there is no such device. */
-    int (*mount)(struct fs_type *fs, const char *devname,
-                 struct vfs_mount **mount);
+    u32 flags;
+    /* Open it: a new superblock in *out, with s_root_inode. Returns -EINVAL, without a
+     * message, if the device has something else on it. A driver that has one tree for
+     * everybody returns the same superblock each time, and holds on to it by counting
+     * itself in s_mounts. */
+    int (*mount)(const struct vfs_source *source, struct vfs_super **out);
     struct list_head list;
 };
+#define VFS_ON_DEVICE 0x0001u   /* needs a block device */
 
 /* Called early in main(); registers a filesystem driver. */
 void vfs_init_ext4(void);
@@ -202,11 +231,14 @@ void vfs_init_9p(void);
 
 /* ------------------------------------------------------------ VFS API ----- */
 
-struct vfs_mount *vfs_root_mount(void);
-
 int vfs_register_type(struct fs_type *fs);
-int vfs_mount(const char *fstype, const char *devname, const char *target,
-              u32 flags);
+
+/* mount(2) and umount2(2), for the kernel too. `source` can be "". */
+int vfs_mount(const char *source, const char *target, const char *fstype, u32 flags,
+              const char *data);
+int vfs_umount(const char *target, u32 flags);
+int vfs_statfs(const struct vfs_path *path, struct statfs *out);
+
 int vfs_mount_root(void);   /* a disk at /, RAM fs at /tmp, devices at /dev */
 void vfs_mount_shares(void);    /* what 9P servers offer, each at / and its tag */
 bool vfs_mounted(void);
@@ -215,19 +247,23 @@ bool vfs_mounted(void);
 void vfs_lock(void);
 void vfs_unlock(void);
 
-/* Walk `path` from the task cwd (or `base`, which is ref'd by the caller).
- * Returns a new-referenced dentry or an errno. */
-int vfs_path_lookup(const char *path, struct vfs_dentry *base,
-                    struct vfs_dentry **out);
-int vfs_path_lookup_nofollow(const char *path, struct vfs_dentry *base,
-                             struct vfs_dentry **out);
-int vfs_dirfd_base(int dirfd, struct vfs_dentry **base);
-int vfs_d_path(const struct vfs_dentry *d, char *buf, size_t size);
+/*
+ * Paths. `base` is where a relative path begins; NULL, or one without a dentry, is the
+ * working directory of the task. What these return in *out is referenced.
+ */
+int vfs_lookup(const struct vfs_path *base, const char *path, bool follow,
+               struct vfs_path *out);   /* follow: a link as the last component too */
+/* The base for a system call with a directory descriptor, which can be AT_FDCWD. */
+int vfs_dirfd_path(int dirfd, struct vfs_path *out);
+int vfs_d_path(const struct vfs_path *path, char *buf, size_t size);
+struct vfs_path vfs_path_get(const struct vfs_path *path);
+void vfs_path_put(struct vfs_path *path);       /* and clear it */
 
-struct vfs_dentry *vfs_cwd(void);
-int vfs_set_cwd(const char *path);
-int vfs_set_cwd_dentry(struct vfs_dentry *d);   /* takes a reference */
+int vfs_set_cwd(const struct vfs_path *path);
 int vfs_getcwd(char *buf, size_t size);
+
+/* -EROFS if the filesystem or the mount is read-only. */
+int vfs_may_write(const struct vfs_path *path);
 
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb);
 struct vfs_inode *vfs_inode_get(struct vfs_inode *in);
@@ -235,10 +271,9 @@ void vfs_inode_put(struct vfs_inode *in);
 struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d);
 void vfs_dentry_put(struct vfs_dentry *d);
 
-int vfs_open_dentry(struct vfs_dentry *d, u32 flags, struct file **out);
+int vfs_open_path(const struct vfs_path *path, u32 flags, struct file **out);
 bool vfs_file_is_fs(const struct file *f);
 struct vfs_inode *vfs_file_inode(const struct file *f);
-int vfs_file_release(struct file *f);
 
 /* Shared file-level ops: dispatch through the inode's i_ops. Every driver
  * points its inodes' i_fops at this table. */
@@ -246,27 +281,27 @@ extern const struct file_ops vfs_file_ops;
 struct vfs_dentry *vfs_dentry_create(struct vfs_inode *in, const char *name,
                                      struct vfs_dentry *parent);
 
-int vfs_mkdir(const char *path, u32 mode);
-int vfs_mkdir_base(struct vfs_dentry *base, const char *path, u32 mode);
-int vfs_unlink(const char *path);
-int vfs_unlink_base(struct vfs_dentry *base, const char *path);
-int vfs_rmdir(const char *path);
-int vfs_rmdir_base(struct vfs_dentry *base, const char *path);
-int vfs_rename(const char *oldpath, const char *newpath);
-int vfs_rename_base(struct vfs_dentry *obase, struct vfs_dentry *nbase,
-                    const char *oldpath, const char *newpath);
-int vfs_symlink(const char *target, const char *linkpath);
-int vfs_link(const char *oldpath, const char *newpath);
-int vfs_readlink(const char *path, char *buf, size_t size);
+/* Changes to names. */
+int vfs_create(const struct vfs_path *base, const char *path, u32 mode,
+               struct vfs_path *out);
+int vfs_mkdir(const struct vfs_path *base, const char *path, u32 mode);
+int vfs_symlink(const char *target, const struct vfs_path *base, const char *path);
+int vfs_link(const struct vfs_path *obase, const char *oldpath,
+             const struct vfs_path *nbase, const char *newpath);
+int vfs_unlink(const struct vfs_path *base, const char *path);
+int vfs_rmdir(const struct vfs_path *base, const char *path);
+int vfs_rename(const struct vfs_path *obase, const char *oldpath,
+               const struct vfs_path *nbase, const char *newpath);
+int vfs_readlink(const struct vfs_path *path, char *buf, size_t size);
+
+/* Files. The caller has made sure that writing is allowed, except for those with a path. */
 int vfs_fsync_inode(struct vfs_inode *in);
 void vfs_sync(void);
 void vfs_stop(void);            /* before the machine is turned off */
 void vfs_start_writeback(void);  /* once there are tasks */
 int vfs_truncate_inode(struct vfs_inode *in, u64 size);
 int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len);
-int vfs_truncate_path(const char *path, u64 size);
-int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr);
-int vfs_setattr_path(const char *path, const struct vfs_attr *attr);
+int vfs_setattr(const struct vfs_path *path, const struct vfs_attr *attr);
 void vfs_stat_inode(struct vfs_inode *in, struct kstat *st);
 u64 vfs_inode_size(struct vfs_inode *in);       /* what it is now */
 
@@ -274,13 +309,10 @@ u64 vfs_inode_size(struct vfs_inode *in);       /* what it is now */
  * Set the times to now, in memory. A driver calls these before it stores an inode:
  * vfs_touch() when the contents have changed, or the names in a directory, and
  * vfs_touch_ctime() when only the inode itself has, such as its link count. The VFS
- * takes care of reads and of vfs_setattr_inode().
+ * takes care of reads and of vfs_setattr().
  */
 void vfs_touch(struct vfs_inode *in);
 void vfs_touch_ctime(struct vfs_inode *in);
-int vfs_read_all_path(const char *path, void **buf, size_t *size);
-/* Returns the new file in *out, with a reference. */
-int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode,
-                   struct vfs_dentry **out);
+int vfs_read_all(struct vfs_inode *in, void **buf, size_t *size);
 
 #endif /* VFS_H */

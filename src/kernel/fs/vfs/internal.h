@@ -7,7 +7,8 @@
 
 #include <vfs.h>
 
-extern struct list_head vfs_mounts_global;
+extern struct list_head vfs_mounts;      /* each after the one it is on */
+extern struct list_head vfs_supers;
 extern struct vfs_mount *vfs_root;
 
 static inline bool vfs_is_dir(const struct vfs_inode *in)
@@ -19,22 +20,25 @@ static inline bool vfs_is_dir(const struct vfs_inode *in)
 struct fs_type *vfs_find_type(const char *name);
 
 /* inode.c */
-void vfs_accessed(struct vfs_inode *in);
+void vfs_accessed(const struct vfs_path *path);
 void vfs_refresh(struct vfs_inode *in);
-int vfs_may_write(struct vfs_inode *in);
 
 /* dentry.c */
 int vfs_child(struct vfs_dentry *dir, const char *name, struct vfs_dentry **out);
 void vfs_d_drop(struct vfs_dentry *d);
+void vfs_d_drop_tree(struct vfs_dentry *top);
 void vfs_d_move(struct vfs_dentry *d, struct vfs_dentry *parent, const char *name);
 
 /* mount.c */
-struct vfs_mount *vfs_mount_at_root(const struct vfs_dentry *d);
-struct vfs_dentry *vfs_follow_mount(struct vfs_dentry *d);
+int vfs_super_open(struct fs_type *fs, const struct vfs_source *source,
+                   struct vfs_super **out);
+struct vfs_mount *vfs_mount_create(struct vfs_super *sb, struct vfs_dentry *root,
+                                   u32 flags, const char *source);
+/* If something is mounted at `path`, go on to its root. */
+void vfs_follow_mounts(struct vfs_path *path);
 
-/* path.c */
-int vfs_walk(const char *path, struct vfs_dentry *base, struct vfs_dentry **out,
-             bool follow_final);
-struct vfs_dentry *vfs_task_cwd_base(void);
+/* path.c: what vfs_lookup() does. */
+int vfs_walk(const struct vfs_path *base, const char *path, bool follow_final,
+             struct vfs_path *out);
 
 #endif /* VFS_INTERNAL_H */

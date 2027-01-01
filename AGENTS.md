@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -127,6 +127,7 @@ you claim a kernel change works, run it and read the output.
   disk driver: 20 s with KVM. It is not in `make check`; CI runs a smaller one.
 - `make shell-smoke` types at the shell prompt over the serial port and checks job
   control. `tests/shell_smoke.py` is the place for tests that need the real shell.
+- `DISKS=a.img:b.img` gives `run.sh` more disks; `tests/mount_disks.py` uses it.
 - `python3 tests/boot_smoke.py --self-test` tests the boot-log classifier.
 - `make frscript-smoke` builds `examples/fr-os/hello.fr` with the frscript
   compiler (a separate checkout, `FRSCRIPT_DIR`, default `../frscript`), checks

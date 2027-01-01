@@ -15,7 +15,8 @@
 
 #define DEVFS_MAGIC 0x53564544u         /* "DEVS" */
 
-enum { DT_CHR = 2, DT_DIR = 4 };
+/* d_type is the type in the mode, moved down. */
+#define DT_SHIFT 12
 
 struct devfs_node {
     char name[32];
@@ -64,7 +65,7 @@ static int devfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
         out->d_ino = node->inode->ino;
         out->d_off = (s64)index;
         out->d_reclen = (u16)(sizeof(*out) + len);
-        out->d_type = node->open ? DT_CHR : DT_DIR;
+        out->d_type = (u8)((node->inode->mode & VFS_IFMT) >> DT_SHIFT);
         out->d_namlen = (u8)len;
         memcpy(out->d_name, node->name, len + 1);
         *pos = index;
@@ -131,14 +132,13 @@ struct devfs_node *devfs_mkdir(const char *name)
     return node_create(devfs_root, name, VFS_IFDIR | 0755, &devfs_dir_ops);
 }
 
-struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
-                             u32 rdev, devfs_open_fn open, void *data)
+static struct devfs_node *device_add(struct devfs_node *dir, const char *name, u32 mode,
+                                     u32 rdev, devfs_open_fn open, void *data)
 {
     struct devfs_node *node;
 
     vfs_lock();
-    node = node_create(dir ? dir : devfs_root, name, VFS_IFCHR | perm,
-                       &devfs_device_ops);
+    node = node_create(dir ? dir : devfs_root, name, mode, &devfs_device_ops);
     if (node) {
         node->inode->rdev = rdev;
         node->open = open;
@@ -146,6 +146,18 @@ struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
     }
     vfs_unlock();
     return node;
+}
+
+struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
+                             u32 rdev, devfs_open_fn open, void *data)
+{
+    return device_add(dir, name, VFS_IFCHR | perm, rdev, open, data);
+}
+
+struct devfs_node *devfs_add_block(const char *name, u32 perm, u32 rdev,
+                                   devfs_open_fn open, void *data)
+{
+    return device_add(NULL, name, VFS_IFBLK | perm, rdev, open, data);
 }
 
 void devfs_remove(struct devfs_node *node)
@@ -161,22 +173,10 @@ void devfs_remove(struct devfs_node *node)
 
 /* ------------------------------------------------------------- mounting ------ */
 
-static int devfs_mount(struct fs_type *fs, const char *devname,
-                       struct vfs_mount **out)
+static int devfs_mount(const struct vfs_source *source, struct vfs_super **out)
 {
-    struct vfs_mount *mnt = kmalloc_zeroed(sizeof(*mnt));
-
-    (void)fs;
-    (void)devname;
-    if (!mnt)
-        return -ENOMEM;
-    mnt->mnt_sb = &devfs_super;
-    mnt->mnt_root = vfs_dentry_create(devfs_root->inode, "/", NULL);
-    if (!mnt->mnt_root) {
-        kfree(mnt, sizeof(*mnt));
-        return -ENOMEM;
-    }
-    *out = mnt;
+    (void)source;
+    *out = &devfs_super;
     return 0;
 }
 
@@ -195,5 +195,6 @@ void vfs_init_devfs(void)
     if (!devfs_root)
         panic("devfs: no memory for the root");
     devfs_super.s_root_inode = devfs_root->inode;
+    devfs_super.s_mounts = 1;           /* it stays when nobody has it mounted */
     vfs_register_type(&devfs_type);
 }

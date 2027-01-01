@@ -1,5 +1,5 @@
 /*
- * names.c - creating, removing and renaming, and changes to what a path names.
+ * names.c - creating, removing and renaming.
  */
 #include <kstring.h>
 #include <uapi/errno.h>
@@ -8,11 +8,9 @@
 /* Resolve everything before the last component of `path`, which must be a live
  * directory, and copy that component to `name`. Trailing slashes are ignored;
  * for "/" the name is empty. Returns a new reference in *parent. */
-static int vfs_lookup_parent(struct vfs_dentry *base, const char *path,
-                             struct vfs_dentry **parent,
-                             char name[VFS_NAME_MAX + 1])
+static int lookup_parent(const struct vfs_path *base, const char *path,
+                         struct vfs_path *parent, char name[VFS_NAME_MAX + 1])
 {
-    struct vfs_dentry *pd = NULL;
     size_t end, start;
     int rc;
 
@@ -28,7 +26,7 @@ static int vfs_lookup_parent(struct vfs_dentry *base, const char *path,
         return -ENAMETOOLONG;
 
     if (start == 0) {
-        rc = vfs_walk(*path == '/' ? "/" : ".", base, &pd, true);
+        rc = vfs_walk(base, *path == '/' ? "/" : ".", true, parent);
     } else {
         char *dir = kmalloc(start + 1);
 
@@ -36,28 +34,25 @@ static int vfs_lookup_parent(struct vfs_dentry *base, const char *path,
             return -ENOMEM;
         memcpy(dir, path, start);
         dir[start] = '\0';
-        rc = vfs_walk(dir, base, &pd, true);
+        rc = vfs_walk(base, dir, true, parent);
         kfree(dir, start + 1);
     }
     if (rc < 0)
         return rc;
-    if (!vfs_is_dir(pd->d_inode))
+    if (!vfs_is_dir(parent->dentry->d_inode))
         rc = -ENOTDIR;
-    else if (!pd->d_inode->nlink)
+    else if (!parent->dentry->d_inode->nlink)
         rc = -ENOENT;               /* removed, but still somebody's cwd */
-    if (rc < 0) {
-        vfs_dentry_put(pd);
-        return rc;
-    }
+    if (rc < 0)
+        vfs_path_put(parent);
     memcpy(name, path + start, end - start);
     name[end - start] = '\0';
-    *parent = pd;
-    return 0;
+    return rc;
 }
 
 /* "", "." and ".." name a directory that exists but is not an entry that can be
  * created, removed or renamed. */
-static bool vfs_name_special(const char *name)
+static bool is_special(const char *name)
 {
     return !*name || !strcmp(name, ".") || !strcmp(name, "..");
 }
@@ -66,154 +61,151 @@ static bool vfs_name_special(const char *name)
  * Prepare to add `path`: *parent is its writable directory (referenced) and
  * `name` its new entry, which does not exist yet.
  */
-static int vfs_prepare_new(struct vfs_dentry *base, const char *path,
-                           struct vfs_dentry **parent,
-                           char name[VFS_NAME_MAX + 1])
+static int prepare_new(const struct vfs_path *base, const char *path,
+                       struct vfs_path *parent, char name[VFS_NAME_MAX + 1])
 {
-    struct vfs_dentry *pd, *old = NULL;
-    int rc = vfs_lookup_parent(base, path, &pd, name);
+    struct vfs_dentry *old = NULL;
+    int rc = lookup_parent(base, path, parent, name);
 
     if (rc < 0)
         return rc;
-    rc = vfs_name_special(name) ? -EEXIST : vfs_child(pd, name, &old);
+    rc = is_special(name) ? -EEXIST : vfs_child(parent->dentry, name, &old);
     if (rc == 0) {
         vfs_dentry_put(old);
         rc = -EEXIST;
     } else if (rc == -ENOENT) {
-        rc = vfs_may_write(pd->d_inode);
+        rc = vfs_may_write(parent);
     }
-    if (rc < 0) {
-        vfs_dentry_put(pd);
-        return rc;
-    }
-    *parent = pd;
-    return 0;
+    if (rc < 0)
+        vfs_path_put(parent);
+    return rc;
 }
 
-int vfs_mkdir(const char *path, u32 mode)
-{
-    return vfs_mkdir_base(vfs_task_cwd_base(), path, mode);
-}
-
-int vfs_mkdir_base(struct vfs_dentry *base, const char *path, u32 mode)
+int vfs_mkdir(const struct vfs_path *base, const char *path, u32 mode)
 {
     char name[VFS_NAME_MAX + 1];
-    struct vfs_dentry *pd;
+    struct vfs_path parent;
     int rc;
 
     vfs_lock();
-    rc = vfs_prepare_new(base, path, &pd, name);
+    rc = prepare_new(base, path, &parent, name);
     if (rc == 0) {
-        struct vfs_inode *dir = pd->d_inode;
+        struct vfs_inode *dir = parent.dentry->d_inode;
 
         rc = dir->i_ops->mkdir ? dir->i_ops->mkdir(dir, name, mode) : -EACCES;
-        vfs_dentry_put(pd);
+        vfs_path_put(&parent);
     }
     vfs_unlock();
     return rc;
 }
 
-int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode,
-                   struct vfs_dentry **out)
+/* Create a file, and return it in *out with a reference. */
+int vfs_create(const struct vfs_path *base, const char *path, u32 mode,
+               struct vfs_path *out)
 {
     char name[VFS_NAME_MAX + 1];
-    struct vfs_dentry *pd;
+    struct vfs_path parent;
     int rc;
 
     if (path && *path && path[strlen(path) - 1] == '/')
         return -EISDIR;
     vfs_lock();
-    rc = vfs_prepare_new(base, path, &pd, name);
+    rc = prepare_new(base, path, &parent, name);
     if (rc == 0) {
-        struct vfs_inode *dir = pd->d_inode;
+        struct vfs_inode *dir = parent.dentry->d_inode;
         struct vfs_inode *in = NULL;
+        struct vfs_dentry *d;
 
-        rc = dir->i_ops->create ? dir->i_ops->create(dir, name, mode, &in)
-                                : -EACCES;
+        rc = dir->i_ops->create ? dir->i_ops->create(dir, name, mode, &in) : -EACCES;
         /* While `in` is held, the driver finds it again with all that it has. */
         if (rc == 0)
-            rc = vfs_child(pd, name, out);
+            rc = vfs_child(parent.dentry, name, &d);
+        if (rc == 0) {
+            *out = (struct vfs_path){ parent.mnt, d };
+            *out = vfs_path_get(out);
+            vfs_dentry_put(d);
+        }
         vfs_inode_put(in);
-        vfs_dentry_put(pd);
+        vfs_path_put(&parent);
     }
     vfs_unlock();
     return rc;
 }
 
-int vfs_symlink(const char *target, const char *linkpath)
+int vfs_symlink(const char *target, const struct vfs_path *base, const char *path)
 {
     char name[VFS_NAME_MAX + 1];
-    struct vfs_dentry *pd;
+    struct vfs_path parent;
     int rc;
 
     if (!*target)
         return -ENOENT;
     vfs_lock();
-    rc = vfs_prepare_new(vfs_task_cwd_base(), linkpath, &pd, name);
+    rc = prepare_new(base, path, &parent, name);
     if (rc == 0) {
-        struct vfs_inode *dir = pd->d_inode;
+        struct vfs_inode *dir = parent.dentry->d_inode;
 
-        rc = dir->i_ops->symlink ? dir->i_ops->symlink(dir, name, target)
-                                 : -EACCES;
-        vfs_dentry_put(pd);
+        rc = dir->i_ops->symlink ? dir->i_ops->symlink(dir, name, target) : -EACCES;
+        vfs_path_put(&parent);
     }
     vfs_unlock();
     return rc;
 }
 
-/* link(2): create a new directory entry `newpath` that shares the inode of
- * `oldpath`. The old path is resolved (following symlinks, like POSIX); the
- * new entry goes through the new parent's driver. */
-int vfs_link(const char *oldpath, const char *newpath)
+/* link(2): another name for the file at `oldpath`. Links are followed, as POSIX
+ * allows. Both names have to be in the same mount, as for rename. */
+int vfs_link(const struct vfs_path *obase, const char *oldpath,
+             const struct vfs_path *nbase, const char *newpath)
 {
     char name[VFS_NAME_MAX + 1];
-    struct vfs_dentry *src = NULL, *pd = NULL;
+    struct vfs_path src = { 0 }, parent = { 0 };
+    struct vfs_inode *dir;
     int rc;
 
     vfs_lock();
-    rc = vfs_walk(oldpath, vfs_task_cwd_base(), &src, true);
+    rc = vfs_walk(obase, oldpath, true, &src);
+    if (rc == 0)
+        rc = prepare_new(nbase, newpath, &parent, name);
     if (rc < 0)
         goto out;
-    rc = vfs_prepare_new(vfs_task_cwd_base(), newpath, &pd, name);
-    if (rc < 0)
-        goto out;
-    if (vfs_is_dir(src->d_inode))
+    dir = parent.dentry->d_inode;
+    if (vfs_is_dir(src.dentry->d_inode))
         rc = -EPERM;
-    else if (src->d_sb != pd->d_sb)
+    else if (src.mnt != parent.mnt)
         rc = -EXDEV;
-    else if (!pd->d_inode->i_ops->link)
+    else if (!dir->i_ops->link)
         rc = -EACCES;
     else
-        rc = pd->d_inode->i_ops->link(pd->d_inode, name, src->d_inode);
+        rc = dir->i_ops->link(dir, name, src.dentry->d_inode);
 out:
-    vfs_dentry_put(pd);
-    vfs_dentry_put(src);
+    vfs_path_put(&parent);
+    vfs_path_put(&src);
     vfs_unlock();
     return rc;
 }
 
-static int vfs_remove(struct vfs_dentry *base, const char *path, bool want_dir)
+static int remove_name(const struct vfs_path *base, const char *path, bool want_dir)
 {
     char name[VFS_NAME_MAX + 1];
-    struct vfs_dentry *pd = NULL, *d = NULL;
-    const struct inode_ops *ops;
+    struct vfs_path parent = { 0 };
+    struct vfs_dentry *d = NULL;
+    struct vfs_inode *dir;
     int rc;
 
     vfs_lock();
-    rc = vfs_lookup_parent(base, path, &pd, name);
+    rc = lookup_parent(base, path, &parent, name);
     if (rc < 0)
         goto out;
-    if (vfs_name_special(name)) {
+    if (is_special(name)) {
         rc = !want_dir ? -EISDIR
            : !*name    ? -EBUSY
            : name[1]   ? -ENOTEMPTY    /* ".." holds at least this directory */
            : -EINVAL;
         goto out;
     }
-    rc = vfs_child(pd, name, &d);
-    if (rc < 0)
-        goto out;
-    rc = vfs_may_write(pd->d_inode);
+    rc = vfs_child(parent.dentry, name, &d);
+    if (rc == 0)
+        rc = vfs_may_write(&parent);
     if (rc < 0)
         goto out;
     if (d->d_flags & DCACHE_MOUNTED) {
@@ -224,51 +216,34 @@ static int vfs_remove(struct vfs_dentry *base, const char *path, bool want_dir)
         rc = want_dir ? -ENOTDIR : -EISDIR;
         goto out;
     }
-    ops = pd->d_inode->i_ops;
+    dir = parent.dentry->d_inode;
     if (want_dir)
-        rc = ops->rmdir ? ops->rmdir(pd->d_inode, name) : -EACCES;
+        rc = dir->i_ops->rmdir ? dir->i_ops->rmdir(dir, name) : -EACCES;
     else
-        rc = ops->unlink ? ops->unlink(pd->d_inode, name) : -EACCES;
+        rc = dir->i_ops->unlink ? dir->i_ops->unlink(dir, name) : -EACCES;
     if (rc == 0)
         vfs_d_drop(d);
 out:
     vfs_dentry_put(d);
-    vfs_dentry_put(pd);
+    vfs_path_put(&parent);
     vfs_unlock();
     return rc;
 }
 
-int vfs_unlink(const char *path)
+int vfs_unlink(const struct vfs_path *base, const char *path)
 {
-    return vfs_unlink_base(vfs_task_cwd_base(), path);
+    return remove_name(base, path, false);
 }
 
-int vfs_unlink_base(struct vfs_dentry *base, const char *path)
+int vfs_rmdir(const struct vfs_path *base, const char *path)
 {
-    return vfs_remove(base, path, false);
-}
-
-int vfs_rmdir(const char *path)
-{
-    return vfs_rmdir_base(vfs_task_cwd_base(), path);
-}
-
-int vfs_rmdir_base(struct vfs_dentry *base, const char *path)
-{
-    return vfs_remove(base, path, true);
-}
-
-int vfs_rename(const char *oldpath, const char *newpath)
-{
-    return vfs_rename_base(vfs_task_cwd_base(), vfs_task_cwd_base(),
-                           oldpath, newpath);
+    return remove_name(base, path, true);
 }
 
 /* Whether renaming `src` to a name in `dir`, currently `dst` or NULL, is
  * allowed. Returns 0, or -errno. */
-static int vfs_may_rename(const struct vfs_dentry *src,
-                          const struct vfs_dentry *dir,
-                          const struct vfs_dentry *dst)
+static int may_rename(const struct vfs_dentry *src, const struct vfs_dentry *dir,
+                      const struct vfs_dentry *dst)
 {
     if ((src->d_flags | (dst ? dst->d_flags : 0)) & DCACHE_MOUNTED)
         return -EBUSY;
@@ -281,102 +256,68 @@ static int vfs_may_rename(const struct vfs_dentry *src,
     return 0;
 }
 
-int vfs_rename_base(struct vfs_dentry *obase, struct vfs_dentry *nbase,
-                    const char *oldpath, const char *newpath)
+int vfs_rename(const struct vfs_path *obase, const char *oldpath,
+               const struct vfs_path *nbase, const char *newpath)
 {
     char oname[VFS_NAME_MAX + 1], nname[VFS_NAME_MAX + 1];
-    struct vfs_dentry *opd = NULL, *npd = NULL, *src = NULL, *dst = NULL;
+    struct vfs_path from = { 0 }, to = { 0 };
+    struct vfs_dentry *src = NULL, *dst = NULL;
+    struct vfs_inode *dir;
     int rc;
 
     vfs_lock();
-    rc = vfs_lookup_parent(obase, oldpath, &opd, oname);
+    rc = lookup_parent(obase, oldpath, &from, oname);
+    if (rc == 0)
+        rc = lookup_parent(nbase, newpath, &to, nname);
     if (rc < 0)
         goto out;
-    rc = vfs_lookup_parent(nbase, newpath, &npd, nname);
-    if (rc < 0)
-        goto out;
-    if (vfs_name_special(oname) || vfs_name_special(nname)) {
+    if (is_special(oname) || is_special(nname)) {
         rc = -EBUSY;
         goto out;
     }
-    rc = vfs_child(opd, oname, &src);
+    rc = vfs_child(from.dentry, oname, &src);
     if (rc < 0)
         goto out;
-    rc = vfs_child(npd, nname, &dst);
+    rc = vfs_child(to.dentry, nname, &dst);
     if (rc < 0 && rc != -ENOENT)
         goto out;
-    if (opd->d_sb != npd->d_sb) {
-        rc = -EXDEV;
-        goto out;
-    }
-    rc = vfs_may_write(opd->d_inode);
+    rc = from.mnt != to.mnt ? -EXDEV : vfs_may_write(&from);
     if (rc < 0)
         goto out;
     if (dst && dst->d_inode == src->d_inode)
         goto out;                   /* two names for one file: nothing to do */
-    rc = vfs_may_rename(src, npd, dst);
+    rc = may_rename(src, to.dentry, dst);
     if (rc < 0)
         goto out;
-    if (!opd->d_inode->i_ops->rename) {
-        rc = -EACCES;
-        goto out;
-    }
-    rc = opd->d_inode->i_ops->rename(opd->d_inode, oname, npd->d_inode, nname);
+    dir = from.dentry->d_inode;
+    rc = dir->i_ops->rename
+         ? dir->i_ops->rename(dir, oname, to.dentry->d_inode, nname) : -EACCES;
     if (rc == 0) {
         if (dst)
             vfs_d_drop(dst);
-        vfs_d_move(src, npd, nname);
+        vfs_d_move(src, to.dentry, nname);
     }
 out:
     vfs_dentry_put(dst);
     vfs_dentry_put(src);
-    vfs_dentry_put(npd);
-    vfs_dentry_put(opd);
+    vfs_path_put(&to);
+    vfs_path_put(&from);
     vfs_unlock();
     return rc;
 }
 
-int vfs_readlink(const char *path, char *buf, size_t size)
+/* The target of the symbolic link `path`. Returns its length. */
+int vfs_readlink(const struct vfs_path *path, char *buf, size_t size)
 {
-    struct vfs_dentry *d = NULL;
+    struct vfs_inode *in = path->dentry->d_inode;
     int rc;
 
+    if ((in->mode & VFS_IFMT) != VFS_IFLNK)
+        return -EINVAL;
+    if (!in->i_ops->readlink)
+        return -EACCES;
     vfs_lock();
-    rc = vfs_walk(path, vfs_task_cwd_base(), &d, false);
-    if (rc < 0)
-        goto out;
-    if ((d->d_inode->mode & VFS_IFMT) != VFS_IFLNK)
-        rc = -EINVAL;
-    else if (!d->d_inode->i_ops->readlink)
-        rc = -EACCES;
-    else
-        rc = (int)d->d_inode->i_ops->readlink(d->d_inode, buf, size);
-    vfs_dentry_put(d);
-out:
+    rc = (int)in->i_ops->readlink(in, buf, size);
     vfs_unlock();
-    return rc;
-}
-
-int vfs_truncate_path(const char *path, u64 size)
-{
-    struct vfs_dentry *d = NULL;
-    int rc = vfs_path_lookup(path, vfs_task_cwd_base(), &d);
-
-    if (rc < 0)
-        return rc;
-    rc = vfs_truncate_inode(d->d_inode, size);
-    vfs_dentry_put(d);
-    return rc;
-}
-
-int vfs_setattr_path(const char *path, const struct vfs_attr *attr)
-{
-    struct vfs_dentry *d = NULL;
-    int rc = vfs_path_lookup(path, vfs_task_cwd_base(), &d);
-
-    if (rc < 0)
-        return rc;
-    rc = vfs_setattr_inode(d->d_inode, attr);
-    vfs_dentry_put(d);
     return rc;
 }

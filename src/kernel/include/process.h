@@ -19,11 +19,11 @@
 #include <vmm.h>
 #include <uapi/syscall.h>
 #include <uapi/errno.h>
+#include <vfs_path.h>
 
 /* --------------------------------------------------------------- files ------ */
 
 struct task;
-struct vfs_dentry;
 struct poll_table;
 
 struct file_ops {
@@ -35,6 +35,9 @@ struct file_ops {
      * always readable and writable. */
     u32 (*poll)(struct file *f, struct poll_table *table);
     int (*stat)(struct file *f, struct kstat *st);
+    /* Files with a size can be read and written at any position; NULL means ESPIPE. */
+    u64 (*size)(struct file *f);
+    int (*fsync)(struct file *f);       /* NULL means EINVAL */
     /* One directory entry per call; NULL means ENOTDIR. */
     int (*readdir)(struct file *f, struct kdirent *out, size_t cap);
     int (*release)(struct file *f);
@@ -47,7 +50,7 @@ struct file {
     refcount_t refs;
     const struct file_ops *ops;
     void *private;        /* the backing object: console, pipe, inode */
-    struct vfs_dentry *dentry;  /* path this file was opened through (VFS) */
+    struct vfs_path path;  /* of a file in a filesystem: how it was opened */
     struct list_head all_node;   /* on the global open-file list */
     struct list_head watchers;   /* epoll instances that watch it (epoll.c) */
     u32 ino;
@@ -55,6 +58,11 @@ struct file {
 
 /* The most that read(2) and write(2) ask of a file at once. */
 #define IO_CHUNK PAGE_SIZE
+
+static inline bool file_seekable(const struct file *f)
+{
+    return f->ops && f->ops->size;
+}
 
 struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags);
 void file_get(struct file *f);

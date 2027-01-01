@@ -3,6 +3,7 @@
  */
 #include <block.h>
 #include <klog.h>
+#include <uapi/device.h>
 #include <uapi/errno.h>
 
 KLOG_SUBSYSTEM("block");
@@ -31,6 +32,20 @@ int block_device_count(void)
 struct block_device *block_device_at(int index)
 {
     return index >= 0 && index < device_count ? devices[index] : NULL;
+}
+
+u32 block_device_number(const struct block_device *dev)
+{
+    for (int i = 0; i < device_count; i++)
+        if (devices[i] == dev)
+            return DEV_DISK(i);
+    return 0;
+}
+
+struct block_device *block_device_find(u32 number)
+{
+    return DEV_MAJOR(number) == DEV_MAJOR(DEV_DISK(0))
+               ? block_device_at((int)(DEV_MINOR(number) / DEV_DISK_MINORS)) : NULL;
 }
 
 static bool in_range(const struct block_device *dev, u64 lba, u32 count)

@@ -174,6 +174,10 @@
 #define SYS_fallocate    117u
 #define SYS_copy_file_range 118u
 #define SYS_sendfile     119u
+#define SYS_statfs       120u
+#define SYS_fstatfs      121u
+#define SYS_mount        122u
+#define SYS_umount2      123u
 
 /* access(2) mode bits. */
 #define F_OK    0
@@ -445,6 +449,7 @@ struct kstat {
     int64_t  ctime_sec;
     uint64_t ctime_nsec;
     uint64_t rdev;        /* device number (uapi/device.h) of a device */
+    uint64_t dev;         /* device number of the filesystem it is on */
 };
 
 /* Directory entry returned by SYS_getdents. `d_off` is the cookie to pass back

@@ -24,6 +24,9 @@ struct devfs_node *devfs_mkdir(const char *name);
  * number (uapi/device.h). Returns NULL without memory. */
 struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
                              u32 rdev, devfs_open_fn open, void *data);
+/* The same for a block device, in /dev itself. */
+struct devfs_node *devfs_add_block(const char *name, u32 perm, u32 rdev,
+                                   devfs_open_fn open, void *data);
 void devfs_remove(struct devfs_node *node);
 
 /* Register the filesystem and its empty root. Before any device is added. */

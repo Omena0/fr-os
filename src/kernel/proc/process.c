@@ -2070,28 +2070,21 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
      * and remains the fallback for a bare name, which is what the runtime test
      * image relies on when it boots without a filesystem drive.
      */
-    if (vfs_mounted()) {
-        struct vfs_dentry *base = vfs_cwd();
-        struct vfs_dentry *d = NULL;
-        bool is_reg = false;
+    struct vfs_path file;
 
-        if (vfs_path_lookup(kpath, base, &d) == 0)
-            is_reg = (d->d_inode->mode & VFS_IFMT) == VFS_IFREG;
-        if (d)
-            vfs_dentry_put(d);
-        vfs_dentry_put(base);
+    if (vfs_lookup(NULL, kpath, true, &file) == 0) {
+        struct vfs_inode *in = file.dentry->d_inode;
+        long rc = 0;
 
-        if (is_reg) {
-            void *buf = NULL;
-            size_t size = 0;
-
-            if (vfs_read_all_path(kpath, &buf, &size) == 0) {
-                elf = buf;
-                elf_size = size;
-                fs_image = buf;
-                fs_image_size = size;
-            }
+        if ((in->mode & VFS_IFMT) == VFS_IFREG) {
+            rc = file.mnt->mnt_flags & MS_NOEXEC
+                 ? -EACCES : vfs_read_all(in, &fs_image, &fs_image_size);
+            elf = fs_image;
+            elf_size = fs_image_size;
         }
+        vfs_path_put(&file);
+        if (rc < 0)
+            return rc;
     }
 
     if (!elf) {

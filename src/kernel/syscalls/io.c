@@ -62,7 +62,7 @@ static long file_io(struct task *t, struct file *f, u64 buf,
             break;
         total += n;
         count -= (size_t)n;
-        if ((size_t)n < chunk || (!is_write && !vfs_file_is_fs(f)))
+        if ((size_t)n < chunk || (!is_write && !file_seekable(f)))
             break;
     }
     return total;
@@ -83,7 +83,7 @@ static long file_read(struct task *t, int fd, u64 buf, size_t count)
         rc = 0;
     else if (user_write_range_prepare(t->mm, buf, count) < 0)
         rc = -EFAULT;
-    else if (vfs_file_is_fs(f)) {
+    else if (file_seekable(f)) {
         spinlock_acquire(&f->pos_lock);
         rc = file_io(t, f, buf, count, false);
         spinlock_release(&f->pos_lock);
@@ -110,7 +110,7 @@ static long file_write(struct task *t, int fd, u64 buf, size_t count)
         rc = 0;
     else if (!user_range_ok(t->mm, buf, count))
         rc = -EFAULT;
-    else if (vfs_file_is_fs(f)) {
+    else if (file_seekable(f)) {
         spinlock_acquire(&f->pos_lock);
         rc = file_io(t, f, buf, count, true);
         spinlock_release(&f->pos_lock);
@@ -181,7 +181,7 @@ static long do_readv_at(struct task *t, int fd, u64 uvec, size_t iovcnt,
     f = fd_get(t, fd);
     if (!f)
         return -EBADF;
-    if (!vfs_file_is_fs(f)) {
+    if (!file_seekable(f)) {
         file_put(f);
         return -ESPIPE;
     }
@@ -314,7 +314,7 @@ long sc_pread(struct syscall_regs *r)
         rc = -EBADF;
     else if (offset > (u64)SIZE_MAX / 2)
         rc = -EINVAL;
-    else if (!vfs_file_is_fs(f))
+    else if (!file_seekable(f))
         rc = -ESPIPE;
     else if (count == 0)
         rc = 0;
@@ -344,7 +344,7 @@ long sc_pwrite(struct syscall_regs *r)
         rc = -EBADF;
     else if (offset > (u64)SIZE_MAX / 2)
         rc = -EINVAL;
-    else if (!vfs_file_is_fs(f))
+    else if (!file_seekable(f))
         rc = -ESPIPE;
     else if (count == 0)
         rc = 0;
@@ -370,7 +370,7 @@ long sc_lseek(struct syscall_regs *r)
         rc = -EINVAL;
         goto out;
     }
-    if (!vfs_file_is_fs(f)) {
+    if (!file_seekable(f)) {
         rc = -ESPIPE;
         goto out;
     }
@@ -381,7 +381,7 @@ long sc_lseek(struct syscall_regs *r)
     else if (whence == 1)
         base = f->f_pos;
     else
-        base = vfs_inode_size(vfs_file_inode(f));
+        base = f->ops->size(f);
 
     if (offset < 0) {
         u64 magnitude = (u64)(-(offset + 1)) + 1;
@@ -457,8 +457,7 @@ long sc_getdents(struct syscall_regs *r)
     return total;
 }
 
-/* fsync(2) and fdatasync(2). FrFS writes through to the drive, so both come down
- * to flushing the drive's cache and there is no metadata to leave out. */
+/* fsync(2) and fdatasync(2), which are the same. */
 long sc_fsync(struct syscall_regs *r)
 {
     struct file *f = fd_get(caller(), (int)(s32)arg0(r));
@@ -466,7 +465,7 @@ long sc_fsync(struct syscall_regs *r)
 
     if (!f)
         return -EBADF;
-    rc = vfs_file_is_fs(f) ? vfs_fsync_inode(vfs_file_inode(f)) : -EINVAL;
+    rc = f->ops->fsync ? f->ops->fsync(f) : -EINVAL;
     file_put(f);
     return rc;
 }

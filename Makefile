@@ -458,6 +458,12 @@ host-share: $(DISK) $(FS_IMAGE) $(FS_BIN) $(BUILD)/fs-stress
 	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-share.img
 	@FS_IMAGE=$(BUILD)/fs-share.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/host_share.py $(DISK) || [ $$? -eq 77 ]
 
+# Mount, change and unmount more disks. The same rules about KVM as for shell-smoke.
+.PHONY: mount-disks
+mount-disks: $(DISK) $(FS_IMAGE)
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-mount.img
+	@FS_IMAGE=$(BUILD)/fs-mount.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/mount_disks.py $(DISK) || [ $$? -eq 77 ]
+
 # Random operations on ext4 volumes of several layouts, with crashes and power failures,
 # checked by e2fsck. Not in `make check`, because it is only fast with KVM. Arguments for
 # tests/fs_stress.py go in FS_STRESS_ARGS.
@@ -495,6 +501,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_pty.c \
 		 tests/runtime/kernel/test_signals.c \
 		 tests/runtime/kernel/test_prctl.c \
+		 tests/runtime/kernel/test_mount.c \
 		 tests/runtime/kernel/test_timers.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
 		 tests/runtime/kernel/test_ipc_syscalls.c \
@@ -580,7 +587,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -694,6 +701,7 @@ help:
 	@echo "make boot-smoke boot the image and assert the kernel reached init"
 	@echo "make shell-smoke type at the shell prompt and check job control"
 	@echo "make host-share  share directories with the guest and use them on both sides"
+	@echo "make mount-disks mount, change and unmount more disks, and check them"
 	@echo "make clean      remove build/"
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"

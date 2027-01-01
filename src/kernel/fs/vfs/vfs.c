@@ -2,13 +2,6 @@
  * vfs.c - the virtual filesystem layer: its lock, the drivers, and what is mounted at
  * boot. The other files of this directory have one subject each.
  *
- * Mount model: every mount has an mnt_root dentry (a mount root has no parent).
- * A mountpoint dentry in the parent tree owns the mount (DCACHE_MOUNTED and a
- * link on its d_mounts). Path lookup crosses into the mounted root when it
- * lands on a mountpoint, and ".." from a mount root jumps to the mountpoint's
- * parent so a mount cannot be escaped underneath. The global mount list makes
- * that jump findable from either direction.
- *
  * Dentry cache: driver-resolved names hang under their parent's d_subdirs and
  * are reused, except that a VFS_SHARED filesystem is asked each time and only keeps
  * the ones in use. Symlinks are followed up to VFS_SYMLINK_MAX. The dentry holds the
@@ -19,13 +12,14 @@
  * spinlock because the block drivers poll, so there is nothing to sleep on. Once they
  * use interrupts it has to become one that sleeps, and finer.
  */
+#include <block.h>
 #include <klog.h>
+#include <kprintf.h>
 #include <kstring.h>
 #include <uapi/errno.h>
 #include "internal.h"
 
 static struct list_head vfs_types = LIST_HEAD_INIT(vfs_types);
-struct vfs_mount *vfs_root;
 
 /* ------------------------------------------------------------------- lock -- */
 
@@ -91,65 +85,79 @@ bool vfs_mounted(void)
     return vfs_root != NULL;
 }
 
-struct vfs_mount *vfs_root_mount(void)
-{
-    return vfs_root;
-}
-
 /* ------------------------------------------------------------------- boot -- */
 
 /* The filesystems that can be at /, in the order they are looked for. A directory of the
  * host comes first, because somebody has to ask for that. */
 static const struct {
-    const char *type, *device;
+    const char *type, *source;
 } root_types[] = {
     { "9p", "root" }, { "ext4", "" }, { "frfs", "" },
 };
 
-/* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp and
- * the devices at /dev. main.c calls this when the block devices are there and the
- * drivers are registered.
- *
- * The first mount is special: there is no root yet, so vfs_path_lookup on the
- * "/" target would fail before the filesystem exists. The root driver builds
- * its superblock and root dentry directly; every later mount (including /tmp)
- * resolves its mountpoint through it. */
-int vfs_mount_root(void)
+/* Open a filesystem of this type on any disk. Returns -ENODEV if none has one. */
+static int open_any_disk(struct fs_type *fs, struct vfs_super **out)
 {
-    struct vfs_mount *mnt = NULL;
+    for (int i = 0; i < block_device_count(); i++) {
+        struct block_device *dev = block_device_at(i);
+        struct vfs_source source = {
+            .name = "", .dev = dev, .read_only = !dev->write, .data = "",
+        };
+
+        if (vfs_super_open(fs, &source, out) == 0)
+            return 0;
+    }
+    return -ENODEV;
+}
+
+static int mount_first(void)
+{
+    struct vfs_super *sb;
     int rc = -ENODEV;
 
-    if (vfs_root)
-        return 0;
+    for (size_t i = 0; i < ARRAY_SIZE(root_types) && rc < 0; i++) {
+        struct vfs_source source = { .name = root_types[i].source, .data = "" };
+        struct fs_type *fs = vfs_find_type(root_types[i].type);
+        char name[32];
+
+        if (!fs)
+            continue;
+        rc = fs->flags & VFS_ON_DEVICE ? open_any_disk(fs, &sb)
+                                       : vfs_super_open(fs, &source, &sb);
+        if (rc < 0)
+            continue;
+        ksnprintf(name, sizeof(name), "%s%s", sb->s_dev ? "/dev/" : "",
+                  sb->s_dev ? sb->s_dev->name : source.name);
+        vfs_root = vfs_mount_create(sb, sb->s_root, sb->s_flags & VFS_RDONLY, name);
+        if (!vfs_root)
+            return -ENOMEM;
+        list_add_tail(&vfs_root->mnt_list, &vfs_mounts);
+    }
+    return rc;
+}
+
+/* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp and
+ * the devices at /dev. main.c calls this when the block devices are there and the
+ * drivers are registered. */
+int vfs_mount_root(void)
+{
+    static const struct {
+        const char *type, *target;
+    } others[] = { { "ramfs", "/tmp" }, { "devfs", "/dev" } };
+    int rc;
 
     vfs_lock();
-    for (size_t i = 0; i < ARRAY_SIZE(root_types) && rc < 0; i++) {
-        struct fs_type *fs = vfs_find_type(root_types[i].type);
-
-        if (fs)
-            rc = fs->mount(fs, root_types[i].device, &mnt);
-    }
+    rc = mount_first();
     vfs_unlock();
     if (rc < 0) {
         klog_emit(KLOG_ERROR, "vfs", "nothing to mount at /: %d", rc);
         return rc;
     }
-    if (!mnt || !mnt->mnt_root) {
-        if (mnt)
-            kfree(mnt, sizeof(*mnt));
-        return -EIO;
+    for (size_t i = 0; i < ARRAY_SIZE(others); i++) {
+        rc = vfs_mount(others[i].type, others[i].target, others[i].type, 0, "");
+        if (rc < 0)
+            klog_emit(KLOG_WARN, "vfs", "could not mount %s at %s: %d", others[i].type,
+                      others[i].target, rc);
     }
-    mnt->mnt_mountpoint = NULL;         /* it is the root: no parent */
-    mnt->mnt_flags = 0;
-    strlcpy(mnt->mnt_devname, "", sizeof(mnt->mnt_devname));
-    list_add_tail(&mnt->mnt_global, &vfs_mounts_global);
-    vfs_root = mnt;
-
-    rc = vfs_mount("ramfs", "", "/tmp", 0);
-    if (rc < 0)
-        klog_emit(KLOG_WARN, "vfs", "could not mount ramfs at /tmp: %d", rc);
-    rc = vfs_mount("devfs", "", "/dev", 0);
-    if (rc < 0)
-        klog_emit(KLOG_WARN, "vfs", "could not mount devfs at /dev: %d", rc);
     return 0;
 }

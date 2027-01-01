@@ -84,31 +84,23 @@ static bool super_supported(const struct ext4_super *s, const char *name, bool *
     return true;
 }
 
-/* Find a block device (named `devname`, unless that is empty) with ext4 on it. */
-static struct block_device *find_device(const char *devname, struct ext4_super *s,
-                                        bool *writable)
+/* Read the superblock of `dev`. Returns -EINVAL if it is not a volume that this driver
+ * can use. */
+static int super_read(struct block_device *dev, struct ext4_super *s, bool *writable)
 {
-    for (int i = 0; i < block_device_count(); i++) {
-        struct block_device *dev = block_device_at(i);
+    int rc = block_read(dev, EXT4_SUPER_OFFSET / BLOCK_SECTOR_SIZE,
+                        sizeof(*s) / BLOCK_SECTOR_SIZE, s);
 
-        if (devname && *devname && strcmp(devname, dev->name))
-            continue;
-        if (block_read(dev, EXT4_SUPER_OFFSET / BLOCK_SECTOR_SIZE,
-                       sizeof(*s) / BLOCK_SECTOR_SIZE, s) < 0 ||
-            s->magic != EXT4_MAGIC)
-            continue;
-        *writable = dev->write != NULL;
-        if (!super_supported(s, dev->name, writable))
-            continue;
-        if (!super_sane(s, dev) ||
-            ((s->feature_ro_compat & EXT4_RO_METADATA_CSUM) &&
-             s->checksum != super_csum(s))) {
-            klog(KLOG_ERROR, "%s: corrupt ext4 superblock", dev->name);
-            continue;
-        }
-        return dev;
-    }
-    return NULL;
+    if (rc < 0)
+        return rc;
+    *writable = dev->write != NULL;
+    if (s->magic != EXT4_MAGIC || !super_supported(s, dev->name, writable))
+        return -EINVAL;
+    if (super_sane(s, dev) && (!(s->feature_ro_compat & EXT4_RO_METADATA_CSUM) ||
+                               s->checksum == super_csum(s)))
+        return 0;
+    klog(KLOG_ERROR, "%s: corrupt ext4 superblock", dev->name);
+    return -EINVAL;
 }
 
 static void volume_close(struct ext4_volume *vol)
@@ -219,35 +211,81 @@ static int ext4_stop(struct vfs_super *sb)
     return rc;
 }
 
+/* Begin to write to the volume. */
+static int start_writing(struct ext4_volume *vol)
+{
+    int rc = mark_in_use(vol);
+
+    if (rc == 0) {
+        vol->sb->s_flags &= ~VFS_RDONLY;
+        rc = ext4_orphans_recover(vol);
+        if (rc < 0)
+            ext4_fail(vol, rc, "could not release deleted files, first",
+                      vol->super->last_orphan);
+    }
+    return rc;
+}
+
+static int ext4_remount(struct vfs_super *sb, bool read_only)
+{
+    struct ext4_volume *vol = sb->s_private;
+
+    if (read_only)
+        return ext4_stop(sb);
+    return vol->writable && !vol->failed ? start_writing(vol) : -EROFS;
+}
+
+static int ext4_statfs(struct vfs_super *sb, struct statfs *out)
+{
+    const struct ext4_volume *vol = sb->s_private;
+
+    /* Without the two bitmaps and the inodes of each group. */
+    out->f_blocks = vol->blocks - vol->first_block -
+                    (u64)vol->group_count * (vol->table_blocks + 2);
+    out->f_bfree = vol->free_blocks;
+    out->f_bavail = vol->free_blocks - MIN(vol->free_blocks, vol->reserved_blocks);
+    out->f_files = vol->inodes;
+    out->f_ffree = vol->free_inodes;
+    return 0;
+}
+
+static void ext4_release(struct vfs_super *sb)
+{
+    volume_close(sb->s_private);
+    kfree(sb->s_private, sizeof(struct ext4_volume));
+    kfree(sb, sizeof(*sb));
+}
+
 static const struct super_ops ext4_super_ops = {
     .writeback = ext4_writeback,
     .stop      = ext4_stop,
+    .remount   = ext4_remount,
+    .statfs    = ext4_statfs,
+    .release   = ext4_release,
 };
 
-static int ext4_mount(struct fs_type *fs, const char *devname, struct vfs_mount **out)
+static int ext4_mount(const struct vfs_source *source, struct vfs_super **out)
 {
     struct ext4_volume *vol = kmalloc_zeroed(sizeof(*vol));
     struct ext4_super *s = kmalloc(sizeof(*s));
     struct vfs_super *sb = kmalloc_zeroed(sizeof(*sb));
-    struct vfs_mount *mnt = kmalloc_zeroed(sizeof(*mnt));
+    struct block_device *dev = source->dev;
     struct vfs_inode *root = NULL;
-    struct block_device *dev;
     bool writable = false;
     int rc = -ENOMEM;
 
-    (void)fs;
-    if (!vol || !s || !sb || !mnt)
+    if (!vol || !s || !sb)
         goto fail;
     sb->s_magic = EXT4_MAGIC;
     sb->s_name = "ext4";
     sb->s_private = vol;
     sb->s_ops = &ext4_super_ops;
+    sb->s_flags = VFS_RDONLY;
     list_init(&sb->s_inodes);
 
     for (int attempt = 0;; attempt++) {
-        rc = -ENODEV;
-        dev = find_device(devname, s, &writable);
-        if (!dev)
+        rc = super_read(dev, s, &writable);
+        if (rc < 0)
             goto fail;
         rc = volume_open(vol, sb, dev, s);
         if (rc == 0)
@@ -260,18 +298,19 @@ static int ext4_mount(struct fs_type *fs, const char *devname, struct vfs_mount 
         }
     }
     sb->s_blocksize = vol->block_size;
-    sb->s_flags = writable ? 0 : VFS_RDONLY;
+    vol->writable = writable;
 
     rc = ext4_iget(sb, EXT4_ROOT_INO, &root);
     if (rc == 0 && (!ext4_is_dir(root) || !root->nlink)) {
         root->nlink = 1;                /* so that it is not released */
         rc = -EIO;
     }
-    if (rc == 0 && writable)
-        rc = mark_in_use(vol);
     if (rc == 0) {
-        mnt->mnt_root = vfs_dentry_create(root, "/", NULL);
-        rc = mnt->mnt_root ? 0 : -ENOMEM;
+        sb->s_root_inode = root;
+        if (writable && !source->read_only)
+            rc = start_writing(vol);
+        if (vol->failed)
+            rc = 0;                     /* it can still be read */
     }
     if (rc < 0) {
         klog(KLOG_ERROR, "%s: could not mount: %d", dev->name, rc);
@@ -279,24 +318,16 @@ static int ext4_mount(struct fs_type *fs, const char *devname, struct vfs_mount 
         volume_close(vol);
         goto fail;
     }
-    sb->s_root_inode = root;
-    mnt->mnt_sb = sb;
-    if (writable) {
-        rc = ext4_orphans_recover(vol);
-        if (rc < 0)
-            ext4_fail(vol, rc, "could not release deleted files, first", vol->super->last_orphan);
-    }
     klog(KLOG_INFO, "%s: ext4, %llu blocks of %u bytes, %llu free, %u inodes%s%s",
          dev->name, (unsigned long long)vol->blocks, vol->block_size,
          (unsigned long long)vol->free_blocks, vol->inodes,
          vol->super->feature_compat & EXT4_COMPAT_HAS_JOURNAL ? "" : ", no journal",
          sb->s_flags & VFS_RDONLY ? ", read-only" : "");
     kfree(s, sizeof(*s));
-    *out = mnt;
+    *out = sb;
     return 0;
 
 fail:
-    kfree(mnt, sizeof(*mnt));
     kfree(sb, sizeof(*sb));
     kfree(s, sizeof(*s));
     kfree(vol, sizeof(*vol));
@@ -305,6 +336,7 @@ fail:
 
 static struct fs_type ext4_type = {
     .name = "ext4",
+    .flags = VFS_ON_DEVICE,
     .mount = ext4_mount,
 };
 

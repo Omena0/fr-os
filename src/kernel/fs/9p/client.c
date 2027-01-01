@@ -9,6 +9,7 @@
 #include <ktime.h>
 #include <uapi/errno.h>
 #include <vmm.h>
+#include <uapi/mount.h>
 #include "client.h"
 
 KLOG_SUBSYSTEM("9p");
@@ -17,6 +18,7 @@ KLOG_SUBSYSTEM("9p");
 
 enum p9_type {
     RLERROR      = 7,
+    TSTATFS      = 8,
     TLOPEN       = 12,
     TLCREATE     = 14,
     TSYMLINK     = 16,
@@ -280,6 +282,27 @@ void p9_disconnect(struct p9_client *c)
 }
 
 /* ------------------------------------------------------------- attributes -- */
+
+int p9_statfs(struct p9_client *c, u32 fid, struct statfs *out)
+{
+    int rc;
+
+    begin(c, TSTATFS);
+    put32(c, fid);
+    rc = call(c);
+    if (rc < 0)
+        return rc;
+    get32(c);                           /* the type there */
+    out->f_bsize = out->f_frsize = get32(c);
+    out->f_blocks = get64(c);
+    out->f_bfree = get64(c);
+    out->f_bavail = get64(c);
+    out->f_files = get64(c);
+    out->f_ffree = get64(c);
+    get64(c);                           /* the number there */
+    out->f_namelen = get32(c);
+    return c->broken ? -EIO : 0;
+}
 
 int p9_getattr(struct p9_client *c, u32 fid, struct p9_attr *attr)
 {

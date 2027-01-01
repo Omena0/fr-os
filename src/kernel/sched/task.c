@@ -167,9 +167,6 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     else
         strlcpy(t->comm, "task", TASK_COMM_LEN);
 
-    strlcpy(t->cwd, "/", sizeof(t->cwd));
-    t->cwd_dentry = NULL;
-
     u64 flags = spinlock_irqsave(&task_all_lock);
     list_add_tail(&t->all_node, &task_all_list);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
@@ -230,13 +227,7 @@ void task_inherit(struct task *child, struct task *parent)
     child->mlfq_level = parent->mlfq_level;
     child->exec_budget = parent->exec_budget;
     child->io_boost = 1;
-    memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
-    /* A fork shares the parent's working directory: the dentry is
-     * refcounted, so both tasks hold a reference to the same object. */
-    if (parent->cwd_dentry)
-        child->cwd_dentry = vfs_dentry_get(parent->cwd_dentry);
-    else
-        child->cwd_dentry = NULL;
+    child->cwd = vfs_path_get(&parent->cwd);
 }
 
 /*
@@ -471,8 +462,7 @@ void task_release_resources(struct task *t)
 
     /* Dropped at exit, not at the final task_put(): it may be the last use of a
      * removed directory, and freeing that does disk I/O. */
-    vfs_dentry_put(t->cwd_dentry);
-    t->cwd_dentry = NULL;
+    vfs_path_put(&t->cwd);
 
     /*
      * The kernel stack is deliberately NOT freed here. A task that has

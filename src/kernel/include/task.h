@@ -45,6 +45,7 @@
  * several kernel headers in this tree rely on their includers having provided
  * them, and the load-bearing one is the vmm.h repair at the bottom.
  */
+#include <vfs_path.h>
 #include <stdbool.h>
 #include <io.h>
 #include <types.h>
@@ -271,8 +272,6 @@ struct sig_resume {
     u64 rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11, rip, rflags, rsp;
 };
 
-struct vfs_dentry;
-
 struct task {
     /* --- identity ------------------------------------------------------- */
     u32 pid;
@@ -282,13 +281,9 @@ struct task {
     u32 pgid;
     u32 sid;
     char comm[TASK_COMM_LEN];
-    /* Current working directory, canonical path. task_alloc sets "/"; fork
-     * inherits it; execve keeps it. No lock: written by chdir on this task,
-     * read by getcwd on this task. */
-    char cwd[256];
-    /* Resolved cwd for the VFS layer (ref held), or NULL to use the root.
-     * Kept in sync with cwd[] by chdir; fork inherits the same dentry. */
-    struct vfs_dentry *cwd_dentry;
+    /* Working directory, or no path for the root. fork and clone inherit it, and
+     * execve keeps it. No lock: only the task itself uses it. */
+    struct vfs_path cwd;
 
     /* --- lifecycle ------------------------------------------------------ */
     task_state_t state;

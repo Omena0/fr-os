@@ -16,6 +16,8 @@
 #define DEV_TTY     DEV_MAKE(5u, 0u)     /* the caller's controlling terminal */
 #define DEV_CONSOLE DEV_MAKE(5u, 1u)
 #define DEV_PTMX    DEV_MAKE(5u, 2u)
+#define DEV_DISK_MINORS 16u             /* the disk, and room for its partitions */
+#define DEV_DISK(n) DEV_MAKE(254u, (n) * DEV_DISK_MINORS)
 #define DEV_PTS(n)  DEV_MAKE(136u, n)    /* pseudo-terminal n */
 
 #endif /* UAPI_DEVICE_H */

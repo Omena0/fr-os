@@ -239,6 +239,15 @@ static bool frfs_bitmap_test(const struct frfs_bitmap *bm, u32 i)
     return bm->bits[i / 8] & (1u << (i % 8));
 }
 
+static u32 frfs_bitmap_count_free(const struct frfs_bitmap *bm)
+{
+    u32 count = 0;
+
+    for (u32 i = bm->first; i < bm->limit; i++)
+        count += !frfs_bitmap_test(bm, i);
+    return count;
+}
+
 static int frfs_bitmap_alloc(struct frfs_bitmap *bm, u32 *out)
 {
     u32 i = bm->hint;
@@ -1348,31 +1357,24 @@ static bool frfs_geometry_ok(const struct frfs_superblock *s,
            s->inode_table_block + table_blocks <= s->data_block_start;
 }
 
-/* Find a block device (named `devname`, unless that is empty) with an FrFS
- * superblock. */
-static struct block_device *frfs_find_device(const char *devname,
-                                             struct frfs_superblock *s)
+/* Read the superblock of `dev`. Returns -EINVAL if it is not an FrFS volume that this
+ * driver knows. */
+static int frfs_read_super(struct block_device *dev, struct frfs_superblock *s)
 {
-    int count = block_device_count();
     u8 sector[BLOCK_SECTOR_SIZE];
+    int rc = block_read(dev, 0, 1, sector);
 
-    for (int i = 0; i < count; i++) {
-        struct block_device *dev = block_device_at(i);
-
-        if (!dev || (devname && *devname && strcmp(devname, dev->name)))
-            continue;
-        if (block_read(dev, 0, 1, sector) < 0)
-            continue;
-        memcpy(s, sector, sizeof(*s));
-        if (s->magic != FRFS_MAGIC)
-            continue;
-        if (frfs_geometry_ok(s, dev))
-            return dev;
-        klog(KLOG_WARN, "%s: unsupported FrFS image (version %u, block %u, "
-             "inode %u, %u blocks)", dev->name, s->version, s->block_size,
-             s->inode_size, s->total_blocks);
-    }
-    return NULL;
+    if (rc < 0)
+        return rc;
+    memcpy(s, sector, sizeof(*s));
+    if (s->magic != FRFS_MAGIC)
+        return -EINVAL;
+    if (frfs_geometry_ok(s, dev))
+        return 0;
+    klog(KLOG_WARN, "%s: unsupported FrFS image (version %u, block %u, "
+         "inode %u, %u blocks)", dev->name, s->version, s->block_size,
+         s->inode_size, s->total_blocks);
+    return -EINVAL;
 }
 
 static void frfs_free_volume(struct frfs_volume *vol)
@@ -1397,17 +1399,14 @@ static int frfs_load_bitmap(struct frfs_volume *vol, struct frfs_bitmap *bm,
     return bm->bits ? frfs_read_raw(vol, block, bm->bits) : -ENOMEM;
 }
 
-static int frfs_open_volume(const char *devname, struct frfs_volume **out)
+static int frfs_open_volume(struct block_device *dev, struct frfs_volume **out)
 {
     struct frfs_superblock s;
-    struct block_device *dev = frfs_find_device(devname, &s);
     struct frfs_volume *vol;
-    int rc = 0;
+    int rc = frfs_read_super(dev, &s);
 
-    if (!dev) {
-        klog(KLOG_WARN, "no FrFS volume found");
-        return -ENODEV;
-    }
+    if (rc < 0)
+        return rc;
     vol = kmalloc_zeroed(sizeof(*vol));
     if (!vol)
         return -ENOMEM;
@@ -1462,27 +1461,49 @@ static void frfs_reclaim_orphans(struct vfs_super *sb)
              "shutdown", count);
 }
 
-static int frfs_mount(struct fs_type *fs, const char *devname,
-                      struct vfs_mount **mount_ret)
+/* Every operation writes what it changes, so only the cache of the drive is left. */
+static int frfs_stop(struct vfs_super *sb)
+{
+    return block_flush(((struct frfs_volume *)sb->s_private)->dev);
+}
+
+static int frfs_statfs(struct vfs_super *sb, struct statfs *out)
+{
+    const struct frfs_volume *vol = sb->s_private;
+
+    out->f_blocks = vol->total_blocks - vol->data_block_start;
+    out->f_bfree = out->f_bavail = frfs_bitmap_count_free(&vol->blocks);
+    out->f_files = vol->inode_count - 1;
+    out->f_ffree = frfs_bitmap_count_free(&vol->inodes);
+    return 0;
+}
+
+static void frfs_release(struct vfs_super *sb)
+{
+    frfs_free_volume(sb->s_private);
+    kfree(sb, sizeof(*sb));
+}
+
+static const struct super_ops frfs_super_ops = {
+    .stop = frfs_stop,
+    .statfs = frfs_statfs,
+    .release = frfs_release,
+};
+
+static int frfs_mount(const struct vfs_source *source, struct vfs_super **out)
 {
     struct frfs_volume *vol = NULL;
-    struct vfs_super *sb;
-    struct vfs_mount *mnt;
+    struct vfs_super *sb = kmalloc_zeroed(sizeof(*sb));
     struct vfs_inode *root = NULL;
-    int rc;
+    int rc = sb ? frfs_open_volume(source->dev, &vol) : -ENOMEM;
 
-    (void)fs;
-    sb = kmalloc_zeroed(sizeof(*sb));
-    mnt = kmalloc_zeroed(sizeof(*mnt));
-    rc = sb && mnt ? frfs_open_volume(devname, &vol) : -ENOMEM;
     if (rc < 0)
         goto fail;
-
     sb->s_magic = FRFS_MAGIC;
     sb->s_blocksize = FRFS_BLOCK_SIZE;
     sb->s_name = "frfs";
     sb->s_private = vol;
-    sb->s_flags = vol->dev->write ? 0 : VFS_RDONLY;
+    sb->s_ops = &frfs_super_ops;
     list_init(&sb->s_inodes);
 
     rc = frfs_iget(sb, vol->root_ino, &root);
@@ -1496,28 +1517,22 @@ static int frfs_mount(struct fs_type *fs, const char *devname,
         rc = -EIO;
         goto fail;
     }
-    mnt->mnt_root = vfs_dentry_create(root, "/", NULL);
-    if (!mnt->mnt_root) {
-        rc = -ENOMEM;
-        goto fail;
-    }
     sb->s_root_inode = root;
-    mnt->mnt_sb = sb;
-    if (!(sb->s_flags & VFS_RDONLY))
+    if (!source->read_only)
         frfs_reclaim_orphans(sb);
-    *mount_ret = mnt;
+    *out = sb;
     return 0;
 
 fail:
     vfs_inode_put(root);
     frfs_free_volume(vol);
-    kfree(mnt, sizeof(*mnt));
     kfree(sb, sizeof(*sb));
     return rc;
 }
 
 static struct fs_type frfs_type = {
-    .name  = "frfs",
+    .name = "frfs",
+    .flags = VFS_ON_DEVICE,
     .mount = frfs_mount,
 };
 

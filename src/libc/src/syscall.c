@@ -19,6 +19,7 @@
 #include <sys/ioctl.h>
 #include <uapi/sysinfo.h>
 #include <uapi/signal.h>
+#include <uapi/mount.h>
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
@@ -317,6 +318,28 @@ ssize_t sys_copy_file_range(int in, long *in_offset, int out, long *out_offset,
 ssize_t sys_sendfile(int out, int in, long *offset, size_t count)
 {
     return check0(__syscall4(SYS_sendfile, out, in, (long)offset, (long)count));
+}
+
+int sys_mount(const char *source, const char *target, const char *type,
+              unsigned long flags, const void *data)
+{
+    return (int)check0(__syscall5(SYS_mount, (long)source, (long)target, (long)type,
+                                  (long)flags, (long)data));
+}
+
+int sys_umount2(const char *target, int flags)
+{
+    return (int)check0(__syscall2(SYS_umount2, (long)target, flags));
+}
+
+int sys_statfs(const char *path, struct statfs *buf)
+{
+    return (int)check0(__syscall2(SYS_statfs, (long)path, (long)buf));
+}
+
+int sys_fstatfs(int fd, struct statfs *buf)
+{
+    return (int)check0(__syscall2(SYS_fstatfs, fd, (long)buf));
 }
 
 int sys_truncate(const char *path, long length)

@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+- Added `mount` and `umount`, as system calls and as programs: a second disk, a directory at another place, or a new filesystem in memory. Options such as `ro`, `noexec`, `nodev` and `noatime` can be set for each place.
+- Added `statfs`, `statvfs` and `df`.
+- Disks are in `/dev`, as `vda` or `hda` and so on, and `DISKS=` attaches more of them to QEMU.
+- Paths can have up to 4095 bytes; more than 255 were an error. `stat` says which filesystem a file is on (`st_dev`), and disks are block devices (`S_ISBLK`).
 - Added `prctl` with `PR_SET_NAME`, `PR_SET_PDEATHSIG`, `PR_SET_CHILD_SUBREAPER` and `PR_SET_NO_NEW_PRIVS`, and `wait`.
 - A process whose parent ended is reported to its new parent with `SIGCHLD`.
 - `getppid` is right in every thread, also after the thread that created it or the parent process ended.

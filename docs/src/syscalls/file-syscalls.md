@@ -2,8 +2,7 @@
 
 ## Syscall Table: Filesystem (Numbers 64–127)
 
-The numbers are those of `src/include/uapi/syscall.h`. `sys_mount` is planned and has
-no number yet.
+The numbers are those of `src/include/uapi/syscall.h`.
 
 | Number | Name | Signature | Description |
 |---|---|---|---|
@@ -63,6 +62,10 @@ no number yet.
 | 117 | `sys_fallocate` | `int sys_fallocate(int fd, int mode, off_t offset, off_t length)` | Reserve, zero or give back storage |
 | 118 | `sys_copy_file_range` | `ssize_t sys_copy_file_range(int in, off_t *in_offset, int out, off_t *out_offset, size_t count, unsigned flags)` | Copy between regular files |
 | 119 | `sys_sendfile` | `ssize_t sys_sendfile(int out, int in, off_t *offset, size_t count)` | Copy from a regular file to any descriptor |
+| 120 | `sys_statfs` | `int sys_statfs(const char *path, struct statfs *buf)` | Size, free space and flags of the filesystem that `path` is on |
+| 121 | `sys_fstatfs` | `int sys_fstatfs(int fd, struct statfs *buf)` | The same by descriptor |
+| 122 | `sys_mount` | `int sys_mount(const char *source, const char *target, const char *type, unsigned long flags, const void *data)` | Mount, bind, move or remount. See [mount-system.md](../filesystem/mount-system.md) |
+| 123 | `sys_umount2` | `int sys_umount2(const char *target, int flags)` | Unmount |
 
 ## `sys_open` Flags
 
@@ -137,6 +140,7 @@ position of the descriptor alone; with `NULL` it uses the position.
 | Errno | Meaning |
 |---|---|
 | `ENOENT` | Path component does not exist |
+| `ENAMETOOLONG` | The path has more than 4095 bytes, or a component more than 255 |
 | `EACCES` | Permission denied |
 | `EEXIST` | File already exists (`O_CREAT | O_EXCL`) |
 | `EISDIR` | Is a directory (cannot open directory with `O_WRONLY`) |

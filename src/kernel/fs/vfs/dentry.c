@@ -72,7 +72,7 @@ void vfs_d_drop(struct vfs_dentry *d)
 }
 
 /* The same with everything below it. Who has one of these dentries open keeps it. */
-static void vfs_d_drop_tree(struct vfs_dentry *top)
+void vfs_d_drop_tree(struct vfs_dentry *top)
 {
     vfs_dentry_get(top);
     while (!list_empty(&top->d_subdirs)) {

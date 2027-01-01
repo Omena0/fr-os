@@ -87,6 +87,7 @@ struct ext4_volume {
     struct list_head orphans;   /* ext4_inode.orphan, newest first */
     struct list_head inode_hash[EXT4_INODE_BUCKETS];
     struct ext4_listing *listing;       /* see htree.c */
+    bool writable;              /* the device and the features allow changes */
     bool failed;                /* no more changes: see ext4_fail() */
 };
 

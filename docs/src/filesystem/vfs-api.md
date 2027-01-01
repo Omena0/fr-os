@@ -2,21 +2,22 @@
 
 ## Path Resolution
 
-All file syscalls that take a path begin with VFS path resolution (`vfs_path_lookup`):
+Every system call with a path begins with `vfs_lookup()` (`src/kernel/fs/vfs/path.c`), which
+gives a `struct vfs_path`, a mount and a dentry:
 
-1. Start at the current directory (for relative paths) or the filesystem root (for absolute paths starting with `/`).
-2. For each component in the path: look up the name in the dentry cache. If found: use the cached dentry. If not: call the parent directory's `inode_ops.lookup()` to load from disk, then cache the result.
-3. Handle symlinks (up to `SYMLINK_MAX_DEPTH = 40` levels to prevent loops).
-4. Handle mount point traversal: if a dentry is a mount point, switch to the mounted filesystem's root.
-5. Return the final `struct dentry`.
+1. Start at `/` for an absolute path, and otherwise at the working directory, or at the directory descriptor that the `*at` calls take.
+2. For each component: take the dentry with that name from the parent, or call `inode_ops.lookup()` and keep what it finds.
+3. If something is mounted there, go on at the root of that mount. `..` at such a root goes back.
+4. Follow symbolic links, at most 40 (`ELOOP`).
 
-Path resolution is protected by RCU on the read path (dentry cache lookups). Writes to the dentry tree require the dcache lock.
+A path can have 4095 bytes, and a name 255 (`ENAMETOOLONG`). `vfs_lock()` is held for the
+whole lookup; the design for many CPUs is RCU for readers.
 
 ## `open` Path
 
 `sys_open(path, flags, mode)`:
 
-1. Path resolution → `struct dentry`.
+1. Path resolution → `struct vfs_path`.
 2. If `O_CREAT` and file not found: call `inode_ops.create()`.
 3. Permission check (uid/gid + mode bits + capabilities).
 4. Call `file_ops.open()` (filesystem-specific open logic).
@@ -45,8 +46,8 @@ Path resolution is protected by RCU on the read path (dentry cache lookups). Wri
 
 `sys_stat(path, statbuf)`:
 
-1. Path resolution → `struct inode`.
-2. Call `inode_ops.getattr(inode, &stat)`.
+1. Path resolution → `struct vfs_path`, and its inode.
+2. Fill in the attributes from the inode. For a filesystem that others change too, call `inode_ops.refresh` first.
 3. `copy_to_user(statbuf, &stat, sizeof(stat))`.
 
 ## `mmap` on Files

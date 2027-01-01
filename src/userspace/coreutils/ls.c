@@ -56,6 +56,7 @@ static char type_letter(mode_t mode)
     case S_IFDIR: return 'd';
     case S_IFLNK: return 'l';
     case S_IFCHR: return 'c';
+    case S_IFBLK: return 'b';
     default:      return '-';
     }
 }
@@ -69,7 +70,7 @@ static void print_long(const char *path, const char *name, const struct stat *st
     for (int bit = 0; bit < 9; bit++)
         if (!(st->st_mode & (0400 >> bit)))
             mode[1 + bit] = '-';
-    if (S_ISCHR(st->st_mode))
+    if (S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode))
         snprintf(size, sizeof(size), "%u,%u", (unsigned)major(st->st_rdev),
                  (unsigned)minor(st->st_rdev));
     else

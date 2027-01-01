@@ -22,7 +22,7 @@ struct copy_end {
 static ssize_t transfer(struct copy_end *end, void *buf, size_t count, bool write)
 {
     struct file *f = end->f;
-    bool seekable = vfs_file_is_fs(f);
+    bool seekable = file_seekable(f);
     u64 saved = 0;
     ssize_t n;
 
@@ -137,7 +137,7 @@ static bool overlaps(const struct copy_end *in, const struct copy_end *out,
     u64 from = in->own ? in->f->f_pos : in->pos;
     u64 to = out->own ? out->f->f_pos : out->pos;
 
-    return vfs_file_inode(in->f) == vfs_file_inode(out->f) &&
+    return vfs_file_inode(in->f) && vfs_file_inode(in->f) == vfs_file_inode(out->f) &&
            from < to + count && to < from + count;
 }
 

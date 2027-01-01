@@ -2,12 +2,15 @@
  * block.h - block devices.
  *
  * A block device is a number of 512-byte sectors with a synchronous read and write.
- * Drivers register one here; a filesystem finds its own by looking at the contents.
+ * Drivers register one here, and it appears in /dev. What is on it is either a mounted
+ * filesystem or is written through /dev, never both.
  */
 #ifndef BLOCK_H
 #define BLOCK_H
 
 #include <types.h>
+
+struct vfs_super;
 
 #define BLOCK_SECTOR_SIZE 512
 #define BLOCK_MAX_DEVICES 16
@@ -21,6 +24,10 @@ struct block_device {
                  const void *buf);              /* NULL if it is read-only */
     int (*flush)(struct block_device *dev);     /* NULL without a write cache */
     void *private;
+
+    /* Not for the driver. */
+    struct vfs_super *super;    /* of the filesystem that is mounted, or NULL */
+    u32 writers;                /* how often it is open for writing in /dev */
 };
 
 /* Add a device, which has to stay valid. Only during boot. */
@@ -28,6 +35,13 @@ int block_register(struct block_device *dev);
 
 int block_device_count(void);
 struct block_device *block_device_at(int index);
+
+/* The number that stat(2) reports, and the device that has it, or NULL. */
+u32 block_device_number(const struct block_device *dev);
+struct block_device *block_device_find(u32 number);
+
+/* Add the devices to /dev. */
+void block_nodes_init(void);
 
 /* Read or write whole sectors. `buf` is any kernel memory. Both return 0 or a negative
  * errno. */

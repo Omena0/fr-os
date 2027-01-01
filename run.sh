@@ -9,6 +9,7 @@ FS_IMAGE="${FS_IMAGE:-build/fs.img}"
 FS_BUS="${FS_BUS:-virtio}"
 FS_DIR="${FS_DIR:-filesystem}"
 HOST_DIR="${HOST_DIR-host}"
+DISKS="${DISKS:-}"
 MEM="${MEM:-4G}"
 SMP="${SMP:-1}"
 MACHINE="${MACHINE:-pc,acpi=off}"
@@ -57,6 +58,12 @@ if [ -f "$FS_IMAGE" ] && [ "$FS_BUS" != 9p ]; then
         *) echo "run.sh: FS_BUS has to be virtio, ide or 9p" >&2; exit 2 ;;
     esac
 fi
+
+# More disks, after the one of the root filesystem.
+IFS=: read -ra disks <<< "$DISKS"
+for disk in "${disks[@]}"; do
+    qemu_args+=(-drive "file=${disk//,/,,},format=raw,media=disk,if=virtio")
+done
 
 if [ "$AUDIO" = 1 ]; then
     qemu_args+=(-audiodev "${AUDIO_BACKEND},id=snd0"

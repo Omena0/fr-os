@@ -14,6 +14,11 @@ static inline struct task *caller(void)
     return current_task();
 }
 
+/* path.c: copy a path, which goes back with path_free(). Returns 0 or an error, which is
+ * -ENAMETOOLONG for one with more than VFS_PATH_MAX - 1 bytes. */
+long path_from_user(u64 user, char **out);
+void path_free(char *path);
+
 /* process.c */
 __noreturn long sc_exit(struct syscall_regs *r);
 __noreturn long sc_exit_group(struct syscall_regs *r);
@@ -40,6 +45,12 @@ long sc_get_init_cmd(struct syscall_regs *r);
 long sc_arch_prctl(struct syscall_regs *r);
 long sc_get_tls_base(struct syscall_regs *r);
 long sc_get_tls_size(struct syscall_regs *r);
+
+/* mount.c */
+long sc_mount(struct syscall_regs *r);
+long sc_umount2(struct syscall_regs *r);
+long sc_statfs(struct syscall_regs *r);
+long sc_fstatfs(struct syscall_regs *r);
 
 /* prctl.c */
 long sc_prctl(struct syscall_regs *r);

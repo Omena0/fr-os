@@ -75,6 +75,11 @@ int p9_walk(struct p9_client *c, u32 fid, const char *name, u32 *out,
             struct p9_qid *qid);
 void p9_clunk(struct p9_client *c, u32 fid);
 
+struct statfs;
+
+/* Fill in the numbers of blocks and files, and how large a block is. */
+int p9_statfs(struct p9_client *c, u32 fid, struct statfs *out);
+
 int p9_getattr(struct p9_client *c, u32 fid, struct p9_attr *attr);
 int p9_setattr(struct p9_client *c, u32 fid, u32 which, const struct p9_attr *attr);
 
