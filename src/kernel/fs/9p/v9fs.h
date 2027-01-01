@@ -27,7 +27,6 @@
 enum v9fs_access { V9FS_READ, V9FS_WRITE, V9FS_ACCESSES };
 
 struct v9fs_node {
-    u64 path;                   /* of the qid */
     u32 fid;                    /* for names and attributes, never opened */
     /* Opened, or P9_NO_FID. Both can be the same one. They keep working after the last
      * name is gone. */

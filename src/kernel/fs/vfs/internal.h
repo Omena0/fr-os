@@ -20,13 +20,17 @@ static inline bool vfs_is_dir(const struct vfs_inode *in)
 struct fs_type *vfs_find_type(const char *name);
 
 /* inode.c */
+void vfs_i_init(void);
 void vfs_accessed(const struct vfs_path *path);
 void vfs_refresh(struct vfs_inode *in);
 
 /* dentry.c */
+void vfs_d_init(void);
 int vfs_child(struct vfs_dentry *dir, const char *name, struct vfs_dentry **out);
-void vfs_d_drop(struct vfs_dentry *d);
-void vfs_d_drop_tree(struct vfs_dentry *top);
+void vfs_d_drop(struct vfs_dentry *top);
+void vfs_d_drop_super(struct vfs_super *sb);
+size_t vfs_d_shrink(void);
+void vfs_d_expect(struct vfs_dentry *dir, const char *name);
 void vfs_d_move(struct vfs_dentry *d, struct vfs_dentry *parent, const char *name);
 
 /* mount.c */

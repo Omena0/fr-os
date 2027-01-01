@@ -94,13 +94,15 @@ static const struct inode_ops v9fs_inode_ops;
 
 static struct vfs_inode *inode_find(struct vfs_super *sb, u64 path, u32 mode)
 {
-    struct vfs_inode *in;
+    struct vfs_inode *in = vfs_inode_find(sb, path);
 
-    list_for_each_entry(in, &sb->s_inodes, i_sb_list)
-        if (in->i_private && v9fs_node(in)->path == path &&
-            !((in->mode ^ mode) & VFS_IFMT))
-            return in;
-    return NULL;
+    if (in && ((in->mode ^ mode) & VFS_IFMT)) {
+        /* That one is deleted, and the host has used its number again. */
+        vfs_inode_unhash(in);
+        vfs_inode_put(in);
+        return NULL;
+    }
+    return in;
 }
 
 int v9fs_iget(struct vfs_super *sb, u32 fid, const struct p9_qid *qid,
@@ -120,7 +122,7 @@ int v9fs_iget(struct vfs_super *sb, u32 fid, const struct p9_qid *qid,
         p9_clunk(c, v9fs_node(in)->fid);
         v9fs_node(in)->fid = fid;
         attributes_take(in, &attr);
-        *out = vfs_inode_get(in);
+        *out = in;
         return 0;
     }
 
@@ -130,12 +132,13 @@ int v9fs_iget(struct vfs_super *sb, u32 fid, const struct p9_qid *qid,
     if (!in)
         goto fail;
     *node = (struct v9fs_node){
-        .path = qid->path, .fid = fid, .io = { P9_NO_FID, P9_NO_FID },
+        .fid = fid, .io = { P9_NO_FID, P9_NO_FID },
     };
     in->i_private = node;
     in->i_ops = &v9fs_inode_ops;
     attributes_take(in, &attr);
     in->ino = v9fs_ino(qid->path);
+    vfs_inode_hash(in, qid->path);
     /* A device or a pipe of the other system is not one here. */
     if ((in->mode & VFS_IFMT) == VFS_IFREG || (in->mode & VFS_IFMT) == VFS_IFDIR)
         in->i_fops = &vfs_file_ops;

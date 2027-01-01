@@ -59,6 +59,7 @@ int main(int argc, char* argv[]) {
     extern struct test_suite test_rootfs;
     extern struct test_suite test_file_data;
     extern struct test_suite test_file_maps;
+    extern struct test_suite test_names;
     extern struct test_suite test_tty;
     extern struct test_suite test_pty;
     extern struct test_suite test_signals;
@@ -78,6 +79,7 @@ int main(int argc, char* argv[]) {
         &test_rootfs,
         &test_file_data,
         &test_file_maps,
+        &test_names,
         &test_tty,
         &test_pty,
         &test_signals,

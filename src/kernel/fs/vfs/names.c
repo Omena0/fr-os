@@ -78,6 +78,8 @@ static int prepare_new(const struct vfs_path *base, const char *path,
     }
     if (rc < 0)
         vfs_path_put(parent);
+    else
+        vfs_d_expect(parent->dentry, name);
     return rc;
 }
 
@@ -289,6 +291,7 @@ int vfs_rename(const struct vfs_path *obase, const char *oldpath,
     rc = may_rename(src, to.dentry, dst);
     if (rc < 0)
         goto out;
+    vfs_d_expect(to.dentry, nname);
     dir = from.dentry->d_inode;
     rc = dir->i_ops->rename
          ? dir->i_ops->rename(dir, oname, to.dentry->d_inode, nname) : -EACCES;

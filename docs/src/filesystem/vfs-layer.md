@@ -26,14 +26,13 @@ The structures and their rules are in `src/kernel/include/vfs.h`, and not repeat
 |---|---|---|
 | `struct vfs_super` | Filesystem in use | The mount |
 | `struct vfs_inode` | File, directory, link or device | Inode number, in the list of the superblock |
-| `struct vfs_dentry` | Name in a directory that was looked up | Name, in the list of the parent |
+| `struct vfs_dentry` | Name in a directory that was looked up | Name and parent |
 | `struct vfs_mount` | Place a filesystem is seen at | The dentry it is on |
 | `struct vfs_path` | A place: a mount and a dentry. It has no life of its own | - |
 | `struct file` (`process.h`) | `open`. Shared by `dup` and `fork` | Descriptor |
 
-All of them count their references. Inodes and dentries stay in memory after their last
-user, so a name is read from the disk once; nothing evicts them yet
-([inode-cache.md](inode-cache.md), [dentry-cache.md](dentry-cache.md)).
+All of them count their references. Names stay in memory after
+their last user, with their inodes, until there are too many ([inode-cache.md](inode-cache.md), [dentry-cache.md](dentry-cache.md)).
 
 `vfs_lock()` covers all of this and every call of a driver. It nests, and the functions of
 the VFS take it themselves.

@@ -1,84 +1,26 @@
 # Inode Cache
 
-## Overview
+An inode is in memory once, whatever number of names and open files it has. The code is in `src/kernel/fs/vfs/inode.c`.
 
-The inode cache (icache) holds `struct inode` objects in memory to avoid repeated disk reads for filesystem metadata. Every file system object that has been recently accessed has its inode in the cache.
+## Finding One
 
-## Cache Organization
+A driver that reads inodes from a storage puts each in a hash table with `vfs_inode_hash(in, key)`. The key is the number that it knows the inode by: the inode number for ext4 and FrFS, and the path of the qid for 9P. Its own function for getting an inode asks `vfs_inode_find(sb, key)` first, and reads it only if that returns `NULL`.
 
-The inode cache is a hash table indexed by `(superblock *, inode_number)`:
+ramfs and devfs have all of their inodes in memory, and need no table.
 
-```c
-#define ICACHE_HASH_BITS 12
-#define ICACHE_HASH_SIZE (1 << ICACHE_HASH_BITS)  // 4096 buckets
+## How Long It Stays
 
-struct hlist_head icache_table[ICACHE_HASH_SIZE];
-spinlock_t        icache_table_lock;  // one lock per bucket (bucket-granular)
-```
+An inode has a count of references. Each dentry has one, and so does each open file. There is no list of unused inodes: the [dentry cache](dentry-cache.md) keeps the names that were used last, and they keep their inodes. When it drops a name, the inode goes too if that was the last reference.
 
-Each bucket uses a fine-grained per-bucket spinlock, allowing concurrent access to different inodes without serialization.
+`vfs_inode_put()` of the last reference
 
-Additionally, all unused inodes are tracked in an LRU list for reclamation under memory pressure.
+1. takes the inode out of the table and the list of its superblock;
+2. writes the dirty pages of a file that still has a name, and drops all its pages;
+3. calls `inode_ops.iput`, which frees the storage if there is no link left, and the data of the driver.
 
-## Inode Lifecycle
+## Changes
 
-```
-[disk]                            [icache]
-  │                                   │
-  │─── iget(sb, ino_number) ──────────►│  allocated + read from disk
-  │                                   │  refcount = 1
-  │                                   │  (in use, not in LRU)
-  │                                   │
-  │    iput(inode) ──────────────────►│  refcount-- 
-  │                                   │  if refcount == 0: add to LRU tail
-  │                                   │  (unused, cached, reclaimable)
-  │                                   │
-  │    (memory pressure) ────────────►│  if refcount == 0 and LRU eviction:
-  │◄── write_inode(inode) ────────────│    write back if dirty
-  │◄── free inode ────────────────────│    remove from icache, free memory
-```
-
-## `iget` — Lookup or Allocate
-
-```c
-struct inode *iget(struct super_block *sb, uint64_t ino);
-```
-
-1. Hash `(sb, ino)` → bucket.
-2. Lock bucket. Search for an existing inode with matching `(sb, i_ino)`.
-3. **Found**: increment `i_refcount`. If it was on the LRU list: remove it. Unlock. Return.
-4. **Not found**: allocate a new `struct inode` via the inode slab cache. Set `i_ino = ino`. Call `sb->s_ops->read_inode(inode)` to fill it from disk. Insert into hash table. Unlock. Return.
-
-## `iput` — Release Reference
-
-```c
-void iput(struct inode *inode);
-```
-
-1. Decrement `i_refcount` (atomic).
-2. If `i_refcount > 0`: return (still in use).
-3. If `i_refcount == 0`:
-   - If `i_links_count == 0` (file deleted while open): call `sb->s_ops->delete_inode()`. Free all data blocks. Free the inode from disk.
-   - Else: add to the LRU tail (available for reclamation, but keep in cache for now).
-
-## Inode Dirty Tracking
-
-When an inode's metadata is modified (permissions, timestamps, size), it is marked dirty:
-
-```c
-mark_inode_dirty(inode);
-```
-
-Dirty inodes are flushed to disk by the writeback daemon or on `fsync`/`sync`. The ext4 filesystem writes dirty inodes through the journal (see [ext4-journaling.md](ext4-journaling.md)).
-
-## Reclamation
-
-The inode cache contributes to kernel memory pressure. Under memory pressure:
-
-1. The page reclamation daemon calls `icache_shrink(count)`.
-2. `count` inodes are removed from the LRU head (oldest unused inodes).
-3. Dirty inodes are written back before eviction.
-4. The inode's associated page cache pages may also be dropped.
+A driver stores an inode when it changes, and not when it leaves the memory. On ext4 that is a part of a transaction of the [journal](ext4-journaling.md), so many changes are written together.
 
 ## Related Documents
 

@@ -50,9 +50,9 @@ Three distinct caches reduce disk I/O:
 |---|---|---|
 | Page cache | File data (4 KB pages) | (inode, page_offset) |
 | Inode cache | `struct vfs_inode` objects | (superblock, inode number) |
-| Dentry cache | `struct dentry` objects | (parent dentry, filename) |
+| Dentry cache | `struct vfs_dentry` objects | (parent dentry, filename) |
 
-The page cache shrinks when memory is needed. The other two do not yet. See [page-cache.md](page-cache.md), [inode-cache.md](inode-cache.md), [dentry-cache.md](dentry-cache.md).
+All of them shrink when memory is needed. See [page-cache.md](page-cache.md), [inode-cache.md](inode-cache.md), [dentry-cache.md](dentry-cache.md).
 
 ## Mount System
 

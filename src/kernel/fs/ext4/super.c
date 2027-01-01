@@ -139,8 +139,6 @@ static int volume_open(struct ext4_volume *vol, struct vfs_super *sb,
         .dir_index = s->feature_compat & EXT4_COMPAT_DIR_INDEX,
     };
     list_init(&vol->orphans);
-    for (u32 i = 0; i < EXT4_INODE_BUCKETS; i++)
-        list_init(&vol->inode_hash[i]);
 
     if (vol->desc_size < EXT4_DESC_SIZE_32 || vol->desc_size > vol->block_size ||
         vol->block_size % vol->desc_size)

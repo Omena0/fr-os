@@ -163,11 +163,6 @@ int ext4_store_inode(struct vfs_inode *in, u32 changed)
 
 /* ----------------------------------------------------------------- memory -- */
 
-static struct list_head *inode_bucket(struct ext4_volume *vol, u32 ino)
-{
-    return &vol->inode_hash[ino % EXT4_INODE_BUCKETS];
-}
-
 static struct vfs_inode *inode_create(struct vfs_super *sb, u32 ino)
 {
     struct ext4_inode *ei = kmalloc_zeroed(sizeof(*ei));
@@ -186,7 +181,7 @@ static struct vfs_inode *inode_create(struct vfs_super *sb, u32 ino)
     in->i_fops = &vfs_file_ops;
     ei->vfs = in;
     list_init(&ei->orphan);
-    list_add(&ei->hash, inode_bucket(sb->s_private, ino));
+    vfs_inode_hash(in, ino);
     return in;
 }
 
@@ -195,7 +190,6 @@ static void inode_destroy(struct vfs_inode *in)
 {
     struct ext4_inode *ei = ext4_i(in);
 
-    list_del(&ei->hash);
     list_del(&ei->orphan);
     kfree(ei, sizeof(*ei));
     in->i_private = NULL;
@@ -240,19 +234,15 @@ static void inode_load(struct vfs_inode *in, const struct ext4_disk_inode *raw)
 int ext4_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out)
 {
     struct ext4_volume *vol = sb->s_private;
-    struct list_head *bucket = inode_bucket(vol, ino);
     struct ext4_disk_inode *raw;
     struct ext4_inode *ei;
     struct vfs_inode *in;
     struct buffer *b;
     int rc;
 
-    list_for_each_entry(ei, bucket, hash) {
-        if (ei->vfs->ino == ino) {
-            *out = vfs_inode_get(ei->vfs);
-            return 0;
-        }
-    }
+    *out = vfs_inode_find(sb, ino);
+    if (*out)
+        return 0;
 
     rc = inode_read(vol, ino, &b, &raw);
     if (rc < 0)

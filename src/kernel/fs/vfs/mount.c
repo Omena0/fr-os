@@ -30,7 +30,7 @@ static void super_close(struct vfs_super *sb)
     int rc = 0;
 
     if (sb->s_root) {
-        vfs_d_drop_tree(sb->s_root);
+        vfs_d_drop_super(sb);
         vfs_dentry_put(sb->s_root);
     }
     vfs_inode_put(sb->s_root_inode);

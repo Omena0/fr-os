@@ -1,11 +1,30 @@
 /*
  * inode.c - inodes: their life, times, attributes and storage.
  */
+#include <hashtable.h>
 #include <klog.h>
 #include <kstring.h>
 #include <ktime.h>
+#include <panic.h>
 #include <uapi/errno.h>
 #include "internal.h"
+
+/* Inodes by the filesystem and the number that it knows them by. An inode is in memory
+ * as long as a name in the cache or an open file has it, see dentry.c. */
+#define INODE_BUCKETS 4096u
+
+static struct hash_table inodes;
+
+void vfs_i_init(void)
+{
+    if (hash_init(&inodes, INODE_BUCKETS) < 0)
+        panic("vfs: no memory for the table of inodes");
+}
+
+static u64 inode_hash(const struct vfs_super *sb, u64 key)
+{
+    return (u64)(uintptr_t)sb ^ key;
+}
 
 static u32 vfs_next_ino(void)
 {
@@ -30,6 +49,7 @@ struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
     in->atime = in->mtime = in->ctime = ktime_realtime_ns();
     refcount_set(&in->i_refs, 1);
     list_init(&in->i_sb_list);
+    list_init(&in->i_hash);
     pagecache_init(in);
     if (sb) {
         vfs_lock();
@@ -46,6 +66,27 @@ struct vfs_inode *vfs_inode_get(struct vfs_inode *in)
     return in;
 }
 
+void vfs_inode_hash(struct vfs_inode *in, u64 key)
+{
+    in->i_key = key;
+    list_add(&in->i_hash, hash_bucket(&inodes, inode_hash(in->i_sb, key)));
+}
+
+void vfs_inode_unhash(struct vfs_inode *in)
+{
+    list_del_init(&in->i_hash);
+}
+
+struct vfs_inode *vfs_inode_find(struct vfs_super *sb, u64 key)
+{
+    struct vfs_inode *in;
+
+    list_for_each_entry(in, hash_bucket(&inodes, inode_hash(sb, key)), i_hash)
+        if (in->i_sb == sb && in->i_key == key)
+            return vfs_inode_get(in);
+    return NULL;
+}
+
 /* What was written to a file that still has a name has to get to the disk. */
 static void drop_pages(struct vfs_inode *in)
 {
@@ -57,8 +98,8 @@ static void drop_pages(struct vfs_inode *in)
     pagecache_drop(in);
 }
 
-/* The final decrement happens under the lock, so a driver searching s_inodes
- * never finds an inode that is on its way out. */
+/* The final decrement happens under the lock, so that nobody
+ * finds an inode that is on its way out. */
 void vfs_inode_put(struct vfs_inode *in)
 {
     if (!in)
@@ -66,6 +107,7 @@ void vfs_inode_put(struct vfs_inode *in)
     vfs_lock();
     if (refcount_dec_and_test(&in->i_refs)) {
         list_del_init(&in->i_sb_list);
+        vfs_inode_unhash(in);
         drop_pages(in);
         if (in->i_ops && in->i_ops->iput)
             in->i_ops->iput(in);     /* driver state, and storage if unlinked */

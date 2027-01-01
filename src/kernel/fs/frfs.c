@@ -390,6 +390,7 @@ static struct vfs_inode *frfs_new_vfs_inode(struct vfs_super *sb, u32 ino)
     in->i_private = fi;
     in->i_ops = &frfs_inode_ops;
     in->i_fops = &vfs_file_ops;
+    vfs_inode_hash(in, ino);
     return in;
 }
 
@@ -402,12 +403,9 @@ static int frfs_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out)
     struct vfs_inode *in;
     int rc;
 
-    list_for_each_entry(in, &sb->s_inodes, i_sb_list) {
-        if (in->ino == ino) {
-            *out = vfs_inode_get(in);
-            return 0;
-        }
-    }
+    *out = vfs_inode_find(sb, ino);
+    if (*out)
+        return 0;
 
     rc = frfs_fetch_inode(sb->s_private, ino, &di);
     if (rc < 0)

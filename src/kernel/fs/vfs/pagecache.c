@@ -136,6 +136,8 @@ bool pagecache_make_free(bool now)
     vfs_lock();
     if (now || pmm_free() < pmm_total() / LOW_SHARE)
         freed = free_some();
+    if (now && !freed)
+        freed = vfs_d_shrink();
     vfs_unlock();
     return freed;
 }

@@ -2,9 +2,8 @@
  * vfs.c - the virtual filesystem layer: its lock, the drivers, and what is mounted at
  * boot. The other files of this directory have one subject each.
  *
- * Dentry cache: driver-resolved names hang under their parent's d_subdirs and
- * are reused, except that a VFS_SHARED filesystem is asked each time and only keeps
- * the ones in use. Symlinks are followed up to VFS_SYMLINK_MAX. The dentry holds the
+ * Names that were looked up are cached, see dentry.c, except that a VFS_SHARED
+ * filesystem is asked each time and only keeps the ones in use. Symlinks are followed up to VFS_SYMLINK_MAX. The dentry holds the
  * inode reference; an open file holds a dentry reference. A dentry also holds
  * its parent, so ".." and getcwd stay valid in a directory that was removed.
  *
@@ -146,6 +145,8 @@ int vfs_mount_root(void)
     } others[] = { { "ramfs", "/tmp" }, { "devfs", "/dev" } };
     int rc;
 
+    vfs_d_init();
+    vfs_i_init();
     vfs_lock();
     rc = mount_first();
     vfs_unlock();

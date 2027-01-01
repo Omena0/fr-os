@@ -46,6 +46,8 @@
 /* Somebody else changes it too. So every name is looked up by the driver, each time, and
  * an inode is dropped with its last user. */
 #define VFS_SHARED 0x0002u
+/* The driver adds names by itself. So it is asked again for a name that did not exist. */
+#define VFS_VOLATILE 0x0004u
 
 struct vfs_inode;
 struct vfs_dentry;
@@ -137,6 +139,8 @@ struct vfs_inode {
     struct page_cache pages;
     refcount_t i_refs;
     struct list_head i_sb_list;   /* on the superblock's inode list */
+    struct list_head i_hash;      /* see vfs_inode_hash() */
+    u64 i_key;
 };
 
 /* Changes to an inode's metadata. `valid` says which fields count. */
@@ -162,6 +166,8 @@ struct vfs_dentry {
     struct list_head d_child;     /* sibling link in parent->d_subdirs */
     struct list_head d_subdirs;   /* children of this directory */
     struct list_head d_mounts;    /* what is mounted on it, in any mount */
+    struct list_head d_hash;      /* in the cache, by parent and name */
+    struct list_head d_lru;       /* while nobody uses it */
     u32 d_flags;
     refcount_t d_refs;
 };
@@ -199,7 +205,7 @@ struct super_ops {
 
 struct vfs_super {
     u32 s_magic;
-    u32 s_flags;          /* VFS_RDONLY, VFS_SHARED */
+    u32 s_flags;          /* VFS_RDONLY, VFS_SHARED, VFS_VOLATILE */
     u32 s_blocksize;
     struct vfs_inode *s_root_inode;     /* referenced, as is s_root */
     struct vfs_dentry *s_root;          /* set by the VFS */
@@ -284,6 +290,14 @@ void vfs_super_init(struct vfs_super *sb);
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb);
 struct vfs_inode *vfs_inode_get(struct vfs_inode *in);
 void vfs_inode_put(struct vfs_inode *in);
+
+/* For drivers: find an inode that is in memory by a number that is the driver's choice.
+ * vfs_inode_find() returns a new reference, or NULL. The last vfs_inode_put() takes the
+ * inode out again. All under vfs_lock(). */
+void vfs_inode_hash(struct vfs_inode *in, u64 key);
+void vfs_inode_unhash(struct vfs_inode *in);
+struct vfs_inode *vfs_inode_find(struct vfs_super *sb, u64 key);
+
 struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d);
 void vfs_dentry_put(struct vfs_dentry *d);
 

@@ -39,7 +39,6 @@
  * directories stays well below. */
 #define EXT4_OP_BLOCKS 64u
 
-#define EXT4_INODE_BUCKETS 1024u
 
 struct ext4_journal;
 
@@ -85,7 +84,6 @@ struct ext4_volume {
     u64 reserved_blocks;        /* see ext4_alloc_blocks() */
 
     struct list_head orphans;   /* ext4_inode.orphan, newest first */
-    struct list_head inode_hash[EXT4_INODE_BUCKETS];
     struct ext4_listing *listing;       /* see htree.c */
     bool writable;              /* the device and the features allow changes */
     bool failed;                /* no more changes: see ext4_fail() */
@@ -94,7 +92,6 @@ struct ext4_volume {
 /* The part of an inode that struct vfs_inode has no field for. */
 struct ext4_inode {
     struct vfs_inode *vfs;
-    struct list_head hash;
     struct list_head orphan;    /* on ext4_volume.orphans */
     u32 next_orphan;            /* the one before it, as on the disk */
     u32 flags;

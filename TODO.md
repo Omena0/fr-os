@@ -2,14 +2,6 @@
 
 Stuff that needs to be implemented in order to run real programs.
 
-## P1: High impact for portability
-
-These will unblock a lot of real programs.
-
-| Feature | What exists now | What to add | Why | Notes |
-| :-- | :-- | :-- | :-- | :-- |
-| **Inode cache, dentry cache** | Dentries and inodes are cached but never evicted. | LRU eviction for both. | Required by VFS design. | See `docs/src/filesystem/inode-cache.md`, `dentry-cache.md`. |
-
 ## P2: For more complex programs
 
 These will be needed for bigger software, but you can get a lot done without them.
@@ -18,7 +10,7 @@ These will be needed for bigger software, but you can get a lot done without the
 | :-- | :-- | :-- | :-- | :-- |
 | **Full threading support** | Threads with private TLS, create/join, mutexes and condition variables. | Detached threads, cancellation, robust futexes and the remaining POSIX thread APIs, such as `pthread_setname_np`. | Needed for multi-threaded programs (runtimes, servers). | |
 | **Networking** | `socket` syscall number exists but no implementation. | Implement a minimal socket layer (at least `socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`). Even if just loopback/virtio-net, it's needed. | Only needed if you want network clients/servers. | This is the biggest dependency if you go this route (drivers + protocol stack). Design in `docs/src/networking/overview.md`. |
-| **Advanced memory** | `mmap` and its relatives, for memory and files, and copy-on-write. | `MADV_FREE` and the other advice of Linux. Huge page support (`MAP_HUGETLB`). NUMA-aware allocation policies. Memory compaction daemon, page reclamation subsystem, configurable overcommit policy. | Mostly for performance/correctness of some allocators and programs. | Less critical than P1. |
+| **Advanced memory** | `mmap` and its relatives, for memory and files, and copy-on-write. | `MADV_FREE` and the other advice of Linux. Huge page support (`MAP_HUGETLB`). NUMA-aware allocation policies. Memory compaction daemon, page reclamation subsystem, configurable overcommit policy. | Mostly for performance/correctness of some allocators and programs. | |
 | **Process/session features** | Sessions, process groups, job control. | `getsid`. A real `ucontext_t` for signal handlers (it is all zero now). | Shells and language runtimes. | |
 | **Dynamic module system** | None. Kernel is monolithic. | ELF module loader (`.ko` files), symbol versioning (CRC), dependency resolution, `init_module`/`cleanup_module`, `sys_finit_module`/`sys_delete_module`. Module memory region in kernel vmalloc space. Security: `CAP_SYS_MODULE` gate. | Allows loading drivers, filesystems, protocols at runtime. | Design in `docs/src/kernel/module-system.md`. |
 | **Split large files** | Several files hold many subjects. The largest are `src/kernel/proc/process.c` (2200 lines), `sched/sched.c` (2000), `src/boot/stage2.c` (1800), `fs/frfs.c`, `console/console.c` and `mm/pmm.c` (1300-1400 each). | Split them into smaller files that each have one subject, inside a folder where that fits, as `src/kernel/syscalls/` does. The same for large tests and userland programs. | Easier to find, review and change things. | The Makefile finds kernel sources in any subfolder of `src/kernel`, but libc sources only directly in `src/libc/src`. |
@@ -77,8 +69,6 @@ Kernel:
 
 - **Disk I/O stops everything else on its CPU.** The VFS is under one spinlock and the disk drivers poll with preemption off. Needs I/O by interrupt (MSI-X) and a lock that can sleep.
 - **`^C` takes about 1.3 s to stop a CPU-bound program.** The cause is not known yet.
-- **Large directories are slow.** The cached names of a directory are a list that is searched one by one. Needs a hash table.
-- **Names and inodes stay in memory forever** (see the cache row in P1).
 - **IDE is slow:** about 509 µs for a 4 KiB read, against 12 µs on virtio. Matters on real hardware until there is AHCI or NVMe.
 - **Timers have a resolution of 10 ms,** and more than one CPU is untested.
 
@@ -89,4 +79,4 @@ Tests and tooling:
 - **CI takes about 1m40s:** about 25 s are runtime tests under emulation, and installing packages is a noticeable part.
 - **The ext4 stress test is not in `make check`,** because it is slow without KVM: 20 s with it, for the default size. CI runs a smaller one.
 
-**Recommendation:** Tackle in order: **Inode and dentry cache → Module system → Drivers → Networking → Security → Init system → GUI/Shell**.
+**Recommendation:** Tackle in order: **Module system → Drivers → Networking → Security → Init system → GUI/Shell**.

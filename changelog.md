@@ -15,6 +15,7 @@
 - `mprotect` and `munmap` work on any range, also over several mappings, and report errors as Linux does. `munmap` of nothing is not an error, and `brk` returns the current end of the heap when it cannot change it.
 - Files that were read or written stay in memory as long as nobody else needs it, so reading them again is fast. The limit was 1/16 of the memory.
 - `mmap` can map files, and `MAP_SHARED` memory is shared with child processes. Added `msync`. An access behind the end of a mapped file is `SIGBUS`, and futexes work between processes.
+- Directories with many files are fast, and names that were looked up no longer fill the memory: those that were not used for a long time are dropped.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.
 - The console scrolls faster: it only draws the characters that change.

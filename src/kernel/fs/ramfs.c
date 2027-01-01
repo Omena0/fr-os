@@ -7,6 +7,7 @@
  *
  * The VFS calls every operation under vfs_lock(), so none of this needs a lock of its own.
  */
+#include <hashtable.h>
 #include <kstring.h>
 #include <pagecache.h>
 #include <pmm.h>
@@ -37,7 +38,7 @@ struct ramfs_dir {
 
 struct ramfs_super {
     struct vfs_super sb;
-    struct list_head hash[HASH_BUCKETS];
+    struct hash_table names;
     struct list_head orphans;           /* entries of directories that are gone */
     bool releasing;                     /* somebody goes through them already */
 };
@@ -63,11 +64,7 @@ static struct ramfs_super *super_of(const struct vfs_inode *in)
 
 static struct list_head *bucket_of(const struct vfs_inode *dir, const char *name)
 {
-    u32 hash = dir->ino * 2654435761u;
-
-    while (*name)
-        hash = (hash ^ (u8)*name++) * 16777619u;
-    return &super_of(dir)->hash[(hash ^ (hash >> 16)) % HASH_BUCKETS];
+    return hash_bucket(&super_of(dir)->names, hash_name(dir->ino, name));
 }
 
 static struct ramfs_entry *find(const struct vfs_inode *dir, const char *name)
@@ -469,7 +466,10 @@ static const struct inode_ops ramfs_inode_ops = {
 
 static void ramfs_release(struct vfs_super *sb)
 {
-    kfree(sb->s_private, sizeof(struct ramfs_super));
+    struct ramfs_super *rs = sb->s_private;
+
+    hash_destroy(&rs->names);
+    kfree(rs, sizeof(*rs));
 }
 
 /* Every filesystem in memory can use all that there is for them. */
@@ -496,9 +496,7 @@ static int ramfs_mount(const struct vfs_source *source, struct vfs_super **out)
     struct vfs_inode *root = NULL;
 
     (void)source;
-    if (rs && dir) {
-        for (u32 i = 0; i < HASH_BUCKETS; i++)
-            list_init(&rs->hash[i]);
+    if (rs && dir && hash_init(&rs->names, HASH_BUCKETS) == 0) {
         list_init(&rs->orphans);
         rs->sb.s_magic = RAMFS_MAGIC;
         rs->sb.s_blocksize = PAGE_SIZE;
@@ -510,6 +508,8 @@ static int ramfs_mount(const struct vfs_source *source, struct vfs_super **out)
     }
     if (!root) {
         kfree(dir, sizeof(*dir));
+        if (rs && rs->names.buckets)
+            hash_destroy(&rs->names);
         kfree(rs, sizeof(*rs));
         return -ENOMEM;
     }
