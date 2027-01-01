@@ -28,7 +28,8 @@ extern ssize_t sys_get_init_cmd(char *buf, size_t len);
 
 #define TAG FR_INIT_NAME ": "
 #define PROMPT FR_INIT_NAME "> "
-#define MAX_WORDS 32
+#define MAX_LINE 4096
+#define MAX_WORDS (MAX_LINE / 2)
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
@@ -164,7 +165,7 @@ static int run_line(char *line)
 /* Run the startup command from the kernel command line (init=CMD), if any. */
 static void run_autorun(void)
 {
-    char line[512];
+    char line[MAX_LINE];
 
     if (sys_get_init_cmd(line, sizeof(line)) > 0) {
         say("autorun: %s", line);
@@ -174,7 +175,7 @@ static void run_autorun(void)
 
 int main(void)
 {
-    char line[512];
+    char line[MAX_LINE];
 
     printf("%s%s %s (build %s, rev %s)\n", TAG, FR_INIT_NAME,
            KERNEL_VERSION, KERNEL_BUILD_STAMP, KERNEL_GIT_REV);

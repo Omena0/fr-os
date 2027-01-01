@@ -193,6 +193,24 @@ def text(test, columns):
         raise Failure(f"the colours are {colors}")
 
 
+def editing(test, columns):
+    """Lines of the shell that are longer than a row."""
+    line = "echo " + "0123456789" * (columns // 5)
+    for keys, want in (
+            ("", line), ("\x01\x1b[3~E", "E" + line[1:]), ("\x1b[F!", "E" + line[1:] + "!"),
+            ("\x1b[D\x1b[D\x7f", "E" + line[1:-2] + line[-1] + "!"), ("\x15", "9!"),
+            ("\x05\x15", "")):
+        test.guest.serial.send(keys or "\x0c" + line)
+        text = PROMPT + want
+        rows = [text[i:i + columns].rstrip() for i in range(0, len(text), columns)]
+        test.wait(lambda s: s.rows() == rows + [""] * (s.height // HEIGHT - len(rows)),
+                  f"{keys!r} gives something else than {want!r}")
+    test.guest.send(line + "\n")
+    test.guest.expect("\n" + line[5:] + "\n" + PROMPT)
+    test.guest.send("\x1b[A\n")
+    test.guest.expect("\n" + line[5:] + "\n" + PROMPT)
+
+
 def program(test):
     """A program that draws, and the text that comes back after it."""
     test.start_triangle()
@@ -239,7 +257,8 @@ def panic(test):
     test.guest.expect("frame presented")
     test.guest.send("insmod /host/test_crash.ko how=panic\n")
     test.guest.expect("The system has stopped.")
-    test.wait(lambda s: s.rows()[-2] == "The system has stopped.", "no report")
+    test.wait(lambda s: [row for row in s.rows() if row][-1:] == ["The system has stopped."],
+              "no report")
 
 
 # The card, its columns, and what to do.
@@ -263,6 +282,8 @@ def main(argv):
             test = Test(image, scratch, card)
             name = "text"
             text(test, columns)
+            name = "editing"
+            editing(test, columns)
             for case in cases:
                 name = case.__name__
                 case(test)

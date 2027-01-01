@@ -5,11 +5,12 @@
 #include <stddef.h>
 
 /*
- * Read and edit one line into `line` (capacity `max`, NUL-terminated).
- * Echoes, draws a block cursor, supports insertion, Backspace,
- * Ctrl+W / Ctrl+Backspace word delete, Left/Right, Home/End, Delete and
- * Up/Down command-history recall (a fixed 32-entry ring).
- * Returns the line length, or -1 on EOF.
+ * Read a line from the terminal, which has to be in raw mode, into `line` with room for `max`
+ * bytes. Returns its length, or -1 at the end of the input.
+ *
+ * Keys: the arrows, by words with Ctrl; Home and End, or ^A and ^E; Backspace, Delete, ^W for
+ * a word, ^U and ^K for what is before and after the cursor; ^L to clear the screen; and up
+ * and down for earlier lines.
  */
 int line_edit(const char *prompt, char *line, size_t max);
 

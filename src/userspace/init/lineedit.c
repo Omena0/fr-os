@@ -1,362 +1,306 @@
 /*
- * lineedit.c — a small raw-terminal line editor.
+ * lineedit.c - a line editor for terminals in raw mode.
  *
- * The terminal has no line discipline: read() returns raw bytes. This editor
- * owns echo, a block cursor, insertion in the middle, Backspace, Ctrl+W /
- * Ctrl+Backspace word delete, Left/Right, Home/End and Delete.
- *
- * The block cursor is an inverse-video character rather than the hardware
- * cursor because the framebuffer console has no visible cursor. The real
- * terminal cursor is hidden while editing so the serial and framebuffer
- * backends look the same.
- *
- * Kept separate from init so a future shell, debugger or other interactive
- * program can link the same editor.
+ * read() returns single bytes, and nothing is echoed. Everything that is on the screen comes
+ * from show(), which draws the whole line again, over as many rows as it needs. Typing at the
+ * end of the line is the common case, and only writes the new character.
  */
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 #include "lineedit.h"
 
-/* Command history. A small fixed ring of complete lines; Up/Down walk it, and
- * the in-progress line is parked in a draft slot while walking so Down past
- * the newest entry brings it back. */
-#define HIST_MAX       32
-#define HIST_LINE_MAX  512
+#define HISTORY_MAX     200
+#define DEFAULT_COLUMNS 80
 
-static char hist[HIST_MAX][HIST_LINE_MAX];
-static char hist_draft[HIST_LINE_MAX];
-static int hist_count;          /* number of committed entries */
-static int hist_cursor;         /* 0..hist_count, hist_count = fresh line */
-static bool draft_held;         /* the draft slot holds the fresh line */
+/* Keys that are not a character. */
+enum key {
+    KEY_END_OF_INPUT = 0x100, KEY_NONE, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_LEFT,
+    KEY_RIGHT, KEY_WORD_LEFT, KEY_WORD_RIGHT, KEY_HOME, KEY_LINE_END, KEY_UP, KEY_DOWN,
+    KEY_DELETE_WORD, KEY_DELETE_BEFORE, KEY_DELETE_AFTER, KEY_CLEAR,
+};
 
-static void line_draw_plain(const char *prompt, const char *line, size_t len)
+struct editor {
+    const char *prompt;
+    char *line;
+    size_t size;                /* of `line`, with the 0 at its end */
+    size_t length;
+    size_t at;                  /* where the cursor is */
+    size_t row;                 /* and in which row of those that the line has */
+    int entry;                  /* of the history that is shown, or history_count */
+    char *draft;                /* the new line, while another one is shown */
+};
+
+static char *history[HISTORY_MAX];
+static int history_count;
+
+/* ---------------------------------------------------------- the screen ----- */
+
+static bool is_utf8_tail(char c)
 {
-    fputs("\r", stdout);
-    fputs(prompt, stdout);
-    fwrite(line, 1, len, stdout);
-    fputs("\033[K", stdout);
+    return ((unsigned char)c & 0xC0) == 0x80;
+}
+
+/* How many columns a text needs. Every character has one. */
+static size_t width(const char *text, size_t length)
+{
+    size_t columns = 0;
+
+    for (size_t i = 0; i < length; i++)
+        columns += !is_utf8_tail(text[i]);
+    return columns;
+}
+
+static size_t screen_columns(void)
+{
+    struct winsize ws;
+
+    return ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col ? ws.ws_col
+                                                                   : DEFAULT_COLUMNS;
+}
+
+static void show(struct editor *e)
+{
+    size_t columns = screen_columns();
+    size_t start = width(e->prompt, strlen(e->prompt));
+    size_t end = start + width(e->line, e->length), cursor = start + width(e->line, e->at);
+    size_t up;
+
+    if (e->row)
+        printf("\033[%zuA", e->row);
+    printf("\r%s", e->prompt);
+    fwrite(e->line, 1, e->length, stdout);
+    /* After the last column of a row, the cursor only goes on with the next character. */
+    if (end % columns == 0)
+        fputs("\r\n", stdout);
+    fputs("\033[J", stdout);
+    up = end / columns - cursor / columns;
+    if (up)
+        printf("\033[%zuA", up);
+    putchar('\r');
+    if (cursor % columns)
+        printf("\033[%zuC", cursor % columns);
+    e->row = cursor / columns;
     fflush(stdout);
 }
 
-static void line_redraw(const char *prompt, const char *line, size_t len,
-                        size_t pos)
+/* Leave the line as it is, and go to the row after it. */
+static void leave(struct editor *e)
 {
-    fputs("\r", stdout);
-    fputs(prompt, stdout);
-    for (size_t i = 0; i < len; i++) {
-        if (i == pos)
-            printf("\033[7m%c\033[0m", line[i]);
-        else
-            putchar(line[i]);
-    }
-    if (pos == len)
-        fputs("\033[7m \033[0m", stdout);
-    fputs("\033[K", stdout);
+    e->at = e->length;
+    show(e);
+    fputs("\r\n", stdout);
     fflush(stdout);
 }
 
-static void line_delete(char *line, size_t *len, size_t *pos,
-                        size_t from, size_t to)
+/* ------------------------------------------------------------ editing ----- */
+
+static size_t character_before(const struct editor *e, size_t at)
 {
-    if (to > *len)
-        to = *len;
-    if (from >= to)
-        return;
-    memmove(line + from, line + to, *len - to);
-    *len -= to - from;
-    line[*len] = '\0';
-    if (*pos >= to)
-        *pos -= to - from;
-    else if (*pos > from)
-        *pos = from;
+    while (at && is_utf8_tail(e->line[--at]))
+        ;
+    return at;
 }
 
-static void hist_commit(const char *line, size_t len)
+static size_t character_after(const struct editor *e, size_t at)
 {
-    if (len == 0)
+    if (at < e->length)
+        at++;
+    while (at < e->length && is_utf8_tail(e->line[at]))
+        at++;
+    return at;
+}
+
+static size_t word_before(const struct editor *e, size_t at)
+{
+    while (at && e->line[at - 1] == ' ')
+        at--;
+    while (at && e->line[at - 1] != ' ')
+        at--;
+    return at;
+}
+
+static size_t word_after(const struct editor *e, size_t at)
+{
+    while (at < e->length && e->line[at] == ' ')
+        at++;
+    while (at < e->length && e->line[at] != ' ')
+        at++;
+    return at;
+}
+
+static void erase(struct editor *e, size_t from, size_t to)
+{
+    memmove(e->line + from, e->line + to, e->length - to + 1);
+    e->length -= to - from;
+    e->at = from;
+}
+
+static void set_line(struct editor *e, const char *text)
+{
+    e->length = strnlen(text, e->size - 1);
+    memcpy(e->line, text, e->length);
+    e->line[e->length] = '\0';
+    e->at = e->length;
+}
+
+/* Returns whether the screen shows it already. */
+static bool insert(struct editor *e, char c)
+{
+    bool at_end = e->at == e->length;
+
+    if (e->length + 1 >= e->size)
+        return true;
+    memmove(e->line + e->at + 1, e->line + e->at, e->length - e->at + 1);
+    e->line[e->at++] = c;
+    e->length++;
+    if (!at_end || (width(e->prompt, strlen(e->prompt)) + width(e->line, e->length)) %
+                       screen_columns() == 0)
+        return false;
+    putchar(c);
+    fflush(stdout);
+    return true;
+}
+
+/* ------------------------------------------------------------ history ----- */
+
+static void history_add(const char *line)
+{
+    char *copy;
+
+    if (!*line || (history_count && !strcmp(history[history_count - 1], line)))
         return;
-    if (len >= HIST_LINE_MAX)
-        len = HIST_LINE_MAX - 1;
-    /* Skip a repeat of the newest entry. */
-    if (hist_count > 0 && strcmp(hist[hist_count - 1], line) == 0)
+    copy = strdup(line);
+    if (!copy)
         return;
-    if (hist_count < HIST_MAX) {
-        memcpy(hist[hist_count], line, len);
-        hist[hist_count][len] = '\0';
-        hist_count++;
-    } else {
-        /* Ring full: drop the oldest and shift. */
-        memmove(hist[0], hist[1], sizeof(hist[0]) * (HIST_MAX - 1));
-        memcpy(hist[HIST_MAX - 1], line, len);
-        hist[HIST_MAX - 1][len] = '\0';
+    if (history_count == HISTORY_MAX) {
+        free(history[0]);
+        memmove(history, history + 1, sizeof(history) - sizeof(history[0]));
+        history_count--;
     }
-    hist_cursor = hist_count;
-    draft_held = false;
+    history[history_count++] = copy;
 }
 
-/* Load a history entry into the edit buffer, resetting the cursor to the end,
- * and redraw. `hist[hist_cursor]` is the entry to show. */
-static void hist_load(char *line, size_t *len, size_t *pos, const char *prompt)
+static void history_move(struct editor *e, int by)
 {
-    size_t n = strnlen(hist[hist_cursor], HIST_LINE_MAX - 1);
+    int entry = e->entry + by;
 
-    memcpy(line, hist[hist_cursor], n);
-    line[n] = '\0';
-    *len = n;
-    *pos = n;
-    line_redraw(prompt, line, *len, *pos);
+    if (entry < 0 || entry > history_count)
+        return;
+    if (e->entry == history_count) {
+        free(e->draft);
+        e->draft = strdup(e->line);
+    }
+    e->entry = entry;
+    set_line(e, entry < history_count ? history[entry] : e->draft ? e->draft : "");
 }
 
-/* Move one word left: back over the separator, then the word itself, stopping
- * on a UTF-8 character boundary like the word delete does. */
-static void line_word_left(const char *line, size_t *pos)
-{
-    size_t p = *pos;
-
-    while (p > 0 && line[p - 1] == ' ')
-        p--;
-    while (p > 0 && (line[p - 1] & 0xC0) == 0x80)
-        p--;
-    while (p > 0 && line[p - 1] != ' ')
-        p--;
-    *pos = p;
-}
-
-/* Move one word right: skip the separator, then the word, and land on a
- * UTF-8 character boundary at the start of the following word. */
-static void line_word_right(const char *line, size_t len, size_t *pos)
-{
-    size_t p = *pos;
-
-    while (p < len && line[p] == ' ')
-        p++;
-    while (p < len && line[p] != ' ')
-        p++;
-    while (p < len && (line[p] & 0xC0) == 0x80)
-        p++;
-    *pos = p;
-}
+/* --------------------------------------------------------------- keys ----- */
 
 static int read_byte(void)
 {
     unsigned char c;
 
-    return read(0, &c, 1) == 1 ? (int)c : -1;
+    return read(STDIN_FILENO, &c, 1) == 1 ? c : KEY_END_OF_INPUT;
 }
 
-/* Consume a CSI sequence (after ESC [). Returns false on EOF. */
-static bool handle_csi(char *line, size_t *len, size_t *pos,
-                       const char *prompt)
+/* After ESC [: numbers with ; between them, and a character that says what it is. */
+static int read_sequence(void)
 {
-    int params[4] = { 0, 0, 0, 0 };
-    int np = 0;
-    int v = 0;
-    bool have = false;
+    int numbers[2] = { 0, 0 }, count = 0, c;
+    bool control;
 
-    for (;;) {
-        int c = read_byte();
-
-        if (c < 0)
-            return false;
-        if (c >= '0' && c <= '9') {
-            v = v * 10 + (c - '0');
-            have = true;
-            continue;
-        }
-        if (c == ';') {
-            if (np < 4)
-                params[np++] = have ? v : 0;
-            v = 0;
-            have = false;
-            continue;
-        }
-        if (np < 4)
-            params[np++] = have ? v : 0;
-
-        if (c == '~') {
-            int p = params[0];
-
-            if (p == 3 && *pos < *len) {            /* Delete */
-                line_delete(line, len, pos, *pos, *pos + 1);
-                line_redraw(prompt, line, *len, *pos);
-            } else if (p == 1) {                    /* Home */
-                *pos = 0;
-                line_redraw(prompt, line, *len, *pos);
-            } else if (p == 4) {                    /* End */
-                *pos = *len;
-                line_redraw(prompt, line, *len, *pos);
-            } else if ((p == 127 || p == 8) && np >= 2 && params[1] == 5) {
-                /* Ctrl+Backspace in modifyOtherKeys form. */
-                size_t from = *pos;
-
-                while (from > 0 && line[from - 1] == ' ')
-                    from--;
-                while (from > 0 && line[from - 1] != ' ')
-                    from--;
-                line_delete(line, len, pos, from, *pos);
-                line_redraw(prompt, line, *len, *pos);
-            }
-        } else if (c == 'A' || c == 'B') {
-            /* Up/Down: walk the command history. The first time Up is pressed
-             * from a fresh line, park the in-progress text in the draft slot
-             * so Down past the newest entry restores it. */
-            if (!hist_count)
-                goto csi_done;
-
-            if (hist_cursor == hist_count && !draft_held) {
-                size_t d = *len < HIST_LINE_MAX - 1 ? *len
-                                                    : HIST_LINE_MAX - 1;
-
-                memcpy(hist_draft, line, d);
-                hist_draft[d] = '\0';
-                draft_held = true;
-            }
-
-            if (c == 'A' && hist_cursor > 0) {
-                hist_cursor--;
-            } else if (c == 'B' && hist_cursor < hist_count) {
-                hist_cursor++;
-            }
-
-            if (hist_cursor == hist_count) {
-                if (draft_held) {
-                    size_t n = strlen(hist_draft);
-
-                    memcpy(line, hist_draft, n);
-                    line[n] = '\0';
-                    *len = n;
-                    *pos = n;
-                    line_redraw(prompt, line, *len, *pos);
-                }
-            } else {
-                hist_load(line, len, pos, prompt);
-            }
-        } else if (c == 'C') {
-            /* Ctrl modifier (param 1;5 or lone 5) moves one word right. */
-            bool ctrl = (np >= 2 && params[1] == 5) ||
-                        (np == 1 && params[0] == 5);
-
-            if (ctrl)
-                line_word_right(line, *len, pos);
-            else if (*pos < *len)
-                (*pos)++;
-            line_redraw(prompt, line, *len, *pos);
-        } else if (c == 'D') {
-            bool ctrl = (np >= 2 && params[1] == 5) ||
-                        (np == 1 && params[0] == 5);
-
-            if (ctrl)
-                line_word_left(line, pos);
-            else if (*pos > 0)
-                (*pos)--;
-            line_redraw(prompt, line, *len, *pos);
-        } else if (c == 'H') {
-            *pos = 0;
-            line_redraw(prompt, line, *len, *pos);
-        } else if (c == 'F') {
-            *pos = *len;
-            line_redraw(prompt, line, *len, *pos);
-        }
-csi_done:
-        return true;
+    while ((c = read_byte()) < '@') {
+        if (c == ';')
+            count++;
+        else if (c >= '0' && c <= '9' && count < 2)
+            numbers[count] = numbers[count] * 10 + c - '0';
     }
+    control = numbers[1] == 5 || (count == 0 && numbers[0] == 5);
+    switch (c) {
+    case KEY_END_OF_INPUT: return c;
+    case 'A': return KEY_UP;
+    case 'B': return KEY_DOWN;
+    case 'C': return control ? KEY_WORD_RIGHT : KEY_RIGHT;
+    case 'D': return control ? KEY_WORD_LEFT : KEY_LEFT;
+    case 'H': return KEY_HOME;
+    case 'F': return KEY_LINE_END;
+    case '~': break;
+    default:  return KEY_NONE;
+    }
+    switch (numbers[0]) {
+    case 1: case 7: return KEY_HOME;
+    case 4: case 8: return control ? KEY_DELETE_WORD : KEY_LINE_END;
+    case 3:         return KEY_DELETE;
+    case 127:       return control ? KEY_DELETE_WORD : KEY_BACKSPACE;
+    default:        return KEY_NONE;
+    }
+}
+
+static int read_key(void)
+{
+    int c = read_byte();
+
+    switch (c) {
+    case '\r': case '\n':   return KEY_ENTER;
+    case '\b': case 0x7F:   return KEY_BACKSPACE;
+    case 'A' - '@':         return KEY_HOME;
+    case 'E' - '@':         return KEY_LINE_END;
+    case 'K' - '@':         return KEY_DELETE_AFTER;
+    case 'L' - '@':         return KEY_CLEAR;
+    case 'U' - '@':         return KEY_DELETE_BEFORE;
+    case 'W' - '@':         return KEY_DELETE_WORD;
+    case 0x1B:              break;
+    default:                return c < ' ' ? KEY_NONE : c;
+    }
+    c = read_byte();
+    if (c == '[' || c == 'O')
+        return read_sequence();
+    return c == KEY_END_OF_INPUT ? c : KEY_NONE;
+}
+
+/* ------------------------------------------------------------------------- */
+
+static bool edit(struct editor *e, int key)
+{
+    switch (key) {
+    case KEY_NONE:          return true;
+    case KEY_BACKSPACE:     erase(e, character_before(e, e->at), e->at); break;
+    case KEY_DELETE:        erase(e, e->at, character_after(e, e->at)); break;
+    case KEY_DELETE_WORD:   erase(e, word_before(e, e->at), e->at); break;
+    case KEY_DELETE_BEFORE: erase(e, 0, e->at); break;
+    case KEY_DELETE_AFTER:  erase(e, e->at, e->length); break;
+    case KEY_LEFT:          e->at = character_before(e, e->at); break;
+    case KEY_RIGHT:         e->at = character_after(e, e->at); break;
+    case KEY_WORD_LEFT:     e->at = word_before(e, e->at); break;
+    case KEY_WORD_RIGHT:    e->at = word_after(e, e->at); break;
+    case KEY_HOME:          e->at = 0; break;
+    case KEY_LINE_END:      e->at = e->length; break;
+    case KEY_UP:            history_move(e, -1); break;
+    case KEY_DOWN:          history_move(e, 1); break;
+    case KEY_CLEAR:         fputs("\033[H\033[2J", stdout); e->row = 0; break;
+    default:                return insert(e, (char)key);
+    }
+    return false;
 }
 
 int line_edit(const char *prompt, char *line, size_t max)
 {
-    size_t len = 0, pos = 0;
+    struct editor e = { .prompt = prompt, .line = line, .size = max, .entry = history_count };
+    int key;
 
     line[0] = '\0';
-    fputs("\033[?25l", stdout);
-    line_redraw(prompt, line, len, pos);
-
-    for (;;) {
-        int c = read_byte();
-
-        if (c < 0) {
-            line_draw_plain(prompt, line, len);
-            fputs("\033[0m\033[?25h\n", stdout);
-            fflush(stdout);
-            return -1;
-        }
-        if (c == '\r' || c == '\n') {
-            line_draw_plain(prompt, line, len);
-            fputs("\033[0m\033[?25h\n", stdout);
-            fflush(stdout);
-            hist_commit(line, len);
-            return (int)len;
-        }
-        if (c == '\b' || c == 0x7f) {                /* Backspace */
-            if (pos > 0) {
-                size_t from = pos - 1;
-                /* Back up over continuation bytes (0x80-0xBF) to find
-                 * the start of the UTF-8 character (the lead byte, which
-                 * is anything else). Deleting byte by byte would leave a
-                 * dangling lead byte that renders as U+FFFD. */
-                while (from > 0 && (line[from] & 0xC0) == 0x80)
-                    from--;
-                line_delete(line, &len, &pos, from, pos);
-                line_redraw(prompt, line, len, pos);
-            }
-            continue;
-        }
-        if (c == 0x17) {  /* Ctrl+W / Ctrl+Backspace */
-            size_t from = pos;
-
-            while (from > 0 && line[from - 1] == ' ')
-                from--;
-            /* Back up over UTF-8 continuation bytes so the deleted word
-             * ends at a character boundary, not mid-code-point. */
-            while (from > 0 && (line[from - 1] & 0xC0) == 0x80)
-                from--;
-            while (from > 0 && line[from - 1] != ' ')
-                from--;
-            line_delete(line, &len, &pos, from, pos);
-            line_redraw(prompt, line, len, pos);
-            continue;
-        }
-        if (c == 0x1b) {
-            int c1 = read_byte();
-
-            if (c1 < 0) {
-                fputs("\033[0m\033[?25h\n", stdout);
-                return -1;
-            }
-            if (c1 == '[') {
-                if (!handle_csi(line, &len, &pos, prompt)) {
-                    fputs("\033[0m\033[?25h\n", stdout);
-                    return -1;
-                }
-            } else if (c1 == 'O') {
-                int c2 = read_byte();
-
-                if (c2 == 'C' && pos < len) {
-                    pos++;
-                    line_redraw(prompt, line, len, pos);
-                } else if (c2 == 'D' && pos > 0) {
-                    pos--;
-                    line_redraw(prompt, line, len, pos);
-                } else if (c2 == 'H') {
-                    pos = 0;
-                    line_redraw(prompt, line, len, pos);
-                } else if (c2 == 'F') {
-                    pos = len;
-                    line_redraw(prompt, line, len, pos);
-                }
-            }
-            continue;
-        }
-        if (c < 0x20)
-            continue;
-        if (len + 1 >= max)
-            continue;
-        memmove(line + pos + 1, line + pos, len - pos);
-        line[pos] = (char)c;
-        len++;
-        pos++;
-        line[len] = '\0';
-        line_redraw(prompt, line, len, pos);
-    }
+    show(&e);
+    while ((key = read_key()) != KEY_ENTER && key != KEY_END_OF_INPUT)
+        if (!edit(&e, key))
+            show(&e);
+    leave(&e);
+    free(e.draft);
+    if (key == KEY_END_OF_INPUT)
+        return -1;
+    history_add(line);
+    return (int)e.length;
 }
