@@ -69,4 +69,7 @@ void wait_sleep_us(u64 us);
  */
 bool wait_scheduler_ready(void);
 
+/* Whether the caller may sleep now: not in an interrupt handler, and without a spinlock. */
+bool wait_can_sleep(void);
+
 #endif /* WAIT_H */

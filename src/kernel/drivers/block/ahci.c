@@ -153,7 +153,6 @@ struct ahci {
     struct port *ports[32];
 };
 
-static unsigned disk_count;
 
 static u32 read32(const struct ahci *ahci, unsigned reg)
 {
@@ -414,10 +413,9 @@ static int add_disk(struct port *port)
         memcpy(&sectors, &id[ID_SECTORS_48], sizeof(sectors));
     else
         sectors = id[ID_SECTORS_28] | (u32)id[ID_SECTORS_28 + 1] << 16;
-    ksnprintf(port->name, sizeof(port->name), "sd%c", 'a' + disk_count);
     port->block = (struct block_device){
         .owner = THIS_MODULE,
-        .name = port->name,
+        .prefix = "sd",
         .sectors = sectors,
         .read = ahci_read,
         .write = ahci_write,
@@ -427,7 +425,7 @@ static int add_disk(struct port *port)
     rc = block_register(&port->block);
     if (rc == 0) {
         port->registered = true;
-        disk_count++;
+        strlcpy(port->name, port->block.name, sizeof(port->name));
     }
     return rc;
 }

@@ -297,6 +297,12 @@ int usb_submit(struct usb_transfer *transfer)
 }
 EXPORT_SYMBOL(usb_submit);
 
+void usb_poll(struct usb_device *dev)
+{
+    dev->host->ops->poll(dev->host);
+}
+EXPORT_SYMBOL(usb_poll);
+
 int usb_clear_halt(struct usb_device *dev, const struct usb_endpoint *endpoint)
 {
     int rc;

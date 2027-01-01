@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`mount-disks`, `machine-smoke`, `input-smoke`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `machine-smoke`, `input-smoke`, `usb-disks`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to

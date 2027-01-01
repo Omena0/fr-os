@@ -28,6 +28,7 @@ struct vfs_mount *vfs_root;
 /* Write everything, and free the superblock. Nobody uses it any more. */
 static void super_close(struct vfs_super *sb)
 {
+    struct block_device *dev = sb->s_dev;
     int rc = 0;
 
     if (sb->s_root) {
@@ -43,12 +44,12 @@ static void super_close(struct vfs_super *sb)
         rc = sb->s_ops->stop(sb);
     if (rc < 0)
         klog(KLOG_ERROR, "could not write all of %s: %d", sb->s_name, rc);
-    if (sb->s_dev) {
-        sb->s_dev->super = NULL;
-        module_put(sb->s_dev->owner);
-    }
+    if (dev)
+        dev->super = NULL;
     if (sb->s_ops && sb->s_ops->release)
         sb->s_ops->release(sb);         /* sb is not there any more */
+    if (dev)
+        block_put(dev);
 }
 
 static void super_put(struct vfs_super *sb)
@@ -110,7 +111,7 @@ int vfs_super_open(struct fs_type *fs, const struct vfs_source *source,
                                  : DEV_MAKE(0u, ++anonymous);
         if (sb->s_dev) {
             sb->s_dev->super = sb;
-            module_get(sb->s_dev->owner);       /* it was found under vfs_lock() */
+            block_get(sb->s_dev);       /* it was found under vfs_lock() */
         }
         if (source->read_only)
             sb->s_flags |= VFS_RDONLY;

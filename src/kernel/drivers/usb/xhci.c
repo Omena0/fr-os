@@ -3,8 +3,9 @@
  *
  * Everything goes through rings in memory: one for commands to the controller, one for each
  * endpoint of each device, and one where the controller says what has happened. usb.h says
- * what runs where: all that waits is in the thread of USB, so there is one command and one
- * control transfer at a time.
+ * what runs where: nearly all that waits is in the thread of USB, so there is one page for
+ * the contexts that we send, and one for the data of control transfers. Only repairing an
+ * endpoint can happen elsewhere at the same time, and uses neither.
  *
  * `lock` is for the rings. `events_lock` is held while events are handled, also while the
  * functions of transfers that are done are called, and is taken first.
@@ -60,10 +61,23 @@ struct device {
     struct endpoint *endpoints[CONTEXTS];
 };
 
-/* Something that the thread waits for. */
+/* Something that somebody waits for. */
 struct outcome {
     bool done;
     u32 status, control;        /* as in the event */
+};
+
+/* A command on its way. */
+struct command {
+    u64 address;                /* in the ring */
+    struct outcome outcome;
+    struct list_head list;
+};
+
+/* A control transfer on its way. */
+struct control {
+    struct usb_transfer transfer;
+    struct outcome outcome;
 };
 
 /* The pages that the controller has with us. */
@@ -89,8 +103,7 @@ struct xhci {
     struct ring commands;
     unsigned event_next;
     u32 event_cycle;
-    u64 command;                /* the address of the one that is waited for */
-    struct outcome command_outcome, control_outcome;
+    struct list_head waiting;   /* struct command */
     struct wait_queue wake;
     struct device *devices[256];        /* by slot */
 };
@@ -278,6 +291,17 @@ static void set_outcome(struct xhci *x, struct outcome *outcome, u32 status, u32
     wait_queue_wake(&x->wake);
 }
 
+static void command_event(struct xhci *x, const struct trb *event)
+{
+    struct command *c, *next;
+
+    list_for_each_entry_safe(c, next, &x->waiting, list)
+        if (c->address == event->parameter) {
+            list_del_init(&c->list);
+            set_outcome(x, &c->outcome, event->status, event->control);
+        }
+}
+
 static void handle_events(struct xhci *x)
 {
     struct list_head done = LIST_HEAD_INIT(done);
@@ -308,11 +332,7 @@ static void handle_events(struct xhci *x)
             transfer_event(x, &event, &done);
             break;
         case TRB_EVENT_COMMAND:
-            if (event.parameter == x->command) {
-                x->command = 0;
-                x->commands.used = 0;
-                set_outcome(x, &x->command_outcome, event.status, event.control);
-            }
+            command_event(x, &event);
             break;
         case TRB_EVENT_PORT:
             usb_port_changed(&x->host.hub, (unsigned)(event.parameter >> 24 & 0xFF));
@@ -344,6 +364,7 @@ static void xhci_irq(void *arg)
 static bool wait_outcome(struct xhci *x, struct outcome *outcome, u64 timeout_ns)
 {
     u64 deadline = ktime_mono_ns() + timeout_ns;
+    bool can_sleep = wait_can_sleep();
     struct waiter_entry entry;
     struct waiter waiter;
 
@@ -353,7 +374,12 @@ static bool wait_outcome(struct xhci *x, struct outcome *outcome, u64 timeout_ns
         waiter_reset(&waiter);
         if (__atomic_load_n(&outcome->done, __ATOMIC_ACQUIRE) || ktime_mono_ns() >= deadline)
             break;
-        waiter_sleep(&waiter, deadline);
+        if (can_sleep) {
+            waiter_sleep(&waiter, deadline);
+        } else {
+            handle_events(x);
+            pause_cpu();
+        }
     }
     wait_queue_remove(&entry.entry);
     /* It may be there, and only the interrupt was lost. */
@@ -367,30 +393,38 @@ static bool wait_outcome(struct xhci *x, struct outcome *outcome, u64 timeout_ns
 /* Returns the slot that it was about, or a negative errno. */
 static int command(struct xhci *x, u64 parameter, u32 status, u32 control)
 {
+    struct command c = { .outcome = { .done = false } };
+    bool done;
     u32 code;
     u64 flags;
 
     if (x->dead)
         return -EIO;
+    /* The ring has room for more of them than there can be at a time. */
     flags = spinlock_irqsave(&x->lock);
-    x->command_outcome.done = false;
-    x->command = ring_position(&x->commands);
+    c.address = ring_position(&x->commands);
+    list_add_tail(&c.list, &x->waiting);
     ring_put(&x->commands, parameter, status, control, false);
     spinlock_unlock_irqrestore(&x->lock, flags);
     ring_doorbell(x, 0, 0);
 
-    if (!wait_outcome(x, &x->command_outcome, COMMAND_TIMEOUT_NS)) {
+    done = wait_outcome(x, &c.outcome, COMMAND_TIMEOUT_NS);
+    flags = spinlock_irqsave(&x->lock);         /* nobody writes to `c` any more */
+    if (!done)
+        list_del(&c.list);
+    spinlock_unlock_irqrestore(&x->lock, flags);
+    if (!done) {
         klog(KLOG_ERROR, "no answer to command %u (status %08x), giving up the controller",
              TRB_GET_TYPE(control), op_read(x, OP_STATUS));
         x->dead = true;
         return -ETIMEDOUT;
     }
-    code = EVENT_CODE(x->command_outcome.status);
+    code = EVENT_CODE(c.outcome.status);
     if (code != DONE_OK) {
         klog(KLOG_DEBUG, "command %u failed: %u", TRB_GET_TYPE(control), code);
         return -EIO;
     }
-    return (int)TRB_GET_SLOT(x->command_outcome.control);
+    return (int)TRB_GET_SLOT(c.outcome.control);
 }
 
 static u32 *context(const struct xhci *x, u32 *contexts, unsigned index)
@@ -493,8 +527,20 @@ static void fill_endpoint(struct xhci *x, unsigned index, const struct usb_endpo
     c[ENDPOINT_LENGTH] = e->type == USB_CONTROL ? 8 : periodic ? most << 16 | most : 3072;
 }
 
+/* End all transfers without calling their functions. */
+static void endpoint_drop(struct xhci *x, struct endpoint *ep)
+{
+    struct list_head dropped = LIST_HEAD_INIT(dropped);
+    u64 flags = spinlock_irqsave(&x->events_lock);      /* none of them runs now */
+
+    spinlock_acquire(&x->lock);
+    finish_all(ep, -ENODEV, &dropped);
+    spinlock_release(&x->lock);
+    spinlock_unlock_irqrestore(&x->events_lock, flags);
+}
+
 /* Have the controller forget what it was doing with an endpoint, and go on at the place
- * where we write next. All transfers of it are finished. */
+ * where we write next. All transfers of it are dropped. */
 static int endpoint_restart(struct xhci *x, struct device *dev, unsigned index)
 {
     struct endpoint *ep = dev->endpoints[index];
@@ -512,19 +558,11 @@ static int endpoint_restart(struct xhci *x, struct device *dev, unsigned index)
     if (rc >= 0)
         rc = command(x, ring_position(&ep->ring) | ep->ring.cycle, 0,
                      TRB_TYPE(TRB_SET_DEQUEUE) | target);
-    return rc < 0 ? rc : 0;
-}
-
-/* End all transfers without calling their functions. */
-static void endpoint_drop(struct xhci *x, struct endpoint *ep)
-{
-    struct list_head dropped = LIST_HEAD_INIT(dropped);
-    u64 flags = spinlock_irqsave(&x->events_lock);      /* none of them runs now */
-
-    spinlock_acquire(&x->lock);
-    finish_all(ep, -ENODEV, &dropped);
-    spinlock_release(&x->lock);
-    spinlock_unlock_irqrestore(&x->events_lock, flags);
+    endpoint_drop(x, ep);
+    if (rc < 0)
+        return rc;
+    __atomic_store_n(&ep->halted, false, __ATOMIC_SEQ_CST);
+    return 0;
 }
 
 static int xhci_submit(struct usb_transfer *t)
@@ -581,14 +619,8 @@ static int xhci_clear_halt(struct usb_device *usb, const struct usb_endpoint *e)
     struct xhci *x = usb->host->private;
     struct device *dev = usb->host_data;
     struct endpoint *ep = dev->endpoints[endpoint_index(e)];
-    int rc;
 
-    if (!ep)
-        return -EINVAL;
-    rc = endpoint_restart(x, dev, endpoint_index(e));
-    if (rc == 0)
-        __atomic_store_n(&ep->halted, false, __ATOMIC_SEQ_CST);
-    return rc;
+    return ep ? endpoint_restart(x, dev, endpoint_index(e)) : -EINVAL;
 }
 
 /* The highest endpoint that is there, except for one. */
@@ -648,7 +680,6 @@ static void xhci_close(struct usb_device *usb, const struct usb_endpoint *e)
     ep->closed = true;
     spinlock_unlock_irqrestore(&x->lock, flags);
     endpoint_restart(x, dev, index);
-    endpoint_drop(x, ep);
     input_begin(x, dev, 1, 1u << index);
     set_last(x, last_endpoint(dev, index));
     input_send(x, dev, TRB_CONFIGURE);
@@ -667,9 +698,9 @@ static void xhci_close(struct usb_device *usb, const struct usb_endpoint *e)
 
 static void control_done(struct usb_transfer *t)
 {
-    struct xhci *x = t->private;
+    struct control *c = list_entry(t, struct control, transfer);
 
-    set_outcome(x, &x->control_outcome, 0, 0);
+    set_outcome(t->private, &c->outcome, 0, 0);
 }
 
 static int xhci_control(struct usb_device *usb, u8 type, u8 request, u16 value, u16 index,
@@ -681,10 +712,14 @@ static int xhci_control(struct usb_device *usb, u8 type, u8 request, u16 value, 
     struct endpoint *ep = dev->endpoints[CONTROL_ENDPOINT];
     bool input = type & USB_FROM_DEVICE;
     void *buffer = x->pages[PAGE_DATA];
-    struct usb_transfer t = {
-        .device = usb, .endpoint = &endpoint, .length = length, .done = control_done,
-        .private = x, .actual = ~0u, .count = length ? 3 : 2,
+    struct control c = {
+        .transfer = {
+            .device = usb, .endpoint = &endpoint, .length = length, .done = control_done,
+            .private = x, .actual = ~0u, .count = length ? 3 : 2,
+        },
     };
+    struct usb_transfer *t = &c.transfer;
+    bool done;
     u64 flags;
 
     if (length > PAGE_SIZE)
@@ -693,36 +728,30 @@ static int xhci_control(struct usb_device *usb, u8 type, u8 request, u16 value, 
         return -EIO;
     if (length && !input)
         memcpy(buffer, data, length);
-    x->control_outcome.done = false;
 
     flags = spinlock_irqsave(&x->lock);
-    t.first = ring_put(&ep->ring, type | (u64)request << 8 | (u64)value << 16 |
-                                  (u64)index << 32 | (u64)length << 48, 8,
-                       TRB_TYPE(TRB_SETUP) | TRB_IMMEDIATE |
-                       (!length ? 0 : input ? TRB_SETUP_IN : TRB_SETUP_OUT), true);
+    t->first = ring_put(&ep->ring, type | (u64)request << 8 | (u64)value << 16 |
+                                   (u64)index << 32 | (u64)length << 48, 8,
+                        TRB_TYPE(TRB_SETUP) | TRB_IMMEDIATE |
+                        (!length ? 0 : input ? TRB_SETUP_IN : TRB_SETUP_OUT), true);
     if (length)
         ring_put(&ep->ring, virt_to_phys_direct((virt_addr_t)(uintptr_t)buffer), length,
                  TRB_TYPE(TRB_DATA) | TRB_SHORT_IRQ | (input ? TRB_IN : 0), false);
     ring_put(&ep->ring, 0, 0,
              TRB_TYPE(TRB_STATUS) | TRB_IRQ | (length && input ? 0 : TRB_IN), false);
-    list_add_tail(&t.list, &ep->transfers);
-    ring_release(&ep->ring, t.first);
+    list_add_tail(&t->list, &ep->transfers);
+    ring_release(&ep->ring, t->first);
     spinlock_unlock_irqrestore(&x->lock, flags);
     ring_doorbell(x, dev->slot, CONTROL_ENDPOINT);
 
-    if (!wait_outcome(x, &x->control_outcome, CONTROL_TIMEOUT_NS)) {
+    done = wait_outcome(x, &c.outcome, CONTROL_TIMEOUT_NS);
+    if (!done || t->status < 0) {
         endpoint_restart(x, dev, CONTROL_ENDPOINT);
-        endpoint_drop(x, ep);
-        return -ETIMEDOUT;
-    }
-    if (t.status < 0) {
-        ep->halted = false;
-        endpoint_restart(x, dev, CONTROL_ENDPOINT);
-        return t.status;
+        return done ? t->status : -ETIMEDOUT;
     }
     if (length && input)
-        memcpy(data, buffer, t.actual);
-    return (int)t.actual;
+        memcpy(data, buffer, t->actual);
+    return (int)t->actual;
 }
 
 /* ------------------------------------------------------------- devices ----- */
@@ -885,6 +914,11 @@ static int xhci_port_reset(struct usb_hub *hub, unsigned port)
     return -ETIMEDOUT;
 }
 
+static void xhci_poll(struct usb_host *host)
+{
+    handle_events(host->private);
+}
+
 static const struct usb_host_ops host_ops = {
     .ports = { .port_status = xhci_port_status, .port_reset = xhci_port_reset },
     .add_device = xhci_add_device,
@@ -896,6 +930,7 @@ static const struct usb_host_ops host_ops = {
     .submit = xhci_submit,
     .clear_halt = xhci_clear_halt,
     .close = xhci_close,
+    .poll = xhci_poll,
 };
 
 /* ---------------------------------------------------------- controller ----- */
@@ -1075,6 +1110,7 @@ static int xhci_probe(struct pci_device *pci)
     x->host.ops = &host_ops;
     x->host.private = x;
     wait_queue_init(&x->wake);
+    list_init(&x->waiting);
     rc = setup(x);
     if (rc < 0) {
         klog(KLOG_WARN, "error %d", -rc);

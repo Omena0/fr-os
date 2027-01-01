@@ -11,6 +11,7 @@
  * spinlock because the block drivers poll, so there is nothing to sleep on. Once they
  * use interrupts it has to become one that sleeps, and finer.
  */
+#include <export.h>
 #include <block.h>
 #include <klog.h>
 #include <kprintf.h>
@@ -41,6 +42,7 @@ void vfs_lock(void)
     }
     vfs_lock_depth++;
 }
+EXPORT_SYMBOL(vfs_lock);
 
 void vfs_unlock(void)
 {
@@ -50,6 +52,7 @@ void vfs_unlock(void)
     }
     spinlock_preempt_enable();
 }
+EXPORT_SYMBOL(vfs_unlock);
 
 /* ---------------------------------------------------------------- drivers -- */
 

@@ -7,7 +7,8 @@
  *
  * Everything that has to wait for a device runs in one thread, that of usb_queue_work().
  * Also the functions of a driver are called there. Only usb_submit() and
- * usb_queue_work() are for other places, and interrupt handlers can call them.
+ * usb_queue_work() are for other places, and interrupt handlers can call them. A driver of
+ * disks is called with a spinlock, and can wait with usb_poll(): see there.
  * docs/src/drivers/usb.md describes the whole.
  */
 #ifndef USB_H
@@ -159,10 +160,16 @@ struct usb_transfer {
 
 int usb_open(struct usb_device *dev, const struct usb_endpoint *endpoint);
 int usb_submit(struct usb_transfer *transfer);
+/* Also ends transfers that are on their way, without calling `done`. */
 int usb_clear_halt(struct usb_device *dev, const struct usb_endpoint *endpoint);
 /* When this returns, no transfer of the endpoint is on its way, and `done` is not called
  * for those that were. */
 void usb_close(struct usb_device *dev, const struct usb_endpoint *endpoint);
+
+/* Look for what is done now, and call `done` for it. Under a spinlock that is the way to wait.
+ * There, with interrupts on, usb_clear_halt() and usb_control() without data work too, as
+ * long as nothing else makes requests to the same device. */
+void usb_poll(struct usb_device *dev);
 
 /* ------------------------------------------------------------- controllers -- */
 
@@ -206,6 +213,7 @@ struct usb_host_ops {
     int (*submit)(struct usb_transfer *transfer);
     int (*clear_halt)(struct usb_device *dev, const struct usb_endpoint *endpoint);
     void (*close)(struct usb_device *dev, const struct usb_endpoint *endpoint);
+    void (*poll)(struct usb_host *host);
 };
 
 struct usb_host {

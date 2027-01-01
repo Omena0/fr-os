@@ -43,7 +43,7 @@ KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
 # The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
 # MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
 # the kernel instead.
-MODULES := ahci ata frfs hda nvme ps2 sb16 usbcore usbhid xhci
+MODULES := ahci ata frfs hda nvme ps2 sb16 usbcore usbhid usbstorage xhci
 MODULE_SRC_ahci := src/kernel/drivers/block/ahci.c
 MODULE_SRC_ata := src/kernel/drivers/block/ata.c
 MODULE_SRC_frfs := src/kernel/fs/frfs.c
@@ -53,6 +53,7 @@ MODULE_SRC_ps2 := src/kernel/drivers/ps2.c
 MODULE_SRC_sb16 := src/kernel/drivers/sound/sb16.c
 MODULE_SRC_usbcore := $(addprefix src/kernel/drivers/usb/,device.c driver.c hub.c)
 MODULE_SRC_usbhid := $(sort $(wildcard src/kernel/drivers/usb/hid/*.c))
+MODULE_SRC_usbstorage := src/kernel/drivers/usb/storage.c
 MODULE_SRC_xhci := src/kernel/drivers/usb/xhci.c
 BUILTIN ?=
 MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
@@ -573,6 +574,12 @@ input-smoke: $(DISK) $(FS_IMAGE)
 	@echo "== input =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/input_smoke.py $(DISK) || [ $$? -eq 77 ]
 
+# Plug in USB disks and pull them out.
+.PHONY: usb-disks
+usb-disks: $(DISK) $(FS_IMAGE)
+	@echo "== USB disks =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/usb_disks.py $(DISK) || [ $$? -eq 77 ]
+
 # Stop the kernel in several ways, and check its report.
 .PHONY: panic-smoke
 panic-smoke: $(DISK) $(FS_IMAGE) $(BUILD)/test-modules/test_crash.ko
@@ -708,7 +715,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke input-smoke sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke input-smoke usb-disks sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -825,6 +832,7 @@ help:
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
 	@echo "make machine-smoke boot machines with other hardware"
 	@echo "make input-smoke  press keys and move the mouse"
+	@echo "make usb-disks    plug in USB disks and pull them out"
 	@echo "make sound-smoke play tones on each sound card, and measure them"
 	@echo "make panic-smoke stop the kernel in several ways, and check its report"
 	@echo "make clean      remove build/"

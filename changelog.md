@@ -29,6 +29,7 @@
 - Fixed keyboard layouts: `^`, `~` and the backtick do not wait for a letter on a US keyboard, and a Finnish one has the right `´` and `¤`, and `€`, `£`, `µ` and `|` where they belong.
 - The mouse has a wheel. Added `showkey`.
 - Added USB (xHCI), with hubs, keyboards, mice and tablets, which can be plugged in at any time. `run.sh` uses them, and `INPUT=ps2` the PS/2 ones. Added `lsusb` and `/proc/usb`.
+- Added USB sticks and disks. They are `/dev/sda` and so on, and can be mounted. One that is pulled out while it is in use gives errors, and can be unmounted.
 - Modules for PCI devices are loaded when their device is there.
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).

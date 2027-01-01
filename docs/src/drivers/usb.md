@@ -1,12 +1,13 @@
 # USB
 
-USB 1 to 3 through xHCI, the kind of controller that PCs have had since about 2012. Hubs, keyboards, mice and tablets work, and can come and go at any time.
+USB 1 to 3 through xHCI, the kind of controller that PCs have had since about 2012. Hubs, keyboards, mice, tablets, sticks and disks work, and can come and go at any time.
 
 | Module | Source in `src/kernel/drivers/usb/` | |
 |---|---|---|
 | `usbcore` | `device.c`, `driver.c`, `hub.c` | Finds out what a device is, and which driver it gets |
 | `xhci` | `xhci.c`, `xhci.h` | The controller |
 | `usbhid` | `hid/` | Keyboards, mice and tablets |
+| `usbstorage` | `storage.c` | Sticks, disks and card readers |
 
 `lsusb` lists the devices, from `/proc/usb`. That has a line for each interface: the place of the device, its ids, its speed in Mbit/s, the number of the interface, its class and its driver. A place such as `0-5.2` is port 2 of the hub at port 5 of controller 0.
 
@@ -44,20 +45,32 @@ static struct usb_driver driver = {
 - `usb_control()` makes a request and waits for it. Only in `probe`, `remove` and work of `usb_queue_work()`.
 - `usb_open()` prepares an endpoint. Then `usb_submit()` starts a transfer, whose `done` function is called from an interrupt and may submit it again.
 - After an error nothing more is transferred until `usb_clear_halt()`, which has to wait, so `done` queues work for it.
+- Under a spinlock, which is how filesystems call a disk, wait with `usb_poll()` until `done` was called. `usb_clear_halt()`, and `usb_control()` without data, work there too.
 - `usb_close()` ends all transfers. After it, `done` is not called any more. `remove` has to close what it opened, and then to call `usb_cancel_work()` for its work.
 
 ## Keyboards and mice
 
 They describe the format of their reports themselves. `hid/report.c` reads that, so keyboards with a bit for each key and mice with 12 or 16 bits work too. It gives what it finds to the [input layer](input-driver.md). Joysticks and touchpads are ignored.
 
+## Disks
+
+A disk is `/dev/sda` and so on, and is mounted with `mount /dev/sda /somewhere`. Nothing is partitioned yet, so the filesystem has to be on the whole disk. `umount` writes everything, and the disk can be pulled out after it.
+
+If it is pulled out before, all further access is an error, and what was not written is lost. `umount` still works, and the name of the disk is free after that (`block_disconnect()` and `block_get()` in `block.h`).
+
+They are driven through the bulk-only transport, which all of them know. A request that fails is tried three times, after a reset if the transport was the reason.
+
 ## Tests
 
 - `make input-smoke` uses a keyboard, a mouse, a tablet and a hub in QEMU, pulls out a keyboard while a key is down, and unloads all modules.
+- `make usb-disks` plugs disks in and pulls them out, also while they are mounted, and has one that fails once, one with large blocks and one that is read-only.
 - `tests/hid_report.py`, part of `make test-harnesses`, tries descriptions of real kinds of devices, and many that are damaged.
 
 ## Not there yet
 
-- Storage, sound, and everything else that is not for input.
+- The root filesystem on a USB disk: devices are found only after it is mounted.
+- A card reader notices only when it is plugged in whether there is a card.
+- Sound, network and everything else.
 - Isochronous transfers, saving power, and streams.
 - Older controllers (UHCI, OHCI, EHCI).
 

@@ -39,6 +39,12 @@ bool wait_scheduler_ready(void)
     return sched_runqueues[this_cpu_id()] != NULL && current_task() != NULL;
 }
 
+bool wait_can_sleep(void)
+{
+    return wait_scheduler_ready() && irqs_enabled() && !this_cpu()->preempt_count;
+}
+EXPORT_SYMBOL(wait_can_sleep);
+
 void wait_spin_us(u64 us)
 {
     u64 deadline = rdtsc() + wait_us_to_tsc(us);

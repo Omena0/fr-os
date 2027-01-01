@@ -130,7 +130,6 @@ struct disk {
     struct block_device block;
     struct nvme *nvme;
     u32 id;
-    unsigned sectors_shift;     /* a block of it has this many sectors, as a power of 2 */
     char name[16];
     struct list_head list;
 };
@@ -277,13 +276,13 @@ static int transfer_blocks(struct disk *disk, enum disk_command opcode, u64 lba,
                            const u8 *data)
 {
     struct nvme *nvme = disk->nvme;
-    u64 *list = page_memory(nvme, PAGE_LIST), block = lba >> disk->sectors_shift;
+    u64 *list = page_memory(nvme, PAGE_LIST), block = lba >> disk->block.block_shift;
     size_t length = (size_t)sectors * BLOCK_SECTOR_SIZE;
     struct command command = {
         .opcode = (u8)opcode,
         .disk = disk->id,
         .page = kernel_ptr_to_phys(data),
-        .argument = { (u32)block, (u32)(block >> 32), (sectors >> disk->sectors_shift) - 1 },
+        .argument = { (u32)block, (u32)(block >> 32), (sectors >> disk->block.block_shift) - 1 },
     };
     size_t at = PAGE_SIZE - ((uintptr_t)data & (PAGE_SIZE - 1));
     unsigned count = 0;
@@ -299,45 +298,17 @@ static int transfer_blocks(struct disk *disk, enum disk_command opcode, u64 lba,
     return run(nvme, QUEUE_DISK, &command, DISK_TIMEOUT_US);
 }
 
-/* A part of one block, or memory that the controller cannot use: through our buffer. */
-static int transfer_part(struct disk *disk, enum disk_command opcode, u64 lba, u32 sectors,
-                         u8 *data)
-{
-    u32 per_block = 1u << disk->sectors_shift, offset = (u32)lba & (per_block - 1);
-    u8 *buffer = page_memory(disk->nvme, PAGE_BUFFER), *part = buffer + offset * BLOCK_SECTOR_SIZE;
-    size_t length = (size_t)sectors * BLOCK_SECTOR_SIZE;
-    int rc = 0;
-
-    if (opcode == DISK_READ || sectors < per_block)
-        rc = transfer_blocks(disk, DISK_READ, lba - offset, per_block, buffer);
-    if (rc < 0)
-        return rc;
-    if (opcode == DISK_READ) {
-        memcpy(data, part, length);
-        return 0;
-    }
-    memcpy(part, data, length);
-    return transfer_blocks(disk, DISK_WRITE, lba - offset, per_block, buffer);
-}
-
 static int transfer(struct block_device *dev, enum disk_command opcode, u64 lba, u32 count,
-                    u8 *data)
+                    const u8 *data)
 {
     struct disk *disk = dev->private;
-    u32 per_block = 1u << disk->sectors_shift;
     int rc = 0;
 
     spinlock_acquire(&disk->nvme->lock);
     while (count && rc == 0) {
-        u32 offset = (u32)lba & (per_block - 1), n;
+        u32 n = MIN(count, disk->nvme->max_transfer / BLOCK_SECTOR_SIZE);
 
-        if (offset || count < per_block || (uintptr_t)data & 3) {
-            n = MIN(count, per_block - offset);
-            rc = transfer_part(disk, opcode, lba, n, data);
-        } else {
-            n = MIN(count & ~(per_block - 1), disk->nvme->max_transfer / BLOCK_SECTOR_SIZE);
-            rc = transfer_blocks(disk, opcode, lba, n, data);
-        }
+        rc = transfer_blocks(disk, opcode, lba, n, data);
         lba += n;
         count -= n;
         data += (size_t)n * BLOCK_SECTOR_SIZE;
@@ -353,7 +324,7 @@ static int nvme_read(struct block_device *dev, u64 lba, u32 count, void *data)
 
 static int nvme_write(struct block_device *dev, u64 lba, u32 count, const void *data)
 {
-    return transfer(dev, DISK_WRITE, lba, count, (u8 *)(uintptr_t)data);
+    return transfer(dev, DISK_WRITE, lba, count, data);
 }
 
 static int nvme_flush(struct block_device *dev)
@@ -405,12 +376,13 @@ static int add_disk(struct nvme *nvme, u32 id)
         return -ENOMEM;
     disk->nvme = nvme;
     disk->id = id;
-    disk->sectors_shift = shift - 9;
     ksnprintf(disk->name, sizeof(disk->name), "nvme%un%u", nvme->number, id);
     disk->block = (struct block_device){
         .owner = THIS_MODULE,
         .name = disk->name,
-        .sectors = *(const u64 *)(data + DISK_BLOCKS) << disk->sectors_shift,
+        .sectors = *(const u64 *)(data + DISK_BLOCKS) << (shift - 9),
+        .block_shift = (u8)(shift - 9),
+        .alignment = 4,
         .read = nvme_read,
         .write = data[DISK_ATTRIBUTES] & DISK_IS_PROTECTED ? NULL : nvme_write,
         .flush = nvme->write_cache ? nvme_flush : NULL,

@@ -70,11 +70,9 @@ struct virtio_blk {
     unsigned max_segments;
     bool dead;                          /* it stopped answering and was reset */
     spinlock_t lock;
-    char name[8];
     struct virtq_buffer buffers[MAX_SEGMENTS + 2];
 };
 
-static unsigned disk_count;
 
 /* Wait for the one request that is on its way. */
 static int wait_done(struct virtio_blk *blk, u64 timeout_us)
@@ -85,7 +83,7 @@ static int wait_done(struct virtio_blk *blk, u64 timeout_us)
     while (!virtqueue_take(blk->vq, NULL)) {
         if (rdtsc() - start > limit) {
             /* The device still owns the caller's memory. Only a reset ends that. */
-            klog(KLOG_ERROR, "%s: no answer, giving up the disk", blk->name);
+            klog(KLOG_ERROR, "%s: no answer, giving up the disk", blk->block.name);
             virtio_reset(&blk->vdev);
             blk->dead = true;
             return -EIO;
@@ -232,9 +230,8 @@ static int blk_setup(struct virtio_blk *blk, struct pci_device *pci)
     if (blk->vdev.features & VIRTIO_BLK_F_SEG_MAX)
         blk->max_segments = MAX(2u, MIN(blk->max_segments, config->seg_max));
 
-    ksnprintf(blk->name, sizeof(blk->name), "vd%c", 'a' + disk_count);
     blk->block = (struct block_device){
-        .name = blk->name,
+        .prefix = "vd",
         .sectors = config->capacity[0] | (u64)config->capacity[1] << 32,
         .read = blk_read,
         .write = blk->vdev.features & VIRTIO_BLK_F_RO ? NULL : blk_write,
@@ -261,7 +258,6 @@ static int blk_probe(struct pci_device *pci)
         kfree(blk, sizeof(*blk));
         return rc;
     }
-    disk_count++;
     pci->driver_data = blk;
     return 0;
 }

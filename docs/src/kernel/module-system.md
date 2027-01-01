@@ -28,6 +28,7 @@ These parts of Fr OS are modules, because they are for old hardware or volumes:
 | `nvme` | NVM Express disks, `/dev/nvme0n1` and so on. Loaded when there is such a controller |
 | `ps2` | PS/2 keyboard and mouse. Always loaded |
 | `usbcore`, `xhci`, `usbhid` | [USB](../drivers/usb.md), with keyboards, mice and tablets |
+| `usbstorage` | USB sticks and disks |
 | `sb16` | The Sound Blaster 16 |
 
 `run.sh` asks for the ones that the machine needs. When no driver finds a root filesystem, the kernel tries `frfs` and `ata` from the initrd.

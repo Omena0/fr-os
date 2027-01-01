@@ -56,6 +56,7 @@
 #define ECONNRESET      104
 #define ENOBUFS         105
 #define ETIMEDOUT       110  /* It took too long */
+#define EREMOTEIO       121  /* The device says that it failed */
 #define EADDRINUSE      98
 #define EOVERFLOW       75
 #define EUNKNOWN        999
