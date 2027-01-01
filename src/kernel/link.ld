@@ -62,6 +62,11 @@ SECTIONS
     .rodata : {
         _rodata = .;
         *(.rodata .rodata.*)
+        /* The init functions of module.h, by level. */
+        . = ALIGN(16);
+        _initcalls = .;
+        KEEP(*(SORT_BY_NAME(.initcalls.*)))
+        _einitcalls = .;
         _erodata = .;
     }
 

@@ -29,6 +29,7 @@
  * drive's own cache, so a power failure can still lose or reorder recent writes.
  */
 #include <block.h>
+#include <module.h>
 #include <vfs.h>
 #include <klog.h>
 #include <kstring.h>
@@ -1571,7 +1572,9 @@ static struct fs_type frfs_type = {
     .mount = frfs_mount,
 };
 
-void vfs_init_frfs(void)
+static int frfs_init(void)
 {
-    vfs_register_type(&frfs_type);
+    return vfs_register_type(&frfs_type);
 }
+
+fs_initcall(frfs_init);

@@ -32,11 +32,16 @@ static const struct pci_driver driver = {
     .name = "example", .ids = ids, .probe = example_probe,
 };
 
-void example_init(void)
+static int example_init(void)
 {
     pci_register_driver(&driver);
+    return 0;
 }
+
+module_init(example_init);
 ```
+
+`module_init()` is all it takes to have a driver: the kernel runs every function that is named that way, after it has found the devices.
 
 `probe` is called for every matching device that has no driver yet. It returns 0 to take
 the device, or a negative errno to leave it. In `probe`:

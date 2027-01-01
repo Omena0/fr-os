@@ -21,7 +21,7 @@ int block_register(struct block_device *dev)
     klog(KLOG_INFO, "%s: %llu sectors (%llu KiB)%s", dev->name,
          (unsigned long long)dev->sectors, (unsigned long long)dev->sectors / 2,
          dev->write ? "" : ", read-only");
-    return 0;
+    return block_add_node(dev);
 }
 
 int block_device_count(void)

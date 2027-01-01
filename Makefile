@@ -267,7 +267,8 @@ $(BUILD)/libc.a: $(LIBC_OBJ)
 	$(HOST_AR) rcs $@ $^
 
 # The kernel archive. Kept separate from libc so a kernel-only change does not
-# relink the userspace images.
+# relink the userspace images. It is linked with --whole-archive, because nothing
+# refers to a driver that starts by itself (module.h).
 $(BUILD)/libk.a: $(KERNEL_OBJ)
 	@mkdir -p $(dir $@)
 	@rm -f $@
@@ -284,7 +285,7 @@ $(BUILD)/kernel.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd.c.o \
                    src/kernel/link.ld $(VERIFY_ISA_PY)
 	@mkdir -p $(dir $@)
 	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $@ \
-		$(BUILD)/libk.a $(OBJ)/kernel/initrd.c.o
+		--whole-archive $(BUILD)/libk.a --no-whole-archive $(OBJ)/kernel/initrd.c.o
 	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
 
 # Runtime kernel that embeds initrd-runtime.img so it can exec runtime-tests.
@@ -298,7 +299,7 @@ $(BUILD)/kernel-runtime.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd-runtime.c.o \
                              src/kernel/link.ld $(VERIFY_ISA_PY)
 	@mkdir -p $(dir $@)
 	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $@ \
-		$(BUILD)/libk.a $(OBJ)/kernel/initrd-runtime.c.o
+		--whole-archive $(BUILD)/libk.a --no-whole-archive $(OBJ)/kernel/initrd-runtime.c.o
 	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
 
 # ISA policy is checked on the linked artefact, not trusted from the flags:
@@ -560,7 +561,7 @@ $(BUILD)/kernel-frscript.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd-frscript.c.o 
                               src/kernel/link.ld $(VERIFY_ISA_PY)
 	@mkdir -p $(dir $@)
 	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $@ \
-		$(BUILD)/libk.a $(OBJ)/kernel/initrd-frscript.c.o
+		--whole-archive $(BUILD)/libk.a --no-whole-archive $(OBJ)/kernel/initrd-frscript.c.o
 	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
 
 $(BUILD)/os-frscript.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-frscript.boot $(BUILD)/initrd-frscript.img tools/disk.py

@@ -159,11 +159,8 @@ static int device_open(void *data, u32 flags, struct file **out)
     return 0;
 }
 
-void block_nodes_init(void)
+int block_add_node(struct block_device *dev)
 {
-    for (int i = 0; i < block_device_count(); i++) {
-        struct block_device *dev = block_device_at(i);
-
-        devfs_add_block(dev->name, 0660, block_device_number(dev), device_open, dev);
-    }
+    return devfs_add_block(dev->name, 0660, block_device_number(dev), device_open, dev)
+               ? 0 : -ENOMEM;
 }

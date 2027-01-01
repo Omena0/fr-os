@@ -79,7 +79,6 @@ void console_tty_init(void)
     ps2kbd_init(typed);
     /* The keyboard and the mouse share a controller, which ps2kbd_init() sets up. */
     ps2mouse_init();
-    sb16_init();
 
     /* The handler first: a line that is not masked needs one. */
     idt_set_handler(VECTOR_IRQ_COM1, com1_irq, IST_NONE, 0);

@@ -4,8 +4,8 @@
  * fails because there is no space.
  */
 #include <devfs.h>
-#include <drivers/mem_devices.h>
 #include <kstring.h>
+#include <module.h>
 #include <process.h>
 #include <vfs.h>
 #include <uapi/device.h>
@@ -86,9 +86,12 @@ static int mem_open(void *data, u32 flags, struct file **out)
     return *out ? 0 : -ENOMEM;
 }
 
-void mem_devices_init(void)
+static int mem_devices_init(void)
 {
     for (size_t i = 0; i < ARRAY_SIZE(devices); i++)
         devfs_add(NULL, devices[i].name, 0666, devices[i].rdev, mem_open,
                   (void *)&devices[i]);
+    return 0;
 }
+
+module_init(mem_devices_init);

@@ -9,6 +9,7 @@
  */
 #include <hashtable.h>
 #include <kstring.h>
+#include <module.h>
 #include <pagecache.h>
 #include <pmm.h>
 #include <uapi/errno.h>
@@ -524,8 +525,9 @@ static struct fs_type ramfs_type = {
     .mount = ramfs_mount,
 };
 
-/* Called early in main(); registers the RAM filesystem driver. */
-void vfs_init_ramfs(void)
+static int ramfs_init(void)
 {
-    vfs_register_type(&ramfs_type);
+    return vfs_register_type(&ramfs_type);
 }
+
+fs_initcall(ramfs_init);

@@ -12,6 +12,4 @@
  */
 int procfs_add(const char *name, void (*show)(struct textbuf *out));
 
-void vfs_init_proc(void);
-
 #endif /* PROCFS_H */

@@ -7,6 +7,7 @@
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
+#include <module.h>
 #include <p9_channel.h>
 #include <pmm.h>
 #include <virtio.h>
@@ -153,7 +154,10 @@ static const struct pci_driver p9_driver = {
     .probe = p9_probe,
 };
 
-void virtio_9p_init(void)
+static int virtio_9p_init(void)
 {
     pci_register_driver(&p9_driver);
+    return 0;
 }
+
+module_init(virtio_9p_init);

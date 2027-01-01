@@ -11,13 +11,13 @@
 #include <klog.h>
 #include <kprintf.h>
 #include <kstring.h>
+#include <module.h>
 #include <pmm.h>
 #include <spinlock.h>
 #include <virtio.h>
 #include <vmm.h>
 #include <wait.h>
 #include <uapi/errno.h>
-#include "block_drivers.h"
 
 KLOG_SUBSYSTEM("virtio-blk");
 
@@ -278,7 +278,10 @@ static const struct pci_driver blk_driver = {
     .probe = blk_probe,
 };
 
-void virtio_blk_init(void)
+static int virtio_blk_init(void)
 {
     pci_register_driver(&blk_driver);
+    return 0;
 }
+
+module_init(virtio_blk_init);

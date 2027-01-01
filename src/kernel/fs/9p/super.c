@@ -3,6 +3,7 @@
  */
 #include <klog.h>
 #include <kprintf.h>
+#include <module.h>
 #include "v9fs.h"
 
 KLOG_SUBSYSTEM("9p");
@@ -100,7 +101,9 @@ static struct fs_type v9fs_type = {
     .mount = v9fs_mount,
 };
 
-void vfs_init_9p(void)
+static int v9fs_init(void)
 {
-    vfs_register_type(&v9fs_type);
+    return vfs_register_type(&v9fs_type);
 }
+
+fs_initcall(v9fs_init);

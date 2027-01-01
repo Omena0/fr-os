@@ -9,11 +9,13 @@
  * The firmware has already numbered the buses and given every BAR an address. Both
  * are used as they are.
  */
-#include <pci.h>
 #include <io.h>
 #include <klog.h>
+#include <module.h>
+#include <pci.h>
 #include <spinlock.h>
 #include <vmm.h>
+#include <uapi/errno.h>
 
 KLOG_SUBSYSTEM("pci");
 
@@ -248,15 +250,18 @@ static void scan_bus(u8 bus)
     }
 }
 
-void pci_init(void)
+static int pci_init(void)
 {
     outl(CONFIG_ADDRESS, CONFIG_ENABLE);
     if (inl(CONFIG_ADDRESS) != CONFIG_ENABLE) {
         klog(KLOG_WARN, "no PCI bus");
-        return;
+        return -ENODEV;
     }
     scan_bus(0);
+    return 0;
 }
+
+bus_initcall(pci_init);
 
 /* ------------------------------------------------- drivers ------------------ */
 

@@ -129,9 +129,6 @@ int tty_set_foreground(struct tty *tty, int pgrp);
 
 extern struct tty console_tty;
 
-/* Add /dev/tty, /dev/console, /dev/ptmx and the directory /dev/pts. */
-void tty_devices_init(void);
-
 /*
  * Bring up the console's input: the PS/2 keyboard and mouse, and COM1.
  *

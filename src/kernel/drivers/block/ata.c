@@ -13,9 +13,9 @@
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
+#include <module.h>
 #include <wait.h>
 #include <uapi/errno.h>
-#include "block_drivers.h"
 
 KLOG_SUBSYSTEM("ata");
 
@@ -233,7 +233,7 @@ static int ata_flush(struct block_device *dev)
     return ata_result(d);
 }
 
-void ata_init(void)
+static int ata_init(void)
 {
     static const struct {
         u16 io;
@@ -243,6 +243,8 @@ void ata_init(void)
         { ATA_PRIMARY_IO, ATA_PRIMARY_CTRL, "hda" },
         { ATA_SECONDARY_IO, ATA_SECONDARY_CTRL, "hdc" },
     };
+
+    int found = 0;
 
     for (int ch = 0; ch < 2; ch++) {
         for (int unit = 0; unit < 2; unit++) {
@@ -264,7 +266,11 @@ void ata_init(void)
             b->write = ata_write;
             b->flush = ata_flush;
             b->private = d;
-            block_register(b);
+            if (block_register(b) == 0)
+                found++;
         }
     }
+    return found ? 0 : -ENODEV;
 }
+
+module_init(ata_init);

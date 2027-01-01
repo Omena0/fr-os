@@ -247,12 +247,8 @@ struct fs_type {
 };
 #define VFS_ON_DEVICE 0x0001u   /* needs a block device */
 
-/* Called early in main(): set up the caches, and then register the drivers. */
+/* Set up the caches, before a filesystem is registered. */
 void vfs_init(void);
-void vfs_init_ext4(void);
-void vfs_init_frfs(void);
-void vfs_init_ramfs(void);
-void vfs_init_9p(void);
 
 /* ------------------------------------------------------------ VFS API ----- */
 

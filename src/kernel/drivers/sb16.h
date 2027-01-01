@@ -79,7 +79,6 @@ enum sb16_state {
 /* Max sample rate we program directly via DSP. */
 #define SB16_MAX_RATE     44100u
 
-void sb16_init(void);
 bool sb16_play_start(phys_addr_t dma_phys, size_t dma_size, uint32_t rate_hz);
 void sb16_play_stop(void);
 bool sb16_is_playing(void);

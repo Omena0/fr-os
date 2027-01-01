@@ -33,7 +33,4 @@ void devfs_remove(struct devfs_node *node);
  * Its path below /dev goes to `buf`. Under vfs_lock(). */
 bool devfs_path_of(u32 rdev, u32 mode, char *buf, size_t size);
 
-/* Register the filesystem and its empty root. Before any device is added. */
-void vfs_init_devfs(void);
-
 #endif /* DEVFS_H */

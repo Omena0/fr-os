@@ -2,6 +2,7 @@
  * devices.c - the names of terminals in /dev.
  */
 #include <devfs.h>
+#include <module.h>
 #include <process.h>
 #include <tty.h>
 #include <uapi/device.h>
@@ -28,9 +29,12 @@ static int console_open(void *data, u32 flags, struct file **out)
     return tty_open_file(&console_tty, flags, out);
 }
 
-void tty_devices_init(void)
+static int tty_devices_init(void)
 {
     devfs_add(NULL, "tty", 0666, DEV_TTY, controlling_open, NULL);
     devfs_add(NULL, "console", 0600, DEV_CONSOLE, console_open, NULL);
     pty_init();
+    return 0;
 }
+
+module_init(tty_devices_init);

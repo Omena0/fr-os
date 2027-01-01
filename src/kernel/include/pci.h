@@ -80,9 +80,6 @@ struct pci_driver {
     int (*probe)(struct pci_device *dev);
 };
 
-/* Find every device. */
-void pci_init(void);
-
 /* Offer all devices without a driver to this one. `drv` has to stay valid. */
 void pci_register_driver(const struct pci_driver *drv);
 

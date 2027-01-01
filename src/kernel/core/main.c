@@ -18,15 +18,11 @@
 #include <boot.h>
 #include <cmdline.h>
 #include <gdt.h>
+#include <module.h>
 #include <version.h>
 
 #include <console.h>
 #include <drivers/serial.h>
-#include <drivers/block/block_drivers.h>
-#include <block.h>
-#include <p9_channel.h>
-#include <pci.h>
-#include <procfs.h>
 #include <vfs.h>
 #include <fw_cfg.h>
 #include <drivers/ps2kbd.h>
@@ -39,8 +35,6 @@
 #include <percpu.h>
 #include <pmm.h>
 #include <tty.h>
-#include <devfs.h>
-#include <drivers/mem_devices.h>
 #include <process.h>
 #include <sched.h>
 #include <task.h>
@@ -439,27 +433,14 @@ void kmain(uint64_t bootinfo_phys)
 
     /* Before the filesystems, which give their files the time of day. */
     ktime_init();
-    pci_init();
-    virtio_blk_init();
-    virtio_9p_init();
-    ata_init();
 
     /*
-     * The filesystem drivers and the mount tree: a disk is the root at /, ramfs the
-     * scratch space at /tmp and devfs has the devices at /dev. The disks above must
-     * already be there, because ext4 and frfs look for a volume on them.
-     * 9p has the directories that the host shares.
+     * The drivers and the filesystems (module.h), and then the mount tree: a disk is
+     * the root at /, ramfs the scratch space at /tmp, and devfs has the devices at
+     * /dev.
      */
     vfs_init();
-    vfs_init_9p();
-    vfs_init_ext4();
-    vfs_init_frfs();
-    vfs_init_ramfs();
-    vfs_init_devfs();
-    vfs_init_proc();
-    mem_devices_init();
-    tty_devices_init();
-    block_nodes_init();
+    initcalls_run();
     vfs_mount_root();
     vfs_mount_shares();
 

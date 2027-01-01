@@ -22,11 +22,13 @@
 #include <interrupt.h>
 #include <io.h>
 #include <klog.h>
+#include <module.h>
 #include <pmm.h>
 #include <vmm.h>
 #include <panic.h>
 #include <percpu.h>
 #include <types.h>
+#include <uapi/errno.h>
 
 #include <audio.h>
 #include "sb16.h"
@@ -188,19 +190,19 @@ static bool dma_program(phys_addr_t phys, size_t size)
 
 /* -------------------------------------------------------------- playback -- */
 
-void sb16_init(void)
+static int sb16_init(void)
 {
     klog_set_subsystem_level("sb16", KLOG_DEBUG);
 
     if (!dsp_reset()) {
         klog(KLOG_WARN, "sb16: DSP reset failed — no card at 0x%04x\n",
               SB16_BASE);
-        return;
+        return -ENODEV;
     }
 
     if (!dsp_version_ok()) {
         klog(KLOG_WARN, "sb16: unexpected DSP version\n");
-        return;
+        return -ENODEV;
     }
 
     /* Speaker on. */
@@ -232,7 +234,10 @@ void sb16_init(void)
 
     /* Get the buffer while there is memory that the DMA controller can reach. */
     audio_init();
+    return 0;
 }
+
+module_init(sb16_init);
 
 bool sb16_play_start(phys_addr_t dma_phys, size_t dma_size, uint32_t rate_hz)
 {

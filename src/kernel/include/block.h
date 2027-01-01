@@ -30,7 +30,7 @@ struct block_device {
     u32 writers;                /* how often it is open for writing in /dev */
 };
 
-/* Add a device, which has to stay valid. Only during boot. */
+/* Add a device, which has to stay valid, also to /dev. */
 int block_register(struct block_device *dev);
 
 int block_device_count(void);
@@ -40,8 +40,8 @@ struct block_device *block_device_at(int index);
 u32 block_device_number(const struct block_device *dev);
 struct block_device *block_device_find(u32 number);
 
-/* Add the devices to /dev. */
-void block_nodes_init(void);
+/* Add a device to /dev. For block_register(). */
+int block_add_node(struct block_device *dev);
 
 /* Read or write whole sectors. `buf` is any kernel memory. Both return 0 or a negative
  * errno. */

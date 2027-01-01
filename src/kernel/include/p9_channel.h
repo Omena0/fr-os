@@ -33,6 +33,4 @@ struct p9_channel *p9_channel_find(const char *tag);
 /* The one after `ch`, or the first for NULL. Returns NULL at the end. */
 struct p9_channel *p9_channel_next(struct p9_channel *ch);
 
-void virtio_9p_init(void);
-
 #endif

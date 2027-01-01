@@ -2,6 +2,7 @@
  * super.c - mounting an ext4 volume.
  */
 #include <klog.h>
+#include <module.h>
 #include "ext4.h"
 
 KLOG_SUBSYSTEM("ext4");
@@ -338,7 +339,9 @@ static struct fs_type ext4_type = {
     .mount = ext4_mount,
 };
 
-void vfs_init_ext4(void)
+static int ext4_init(void)
 {
-    vfs_register_type(&ext4_type);
+    return vfs_register_type(&ext4_type);
 }
+
+fs_initcall(ext4_init);

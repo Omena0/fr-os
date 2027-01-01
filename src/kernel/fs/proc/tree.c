@@ -3,6 +3,7 @@
  */
 #include <kprintf.h>
 #include <kstring.h>
+#include <module.h>
 #include <panic.h>
 #include <process.h>
 #include <uapi/errno.h>
@@ -339,7 +340,7 @@ static int proc_mount(const struct vfs_source *source, struct vfs_super **out)
 
 static struct fs_type proc_type = { .name = "proc", .mount = proc_mount };
 
-void vfs_init_proc(void)
+static int proc_init(void)
 {
     const struct proc_node root = { .entry = &root_entry };
 
@@ -354,5 +355,7 @@ void vfs_init_proc(void)
     vfs_unlock();
     proc_super.s_mounts = 1;            /* it stays when nobody has it mounted */
     proc_add_system_files();
-    vfs_register_type(&proc_type);
+    return vfs_register_type(&proc_type);
 }
+
+fs_initcall(proc_init);

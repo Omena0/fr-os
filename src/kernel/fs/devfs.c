@@ -6,6 +6,7 @@
  * somebody has the inode.
  */
 #include <devfs.h>
+#include <module.h>
 #include <panic.h>
 #include <kprintf.h>
 #include <kstring.h>
@@ -214,7 +215,7 @@ static struct fs_type devfs_type = {
     .mount = devfs_mount,
 };
 
-void vfs_init_devfs(void)
+static int devfs_init(void)
 {
     devfs_super.s_magic = DEVFS_MAGIC;
     devfs_super.s_blocksize = PAGE_SIZE;
@@ -226,5 +227,7 @@ void vfs_init_devfs(void)
         panic("devfs: no memory for the root");
     devfs_super.s_root_inode = devfs_root->inode;
     devfs_super.s_mounts = 1;           /* it stays when nobody has it mounted */
-    vfs_register_type(&devfs_type);
+    return vfs_register_type(&devfs_type);
 }
+
+fs_initcall(devfs_init);
