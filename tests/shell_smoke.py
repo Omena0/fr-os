@@ -110,6 +110,18 @@ class Guest:
             self.expect(want)
         return self.expect("\n" + PROMPT)
 
+    def await_notice(self, seen, notice):
+        """Press Enter until the shell reports a change of a background job.
+        `seen` is the output of the command before: a job that is quick is
+        reported there, ahead of the prompt."""
+        notice = plain(notice)
+        deadline = time.time() + ANSWER_TIMEOUT
+        while notice not in plain(seen):
+            if time.time() > deadline:
+                raise Failure(f"expected {notice!r}, got {seen[-400:]!r}")
+            time.sleep(0.1)
+            seen = self.command("")
+
     def close(self):
         qemu = boot.find_qemu(self.proc.pid)
         if qemu:
@@ -171,9 +183,8 @@ def stop_and_continue(guest):
 
 def background(guest):
     guest.command("sleep 1 & echo next", "[1] ", "next\n")
-    guest.command("jobs", "[1] Running    sleep 1\n")
-    time.sleep(1.5)
-    guest.command("", "[1] Done       sleep 1\n")
+    seen = guest.command("jobs", "[1] Running    sleep 1\n")
+    guest.await_notice(seen, "[1] Done       sleep 1\n")
 
     start(guest, "sleep 100")
     guest.send(CTRL_Z)
@@ -188,9 +199,8 @@ def background(guest):
 
 
 def background_read(guest):
-    guest.command("cat &", "[1] ")
-    time.sleep(SETTLE)
-    guest.command("", "[1] Stopped    cat\n")
+    seen = guest.command("cat &", "[1] ")
+    guest.await_notice(seen, "[1] Stopped    cat\n")
     guest.send("fg\n")
     guest.expect("fg\ncat\n")
     guest.send("ef\n")
