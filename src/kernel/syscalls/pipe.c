@@ -10,6 +10,7 @@
 #include <spinlock.h>
 #include <syscall.h>
 #include <task.h>
+#include <vfs.h>
 #include <vmm.h>
 #include <waitqueue.h>
 #include <uapi/errno.h>
@@ -177,7 +178,19 @@ static int pipe_release(struct file *f)
     return 0;
 }
 
+/* Both ends are the same file. */
+static int pipe_stat(struct file *f, struct kstat *st)
+{
+    memset(st, 0, sizeof(*st));
+    st->mode = VFS_IFIFO | 0600;
+    st->nlink = 1;
+    st->blksize = PAGE_SIZE;
+    st->ino = (u32)((uintptr_t)f->private >> 4);
+    return 0;
+}
+
 static const struct file_ops pipe_ops = {
+    .stat = pipe_stat,
     .read = pipe_read_op,
     .write = pipe_write_op,
     .poll = pipe_poll_op,

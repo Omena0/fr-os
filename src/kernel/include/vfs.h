@@ -35,6 +35,7 @@
 
 /* File-type bits (kept in the low bits of the mode). */
 #define VFS_IFMT  0170000
+#define VFS_IFIFO 0010000
 #define VFS_IFCHR 0020000
 #define VFS_IFDIR 0040000
 #define VFS_IFBLK 0060000
