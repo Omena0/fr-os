@@ -55,7 +55,7 @@
 - The libc has `nftw`, `fdopendir`, `execl`, `execlp` and `execle`, and the functions for `/etc/group`.
 - The libc has `fdopen`, `freopen`, `fseek`, `ftell`, `popen`, `crypt`, `getpass` and `getspnam`. `setenv`, `unsetenv` and `system` work, which always failed before, and files that are open when a program ends are written completely.
 - Directories in `/tmp`, `/dev` and `/proc` list `.` and `..` too.
-- The libc has regular expressions, `realpath`, `mkstemp`, `mkdtemp`, `getdelim`, `scandir` and `wctype.h`. Reading large blocks with `fread` is much faster, and an error while reading is no longer taken for the end of the file.
+- The libc has regular expressions, `realpath`, `mkstemp`, `mkdtemp`, `getdelim`, `scandir`, `wctype.h`, and `args.h` for the options of a program. Reading large blocks with `fread` is much faster, and an error while reading is no longer taken for the end of the file.
 - The kernel needs 700 KiB less memory.
 - Fixed the clock: on a busy host it sometimes was wrong by some percent, or only counted in steps of 10 ms, and it was several times too fast or slow on many processors of Intel. KVM now says what the frequency is, so that it does not have to be measured.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
