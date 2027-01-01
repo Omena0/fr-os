@@ -506,7 +506,7 @@ static const struct inode_ops ramfs_inode_ops = {
 
 /* ------------------------------------------------------------- file ops ---- */
 
-/* File-level I/O is shared: see vfs_file_ops in vfs.c, which dispatches
+/* File-level I/O is shared: see vfs_file_ops in vfs/file.c, which dispatches
  * through the inode's i_ops. ramfs inodes point at it via i_fops. */
 
 /* ---------------------------------------------------------------- mount ---- */

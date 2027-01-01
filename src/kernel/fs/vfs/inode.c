@@ -1,0 +1,214 @@
+/*
+ * inode.c - inodes: their life, times, attributes and storage.
+ */
+#include <kstring.h>
+#include <ktime.h>
+#include <uapi/errno.h>
+#include "internal.h"
+
+static u32 vfs_next_ino(void)
+{
+    static u32 global_ino;
+    return (u32)__atomic_add_fetch(&global_ino, 1, __ATOMIC_RELAXED);
+}
+
+struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
+{
+    struct vfs_inode *in = kmalloc_zeroed(sizeof(*in));
+
+    if (!in)
+        return NULL;
+    in->i_sb = sb;
+    in->ino = vfs_next_ino();
+    in->atime = in->mtime = in->ctime = ktime_realtime_ns();
+    refcount_set(&in->i_refs, 1);
+    list_init(&in->i_sb_list);
+    if (sb) {
+        vfs_lock();
+        list_add_tail(&in->i_sb_list, &sb->s_inodes);
+        vfs_unlock();
+    }
+    return in;
+}
+
+struct vfs_inode *vfs_inode_get(struct vfs_inode *in)
+{
+    if (in)
+        refcount_inc(&in->i_refs);
+    return in;
+}
+
+/* The final decrement happens under the lock, so a driver searching s_inodes
+ * never finds an inode that is on its way out. */
+void vfs_inode_put(struct vfs_inode *in)
+{
+    if (!in)
+        return;
+    vfs_lock();
+    if (refcount_dec_and_test(&in->i_refs)) {
+        list_del_init(&in->i_sb_list);
+        if (in->i_ops && in->i_ops->iput)
+            in->i_ops->iput(in);     /* driver state, and storage if unlinked */
+        kfree(in, sizeof(*in));
+    }
+    vfs_unlock();
+}
+
+/* ------------------------------------------------------------- times ------- */
+
+void vfs_touch_ctime(struct vfs_inode *in)
+{
+    in->ctime = ktime_realtime_ns();
+}
+
+void vfs_touch(struct vfs_inode *in)
+{
+    in->mtime = in->ctime = ktime_realtime_ns();
+}
+
+/* How old the access time gets before a read updates it. */
+#define ATIME_MAX_AGE_NS (24ULL * 3600 * NSEC_PER_SEC)
+
+/*
+ * Note that the contents have been read. Storing that every time would turn each
+ * read into a write, so it is done if the last access was before the last change,
+ * which is what programs look at, or a day ago. Under vfs_lock().
+ */
+void vfs_accessed(struct vfs_inode *in)
+{
+    u64 now = ktime_realtime_ns();
+
+    if (in->i_sb->s_flags & (VFS_RDONLY | VFS_SHARED))
+        return;                 /* the other side does it, if it is shared */
+    if (in->atime > in->mtime && in->atime > in->ctime &&
+        now - in->atime < ATIME_MAX_AGE_NS)
+        return;
+    in->atime = now;
+    /* The read itself has worked, and a lost access time is not worth failing it. */
+    if (in->i_ops->store)
+        in->i_ops->store(in, VFS_ATTR_ATIME);
+}
+
+/* For what depends on attributes that somebody else may have changed. */
+void vfs_refresh(struct vfs_inode *in)
+{
+    if (in->i_ops->refresh)
+        in->i_ops->refresh(in);
+}
+
+u64 vfs_inode_size(struct vfs_inode *in)
+{
+    u64 size;
+
+    vfs_lock();
+    vfs_refresh(in);
+    size = in->size;
+    vfs_unlock();
+    return size;
+}
+
+void vfs_stat_inode(struct vfs_inode *in, struct kstat *st)
+{
+    memset(st, 0, sizeof(*st));
+    vfs_lock();
+    vfs_refresh(in);
+    st->size = in->size;
+    st->blksize = in->i_sb->s_blocksize;
+    st->blocks = in->blocks;
+    st->ino = in->ino;
+    st->mode = in->mode;
+    st->nlink = in->nlink;
+    st->uid = in->uid;
+    st->gid = in->gid;
+    st->rdev = in->rdev;
+    st->atime_sec = (s64)(in->atime / NSEC_PER_SEC);
+    st->atime_nsec = in->atime % NSEC_PER_SEC;
+    st->mtime_sec = (s64)(in->mtime / NSEC_PER_SEC);
+    st->mtime_nsec = in->mtime % NSEC_PER_SEC;
+    st->ctime_sec = (s64)(in->ctime / NSEC_PER_SEC);
+    st->ctime_nsec = in->ctime % NSEC_PER_SEC;
+    vfs_unlock();
+}
+
+/* Refuse a mutating operation when the target's superblock is mounted
+ * read-only: POSIX reports EROFS, not EACCES, for a read-only mount. */
+int vfs_may_write(struct vfs_inode *in)
+{
+    if (!in || !in->i_sb)
+        return -ENXIO;
+    if (in->i_sb->s_flags & VFS_RDONLY)
+        return -EROFS;
+    return 0;
+}
+
+/* A driver without fsync has no storage behind it, so there is nothing to do. */
+int vfs_fsync_inode(struct vfs_inode *in)
+{
+    int rc;
+
+    if (!in->i_ops->fsync)
+        return 0;
+    vfs_lock();
+    rc = in->i_ops->fsync(in);
+    vfs_unlock();
+    return rc;
+}
+
+int vfs_truncate_inode(struct vfs_inode *in, u64 size)
+{
+    int rc = vfs_may_write(in);
+
+    if (rc < 0)
+        return rc;
+    if (vfs_is_dir(in))
+        return -EISDIR;
+    if ((in->mode & VFS_IFMT) != VFS_IFREG)
+        return -EINVAL;
+    if (!in->i_ops->truncate)
+        return -EACCES;
+    vfs_lock();
+    rc = in->i_ops->truncate(in, size);
+    vfs_unlock();
+    return rc;
+}
+
+int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len)
+{
+    int rc = vfs_may_write(in);
+
+    if (rc < 0)
+        return rc;
+    if ((in->mode & VFS_IFMT) != VFS_IFREG)
+        return vfs_is_dir(in) ? -EISDIR : -ENODEV;
+    if (!in->i_ops->fallocate)
+        return -EOPNOTSUPP;
+    vfs_lock();
+    rc = in->i_ops->fallocate(in, mode, off, len);
+    vfs_unlock();
+    return rc;
+}
+
+int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr)
+{
+    int rc = vfs_may_write(in);
+
+    /* A request to change nothing does not even change the ctime. */
+    if (rc < 0 || !attr->valid)
+        return rc;
+    vfs_lock();
+    if (attr->valid & VFS_ATTR_MODE)
+        in->mode = (in->mode & VFS_IFMT) | (attr->mode & 07777);
+    if (attr->valid & VFS_ATTR_UID)
+        in->uid = attr->uid;
+    if (attr->valid & VFS_ATTR_GID)
+        in->gid = attr->gid;
+    if (attr->valid & VFS_ATTR_ATIME)
+        in->atime = attr->atime;
+    if (attr->valid & VFS_ATTR_MTIME)
+        in->mtime = attr->mtime;
+    vfs_touch_ctime(in);
+    if (in->i_ops->store)
+        rc = in->i_ops->store(in, attr->valid);
+    vfs_unlock();
+    return rc;
+}
