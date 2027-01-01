@@ -70,8 +70,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `tests/runtime/framework/` - in-OS test framework. Suites are in
   `tests/runtime/kernel/*.c` and `tests/runtime/init/`.
 - `tests/*.py`, `tests/*.sh`, `tests/*.c` - host-side harnesses: `boot_smoke.py`
-  (boots the image and asserts milestones), context-switch harness, TLS harness,
-  schedule-resume check.
+  (boots the image and asserts milestones), context-switch harness, TLS harness.
 - `tools/` - `initrd.py`, `disk.py`, `verify_isa.py` (ISA gate: kernel must be
   GPR-only), `ownership.py` (file claims), `release.py` (versions and release notes), `detect_kbd_layout.sh`, `psf2c.py`,
   `bin2c.py`.

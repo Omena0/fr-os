@@ -53,10 +53,6 @@
  *
  *   E. context_restore() on its own — no outgoing frame published — which is
  *      how a new task's first frame and sched_stop_current()'s hand-off work.
- *
- * Whether the real schedule() compiled to the shape this harness exercises is a
- * separate question, answered mechanically against build/kernel.elf by
- * tests/check_schedule_resume.py.
  */
 
 #include <stdbool.h>

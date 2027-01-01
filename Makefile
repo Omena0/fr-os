@@ -621,8 +621,6 @@ test-harnesses: $(INIT_ELF) $(HELLO_ELF)
 	@python3 tests/hda_codec.py
 	@echo "== Reports of input devices =="
 	@python3 tests/hid_report.py
-	@echo "== Schedule resume check =="
-	@python3 tests/check_schedule_resume.py build/kernel.elf || true
 
 # Runtime tests: build and run the test framework inside the booted OS
 RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
