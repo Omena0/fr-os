@@ -263,6 +263,13 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
             break;
         case 'd': out_num(&o, tm->tm_mday, 2, '0'); break;
         case 'e': out_num(&o, tm->tm_mday, 2, ' '); break;
+        case 'D':
+            out_num(&o, tm->tm_mon + 1, 2, '0');
+            out_put(&o, "/", 1);
+            out_num(&o, tm->tm_mday, 2, '0');
+            out_put(&o, "/", 1);
+            out_num(&o, (tm->tm_year + 1900) % 100, 2, '0');
+            break;
         case 'F':
             out_num(&o, tm->tm_year + 1900, 4, '0');
             out_put(&o, "-", 1);
@@ -292,6 +299,14 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
             out_num(&o, tm->tm_min, 2, '0');
             break;
         case 'S': out_num(&o, tm->tm_sec, 2, '0'); break;
+        case 's': {
+            struct tm copy = *tm;       /* mktime() changes it */
+            char seconds[24];
+
+            snprintf(seconds, sizeof(seconds), "%lld", (long long)mktime(&copy));
+            out_str(&o, seconds);
+            break;
+        }
         case 't': out_put(&o, "\t", 1); break;
         case 'T':
             out_num(&o, tm->tm_hour, 2, '0');

@@ -104,6 +104,17 @@ int putenv(char *string);       /* "NAME=value", which is not copied */
 int clearenv(void);
 int system(const char *command);
 
+/* The path from the root, without links, "." and "..". `out` can be NULL, for malloc(). */
+char *realpath(const char *path, char *out);
+
+/* A new file or directory. The template ends with XXXXXX, which becomes something that nothing
+ * is called, or with that and `suffix` more bytes. */
+int   mkstemp(char *template);
+int   mkostemp(char *template, int flags);
+int   mkstemps(char *template, int suffix);
+int   mkostemps(char *template, int suffix, int flags);
+char *mkdtemp(char *template);
+
 /* Pseudo-terminals. The slave can be opened by name after unlockpt(). */
 int   posix_openpt(int flags);
 int   grantpt(int fd);

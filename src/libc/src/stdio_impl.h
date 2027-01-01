@@ -25,4 +25,7 @@ struct _IO_FILE {
 /* For fflush(NULL), and with it exit(). */
 extern FILE *__stdio_open_files;
 
+/* Have a byte to read in the buffer. Returns -1 at the end, and if it fails. */
+int __stdio_fill(FILE *stream);
+
 #endif /* STDIO_IMPL_H */

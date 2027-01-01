@@ -80,7 +80,10 @@ extern void clearerr(FILE *stream);
 extern size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream);
 extern size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream);
 extern char *fgets(char *s, int size, FILE *stream);
-extern int getline(char **lineptr, size_t *n, FILE *stream);
+/* A line of any length, with what ends it. *line is from malloc(), or NULL at first. Returns how
+ * long it is, or -1 at the end. */
+extern ssize_t getline(char **line, size_t *size, FILE *stream);
+extern ssize_t getdelim(char **line, size_t *size, int delimiter, FILE *stream);
 extern int getc(FILE *stream);
 extern int getchar(void);
 extern int ungetc(int c, FILE *stream);

@@ -314,7 +314,7 @@ void setbuf(FILE *stream, char *buf)
  * and -1 at end of file or on error, with stream->eof/stream->err telling the
  * two apart.
  */
-static int fill_read(FILE *stream)
+int __stdio_fill(FILE *stream)
 {
     int ret;
 
@@ -326,8 +326,10 @@ static int fill_read(FILE *stream)
         ret = sys_read(stream->fd, stream->buf, stream->bufsize);
         if (ret >= 0)
             break;
-        if (__errno != EINTR)
+        if (__errno != EINTR) {
+            stream->err = 1;
             return -1;
+        }
     }
     if (ret == 0) {
         stream->eof = 1;
@@ -347,7 +349,7 @@ int getc(FILE *stream)
         stream->ungot = -1;
         return c;
     }
-    if (fill_read(stream))
+    if (__stdio_fill(stream))
         return EOF;
     return (int)stream->buf[stream->rpos++];
 }
@@ -362,7 +364,6 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
     unsigned char *p = ptr;
     size_t want;
     size_t got = 0;
-    int c;
 
     if (size == 0 || nmemb == 0)
         return 0;
@@ -372,10 +373,19 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
     }
     want = size * nmemb;
     while (got < want) {
-        c = getc(stream);
-        if (c == EOF)
+        size_t n = want - got;
+
+        if (stream->ungot >= 0) {
+            p[got++] = (unsigned char)getc(stream);
+            continue;
+        }
+        if (__stdio_fill(stream))
             break;
-        p[got++] = (unsigned char)c;
+        if (n > stream->rend - stream->rpos)
+            n = stream->rend - stream->rpos;
+        memcpy(p + got, stream->buf + stream->rpos, n);
+        stream->rpos += n;
+        got += n;
     }
     return got / size;
 }
@@ -418,63 +428,6 @@ char *fgets(char *s, int size, FILE *stream)
     return s;
 }
 
-/*
- * Read one line, delimiter included, into a buffer the caller either supplies
- * or leaves for us to grow. The caller frees *lineptr, so the reallocation is
- * done through realloc and never hidden behind a different allocator.
- */
-int getline(char **lineptr, size_t *n, FILE *stream)
-{
-    size_t cap;
-    size_t used = 0;
-    char *line;
-    int c;
-
-    if (!lineptr || !n)
-        return -1;
-
-    /*
-     * A caller that passes a buffer it has not sized is a bug we cannot
-     * detect, so *n==0 with a non-NULL *lineptr is treated as "unknown
-     * size" and the buffer is replaced rather than trusted.
-     */
-    cap = *n;
-    line = *lineptr;
-    if (!line || cap == 0) {
-        cap = 128;
-        line = malloc(cap);
-        if (!line) {
-            __errno = ENOMEM;
-            return -1;
-        }
-        *lineptr = line;
-        *n = cap;
-    }
-
-    for (;;) {
-        c = getc(stream);
-        if (c == EOF) {
-            if (used == 0)
-                return -1;
-            break;
-        }
-        if (used + 2 > cap) {
-            cap *= 2;
-            char *grown = realloc(line, cap);
-            if (!grown) {
-                __errno = ENOMEM;
-                return -1;
-            }
-            line = grown;
-        }
-        line[used++] = (char)c;
-        if (c == '\n')
-            break;
-    }
-    *lineptr = line;
-    *n = cap;
-    return (int)used;
-}
 int ferror(FILE *stream)
 {
     return stream->err;
