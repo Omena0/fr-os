@@ -1,7 +1,9 @@
 
 # Changelog
 
-## Unreleased
+## 0D
+
+A root filesystem that survives crashes, in the format of Linux, and a directory that the running system shares with the host.
 
 - The root filesystem is ext4, with a journal. After a crash or a power failure the files are intact, and what `fsync` returned for is there. The format is the one of Linux, and `e2fsck` can check `build/fs.img`.
 - Files can be larger than 4 MiB, and volumes larger than 128 MiB with more than 1023 files.
