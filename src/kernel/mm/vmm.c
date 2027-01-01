@@ -502,7 +502,7 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt)
     return phys;
 }
 
-/* ---------------------------------------------------- ranges of a process --- */
+/* ---------------------------------------------------------------- ranges ----- */
 
 /*
  * Call `change` for every page in [start, end), with its entry and its address. Tables
@@ -556,7 +556,8 @@ static bool walk_range(struct range_walk *walk, phys_addr_t table, unsigned leve
 static int change_range(struct range_walk *walk)
 {
     if (walk->start < walk->end)
-        walk_range(walk, walk->pgd, 4, 0);
+        /* The addresses of the kernel have all upper bits set. */
+        walk_range(walk, walk->pgd, 4, walk->start & ~((1ULL << 48) - 1));
     return walk->error;
 }
 

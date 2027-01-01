@@ -10,7 +10,7 @@ Neither filesystem stores data on disk. Their files are generated on-demand when
 
 ## `/proc`
 
-See [procfs.md](../filesystem/procfs.md) for what there is. Planned: `interrupts`, `kallsyms` (the symbols of the kernel), `modules`, and `mem` for each process.
+See [procfs.md](../filesystem/procfs.md) for what there is. Planned: `interrupts`, `kallsyms` (the symbols of the kernel), and `mem` for each process.
 
 ## `/debug` Layout
 

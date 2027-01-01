@@ -1,84 +1,107 @@
-# Kernel Module System
+# Kernel Modules
 
-## Overview
+A module is a part of the kernel in a file of its own, `/lib/modules/<name>.ko`. It can be loaded while the system runs, and removed again. Drivers and filesystems that not everybody needs are modules.
 
-The kernel module system allows kernel functionality to be compiled as separate ELF shared objects and loaded/unloaded at runtime without rebooting. Modules have access to all exported kernel symbols and can register new drivers, filesystems, network protocols, and other kernel subsystems.
+The code is in `src/kernel/module/`, and `src/kernel/include/module.h` is what a module includes.
 
-## Module Format
+## Using Modules
 
-Kernel modules are ELF64 shared objects (`.ko` files, by convention). They contain:
+| Command | What it does |
+|---|---|
+| `lsmod` | List the modules in the kernel, from `/proc/modules` |
+| `insmod name [parameter=value]...` | Load a module of `/lib/modules`, or a file |
+| `rmmod name` | Remove it |
+| `modinfo name` | What it is, what it needs and its parameters |
 
-- **Code and data sections**: Standard `.text`, `.data`, `.rodata`, `.bss`.
-- **`__ksymtab` section**: Table of symbols the module exports to other modules.
-- **`__kcrctab` section**: CRC checksums for each exported symbol (for versioned symbol validation).
-- **`__modinfo` section**: Module metadata (name, version, author, description, dependencies, license).
-- **`init_module` symbol**: Called on module load.
-- **`cleanup_module` symbol**: Called on module unload (optional; if absent, module is non-unloadable).
+On the command line of the kernel, `modules=a,b` loads modules at boot, and `<module>.<parameter>=<value>` sets a parameter. That also works for a driver that is built in.
 
-## Symbol Versioning
+`mount -t <type>` loads the module of that name when the kernel does not know the type.
 
-Exported kernel symbols are versioned using CRC-32 checksums derived from the symbol name and the full type signature. A module may only link against a symbol if the CRC in the module's `__kcrctab` matches the CRC in the kernel's exported symbol table.
+## Writing One
 
-If a CRC mismatch is detected at load time, the load is rejected with `ENOSYS`. This prevents loading a module compiled against a different kernel API version.
+```c
+#include <module.h>
 
-The kernel's exported symbol table is generated at build time from `EXPORT_SYMBOL(name)` and `EXPORT_SYMBOL_GPL(name)` annotations.
+MODULE_DESCRIPTION("An example");
 
-## Dependency Resolution
+static u32 speed = 10;
+MODULE_PARAM(speed, "how fast it goes");
 
-Modules declare dependencies by name in their `__modinfo` section. The module loader:
+static int example_init(void)
+{
+    return speed ? 0 : -EINVAL;
+}
 
-1. Reads the dependency list from the module being loaded.
-2. Recursively loads any unloaded dependencies first.
-3. Resolves all symbol references against the combined kernel + loaded module symbol tables.
-4. Performs ELF relocations.
-5. Calls `init_module()`.
+static void example_exit(void)
+{
+}
 
-Circular dependencies are detected and rejected.
-
-## Load/Unload Lifecycle
-
-### Loading
-
-```
-sys_finit_module(fd, params) or sys_init_module(buf, len, params)
-  → module_load()
-    → ELF validation
-    → dependency resolution
-    → symbol binding + relocation
-    → memory allocation (module text in kernel vmalloc space)
-    → call init_module()
-    → register module in module list
-    → module state: LIVE
+module_init(example_init);
+module_exit(example_exit);
 ```
 
-### Unloading
+The same source can be built into the kernel. The init function then runs at boot, in the order of `bus_initcall()`, `fs_initcall()` and `module_init()`. In a module, the three are the same.
 
-```
-sys_delete_module(name, flags)
-  → check reference count (other modules depending on this one)
-  → call cleanup_module()
-  → unregister from module list
-  → free module memory
-```
+- The init function returns 0 or a negative errno. `-ENODEV` means that there is no such hardware. After an error nothing may be left of it: the memory is freed.
+- The exit function undoes everything. A module without one cannot be removed.
+- `MODULE_DEPENDS("a,b")` names the modules whose symbols it uses. They are loaded first, and stay as long as this one.
+- A parameter is a `bool`, `int`, `u32` or an array of `char`.
 
-Unloading fails with `EBUSY` if any other module or kernel subsystem holds a reference to this module's symbols.
+In the Makefile, a module is a name in `MODULES` with its sources in `MODULE_SRC_<name>`. `make BUILTIN="name"` links it into the kernel.
 
-## Module Memory
+## Symbols
 
-Module code and data live in a dedicated region of the kernel virtual address space (module space, `0xFFFF_C800_0000_0000`). This region is:
+A module can use what has `EXPORT_SYMBOL()` after its definition, in the kernel or in a module that it depends on. Anything else is an error when it is loaded, and the log has the name.
 
-- Executable (`X` bit set for `.text` pages).
-- Not accessible from userspace (`U=0`).
-- Backed by physical pages allocated at load time.
+## Staying While It Is in Use
 
-## Security
+The kernel counts who uses a module, and `delete_module` is `EBUSY` while the count is not 0. What a module registers has an `owner`, which is `THIS_MODULE`:
 
-- Only processes with `CAP_SYS_MODULE` can load or unload modules.
-- Module signing is planned for a future release (reject unsigned modules by policy).
-- Modules run in ring 0 with full kernel access. A buggy module can corrupt the kernel — this is unavoidable for ring-0 code. Userspace drivers (ring 3) are preferred for hardware-specific functionality.
+| What | In use while |
+|---|---|
+| `struct file_ops` | a file with them is open |
+| `struct fs_type` | a filesystem of the type is mounted |
+| The module itself | another module depends on it |
+
+## System Calls
+
+| Number | Call | |
+|---|---|---|
+| 257 | `init_module(image, size, params)` | Load from memory |
+| 258 | `finit_module(fd, params, flags)` | Load from a file. `flags` has to be 0 |
+| 259 | `delete_module(name, flags)` | Remove. It never waits |
+
+| Error | Meaning |
+|---|---|
+| `ENOEXEC` | Not a module, or built for another kernel |
+| `ENOENT` | It needs a symbol or a module that is not there, or there is no such parameter |
+| `EEXIST` | It is loaded already |
+| `ELOOP` | It needs itself |
+| `EINVAL` | A parameter has a bad value |
+| `EBUSY` | It is in use, or cannot be removed |
+
+Anything else is what the init function returned.
+
+## How It Works
+
+**The file** is a relocatable object (`ld -r`). `.modinfo` has the texts that `modinfo` shows.
+
+**The kernel it is for.** The build puts a digest of all headers and compiler flags into the kernel and into each module. A module with another digest is refused. So a structure can change without a thought for old modules, and every module has to be rebuilt with the kernel.
+
+**The memory** is between `0xFFFFFFFFC0000000` and `0xFFFFFFFFE0000000`, less than 2 GiB from the kernel, so that both call each other directly. Code can be executed and not written, constants only be read, and data not be executed.
+
+**Loading** is one at a time. An init function may ask for another module with `module_request()`.
+
+**The initrd** can have modules too, and is looked at before `/lib/modules`. That is how the driver for the root filesystem can be one.
+
+## Not There Yet
+
+- Any process can load a module, because there are no users and capabilities. It will need `CAP_SYS_MODULE`.
+- Signatures.
+- Loading a driver when its device is found.
 
 ## Related Documents
 
-- [kernel/overview.md](overview.md)
-- [drivers/kernel-drivers.md](../drivers/kernel-drivers.md)
-- [debugging/observability-api.md](../debugging/observability-api.md)
+- [overview.md](overview.md)
+- [drivers/pci.md](../drivers/pci.md)
+- [filesystem/procfs.md](../filesystem/procfs.md)

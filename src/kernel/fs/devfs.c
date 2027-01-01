@@ -155,6 +155,7 @@ struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
 {
     return device_add(dir, name, VFS_IFCHR | perm, rdev, open, data);
 }
+EXPORT_SYMBOL(devfs_add);
 
 struct devfs_node *devfs_add_block(const char *name, u32 perm, u32 rdev,
                                    devfs_open_fn open, void *data)
@@ -172,6 +173,7 @@ void devfs_remove(struct devfs_node *node)
     vfs_inode_put(node->inode);
     vfs_unlock();
 }
+EXPORT_SYMBOL(devfs_remove);
 
 static struct devfs_node *find_device(struct devfs_node *dir, u32 rdev, u32 mode)
 {

@@ -41,7 +41,7 @@ static int example_init(void)
 module_init(example_init);
 ```
 
-`module_init()` is all it takes to have a driver: the kernel runs every function that is named that way, after it has found the devices.
+`module_init()` is all it takes to have a driver: the kernel runs every function that is named that way, after it has found the devices. The driver can also be a [module](../kernel/module-system.md).
 
 `probe` is called for every matching device that has no driver yet. It returns 0 to take
 the device, or a negative errno to leave it. In `probe`:

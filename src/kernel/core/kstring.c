@@ -15,6 +15,7 @@
  * case.
  */
 
+#include <export.h>
 #include <kstring.h>
 #include <cpu_features.h>
 #include <io.h>
@@ -321,6 +322,7 @@ void *memset(void *dst, int c, size_t n)
         memset_impl(dst, c, n);
     return dst;
 }
+EXPORT_SYMBOL(memset);
 
 void bzero(void *dst, size_t n)
 {
@@ -331,6 +333,7 @@ void *memcpy(void *dst, const void *src, size_t n)
 {
     return memcpy_impl(dst, src, n);
 }
+EXPORT_SYMBOL(memcpy);
 
 void *memmove(void *dst, const void *src, size_t n)
 {
@@ -357,6 +360,7 @@ void *memmove(void *dst, const void *src, size_t n)
     }
     return dst;
 }
+EXPORT_SYMBOL(memmove);
 
 int memcmp(const void *a, const void *b, size_t n)
 {
@@ -368,6 +372,7 @@ int memcmp(const void *a, const void *b, size_t n)
     }
     return 0;
 }
+EXPORT_SYMBOL(memcmp);
 
 void *memchr(const void *s, int c, size_t n)
 {
@@ -389,6 +394,7 @@ size_t strlen(const char *s)
         p++;
     return (size_t)(p - s);
 }
+EXPORT_SYMBOL(strlen);
 
 size_t strnlen(const char *s, size_t max)
 {
@@ -407,6 +413,7 @@ int strcmp(const char *a, const char *b)
     }
     return (int)(uint8_t)*a - (int)(uint8_t)*b;
 }
+EXPORT_SYMBOL(strcmp);
 
 int strncmp(const char *a, const char *b, size_t n)
 {
@@ -418,6 +425,7 @@ int strncmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
+EXPORT_SYMBOL(strncmp);
 
 char *strchr(const char *s, int c)
 {
@@ -429,6 +437,16 @@ char *strchr(const char *s, int c)
         if (*s == '\0')
             return NULL;
     }
+}
+EXPORT_SYMBOL(strchr);
+
+size_t strcspn(const char *s, const char *reject)
+{
+    size_t n = 0;
+
+    while (s[n] && !strchr(reject, s[n]))
+        n++;
+    return n;
 }
 
 char *strrchr(const char *s, int c)
@@ -472,6 +490,7 @@ ksize_t strlcpy(char *dst, const char *src, size_t size)
     }
     return len;
 }
+EXPORT_SYMBOL(strlcpy);
 
 ksize_t strlcat(char *dst, const char *src, size_t size)
 {
@@ -522,6 +541,7 @@ int strncasecmp(const char *a, const char *b, size_t n)
 
 ksize_t kstrtoull(const char *s, unsigned long long *out, int base)
 {
+    const char *start = s;
     unsigned long long v = 0;
     int digits = 0;
     int neg = 0;
@@ -566,7 +586,7 @@ ksize_t kstrtoull(const char *s, unsigned long long *out, int base)
     if (digits == 0)
         return 0;
     *out = neg ? (unsigned long long)-(long long)v : v;
-    return (ksize_t)digits;
+    return (ksize_t)(s - start);
 }
 
 ksize_t kstrtoul(const char *s, unsigned long *out, int base)

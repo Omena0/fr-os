@@ -194,4 +194,9 @@ long sc_timer_gettime(struct syscall_regs *r);
 long sc_timer_getoverrun(struct syscall_regs *r);
 long sc_timer_delete(struct syscall_regs *r);
 
+/* modules.c */
+long sc_init_module(struct syscall_regs *r);
+long sc_finit_module(struct syscall_regs *r);
+long sc_delete_module(struct syscall_regs *r);
+
 #endif /* SYSCALLS_H */

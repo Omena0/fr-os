@@ -1,6 +1,7 @@
 /*
  * textbuf.c - text that grows. See textbuf.h.
  */
+#include <export.h>
 #include <kprintf.h>
 #include <kstring.h>
 #include <textbuf.h>
@@ -38,6 +39,7 @@ void text_append(struct textbuf *t, const void *data, size_t len)
     memcpy(to, data, len);
     t->len += len;
 }
+EXPORT_SYMBOL(text_append);
 
 static void put(char c, void *arg)
 {
@@ -52,6 +54,7 @@ void text_printf(struct textbuf *t, const char *fmt, ...)
     kvprintf(put, t, fmt, ap);
     va_end(ap);
 }
+EXPORT_SYMBOL(text_printf);
 
 void text_free(struct textbuf *t)
 {

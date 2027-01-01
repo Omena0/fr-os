@@ -15,6 +15,7 @@
 #include <klog.h>
 #include <kprintf.h>
 #include <kstring.h>
+#include <export.h>
 #include <uapi/errno.h>
 #include "internal.h"
 
@@ -63,18 +64,25 @@ void vfs_show_types(struct textbuf *out)
 
 int vfs_register_type(struct fs_type *fs)
 {
-    struct fs_type *p;
+    int rc = -EEXIST;
 
-    if (!fs || !fs->name || !fs->mount)
-        return -EINVAL;
-
-    list_for_each_entry(p, &vfs_types, list) {
-        if (!strcmp(p->name, fs->name))
-            return -EEXIST;
+    vfs_lock();
+    if (!vfs_find_type(fs->name)) {
+        list_add_tail(&fs->list, &vfs_types);
+        rc = 0;
     }
-    list_add_tail(&fs->list, &vfs_types);
-    return 0;
+    vfs_unlock();
+    return rc;
 }
+EXPORT_SYMBOL(vfs_register_type);
+
+void vfs_unregister_type(struct fs_type *fs)
+{
+    vfs_lock();
+    list_del(&fs->list);
+    vfs_unlock();
+}
+EXPORT_SYMBOL(vfs_unregister_type);
 
 struct fs_type *vfs_find_type(const char *name)
 {
@@ -150,9 +158,8 @@ void vfs_init(void)
     vfs_i_init();
 }
 
-/* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp and
- * the devices at /dev and procfs at /proc. main.c calls this when the block devices are there and the
- * drivers are registered. */
+/* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp, the
+ * devices at /dev and procfs at /proc. main.c calls this when the drivers have started. */
 int vfs_mount_root(void)
 {
     static const struct {

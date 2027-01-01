@@ -17,6 +17,7 @@
 #include <kstring.h>
 #include <task.h>
 #include <poll.h>
+#include <module.h>
 #include <process.h>
 #include <vmm.h>
 #include <uapi/syscall.h>
@@ -33,6 +34,10 @@ struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags)
 
     if (!f)
         return NULL;
+    if (ops && !module_get(ops->owner)) {
+        kfree(f, sizeof(*f));
+        return NULL;
+    }
 
     f->ops = ops;
     f->private = private;
@@ -52,6 +57,7 @@ struct file *file_alloc(const struct file_ops *ops, void *private, u32 flags)
     spinlock_unlock_irqrestore(&file_lock, flags_saved);
     return f;
 }
+EXPORT_SYMBOL(file_alloc);
 
 void file_get(struct file *f)
 {
@@ -70,6 +76,8 @@ void file_put(struct file *f)
         epoll_forget_file(f);
     if (f->ops && f->ops->release)
         f->ops->release(f);
+    if (f->ops)
+        module_put(f->ops->owner);
 
     u64 flags = spinlock_irqsave(&file_lock);
 

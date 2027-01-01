@@ -17,6 +17,7 @@
 - `mmap` can map files, and `MAP_SHARED` memory is shared with child processes. Added `msync`. An access behind the end of a mapped file is `SIGBUS`, and futexes work between processes.
 - Directories with many files are fast, and names that were looked up no longer fill the memory: those that were not used for a long time are dropped.
 - Added `/proc`, with the formats of Linux: the system (`meminfo`, `cpuinfo`, `stat`, `uptime`, `mounts` and more) and each process (`status`, `maps`, `fd`, `cmdline`, `exe` and more).
+- Added kernel modules: `insmod`, `rmmod`, `lsmod` and `modinfo`, with parameters and dependencies. `modules=` on the command line of the kernel loads them at boot.
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.

@@ -151,6 +151,8 @@ void kmain(uint64_t bootinfo_phys)
      *   loglevel=N     verbosity during boot (0=DEBUG .. 4=FATAL, default DEBUG)
      *   postloglevel=N verbosity once PID 1 is up (default WARN)
      *   init=CMD       command for init to run on startup (also: autorun=CMD)
+     *   modules=A,B    modules to load once there is a root filesystem
+     *   MODULE.NAME=V  a parameter of a module or of what is built in
      * Values may be double-quoted to include spaces.
      */
     {
@@ -165,64 +167,21 @@ void kmain(uint64_t bootinfo_phys)
     klog_level_t boot_loglevel = KLOG_DEBUG;
     klog_level_t post_loglevel = KLOG_WARN;
     {
-        const char *p = boot.cmdline;
+        const char *text = boot.cmdline;
+        char key[32], value[128];
+        bool has_value;
 
-        while (*p) {
-            while (*p == ' ' || *p == '\t')
-                p++;
-            if (!*p)
-                break;
+        while (cmdline_next(&text, key, sizeof(key), value, sizeof(value), &has_value)) {
+            unsigned long level;
+            bool is_level = strlen(value) == 1 && kstrtoul(value, &level, 10) == 1 &&
+                            level <= KLOG_FATAL;
 
-            const char *key = p;
-
-            while (*p && *p != '=' && *p != ' ' && *p != '\t')
-                p++;
-            size_t klen = (size_t)(p - key);
-
-            if (*p != '=') {
-                while (*p && *p != ' ' && *p != '\t')
-                    p++;
-                continue;
-            }
-            p++;
-
-            char val[128];
-            size_t vlen = 0;
-
-            if (*p == '"') {
-                p++;
-                while (*p && *p != '"') {
-                    if (*p == '\\' && p[1])
-                        p++;
-                    if (vlen + 1 < sizeof(val))
-                        val[vlen++] = *p;
-                    p++;
-                }
-                if (*p == '"')
-                    p++;
-            } else {
-                while (*p && *p != ' ' && *p != '\t') {
-                    if (vlen + 1 < sizeof(val))
-                        val[vlen++] = *p;
-                    p++;
-                }
-            }
-            val[vlen] = '\0';
-
-            if (klen == 8 && strncmp(key, "loglevel", 8) == 0) {
-                unsigned long v = 0;
-
-                if (kstrtoul(val, &v, 10) == vlen && vlen > 0 && v <= 4)
-                    boot_loglevel = (klog_level_t)v;
-            } else if (klen == 12 && strncmp(key, "postloglevel", 12) == 0) {
-                unsigned long v = 0;
-
-                if (kstrtoul(val, &v, 10) == vlen && vlen > 0 && v <= 4)
-                    post_loglevel = (klog_level_t)v;
-            } else if ((klen == 4 && strncmp(key, "init", 4) == 0) ||
-                       (klen == 7 && strncmp(key, "autorun", 7) == 0)) {
-                strlcpy(init_cmdline, val, sizeof(init_cmdline));
-            }
+            if (!strcmp(key, "loglevel") && is_level)
+                boot_loglevel = (klog_level_t)level;
+            else if (!strcmp(key, "postloglevel") && is_level)
+                post_loglevel = (klog_level_t)level;
+            else if (!strcmp(key, "init") || !strcmp(key, "autorun"))
+                strlcpy(init_cmdline, value, sizeof(init_cmdline));
         }
     }
 
@@ -442,6 +401,7 @@ void kmain(uint64_t bootinfo_phys)
     vfs_init();
     initcalls_run();
     vfs_mount_root();
+    modules_load_boot();
     vfs_mount_shares();
 
     /*

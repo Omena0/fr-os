@@ -2,8 +2,9 @@
 
 static const char *tools[] = {
     "cat", "clear", "cp", "date", "df", "echo", "env", "false", "free", "head", "help",
-    "lscpu", "ls", "mem", "mkdir", "mount", "ps", "pwd", "rm", "sleep", "strlen", "tail",
-    "time", "touch", "true", "umount", "uname", "uptime", "whoami", NULL
+    "insmod", "ls", "lscpu", "lsmod", "mem", "mkdir", "modinfo", "mount", "ps", "pwd", "rm",
+    "rmmod", "sleep", "strlen", "tail", "time", "touch", "true", "umount", "uname", "uptime",
+    "whoami", NULL
 };
 
 int main(void)

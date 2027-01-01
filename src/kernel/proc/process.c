@@ -8,6 +8,7 @@
 #include <types.h>
 #include <list.h>
 #include <spinlock.h>
+#include <initrd.h>
 #include <klog.h>
 #include <panic.h>
 #include <kstring.h>
@@ -1123,114 +1124,6 @@ static __noreturn void exec_enter_image(struct task *t,
 
 /* ---------------------------------------------------------------- init ------ */
 
-/*
- * The linked-in blob is an *initrd container*, not a bare ELF.
- *
- * Passing it straight to the ELF loader hands elf_validate() the container's
- * four magic bytes where it expects 0x7f "ELF", so the load fails with
- * -ENOEXEC. A bare ELF is returned unchanged, so a caller holding one does not
- * have to know which form it has.
- *
- * This was inline in process_create_init() only. sys_execve() passed the raw
- * container to exec_load_and_run() and could therefore never succeed -- not on
- * a corrupt image, not on an unknown path, on any input at all. The failure was
- * silent until the execve error logging landed, which is the better order: the
- * bug was invisible while the code around it was also silent.
- */
-/*
- * Find `name` in the initrd container and return its payload.
- *
- * Generalised from a lookup that only ever matched the literal "init", which is
- * what made `/init` the only program this kernel could ever run: `hello` is
- * built and placed in the same container by the same rule, and there was no way
- * to name it. The container already carries a name per entry and an entry
- * count; nothing about it was init-specific.
- *
- * `name` is matched whole against the entry name, with no path stripping done
- * here -- callers pass a bare program name. Deciding what a path means belongs
- * to whoever has a filesystem, and there is not one.
- */
-static const unsigned char *initrd_find_program(const void *blob,
-                        unsigned long blob_size,
-                        const char *name,
-                        unsigned long name_len,
-                        unsigned long *out_size)
-{
-    const unsigned char *img = blob;
-    unsigned long elf_size = blob_size;
-
-    *out_size = 0;
-
-    if (blob_size >= INITRD_HEADER_SIZE &&
-        initrd_le64((const uint8_t *)img) == INITRD_MAGIC) {
-        unsigned long total = initrd_le64((const uint8_t *)img + 16);
-        unsigned int entries;
-        unsigned long pos = INITRD_HEADER_SIZE;
-        unsigned long payload;
-        unsigned long off = 0, size = 0;
-        int found = 0;
-
-        if (total > blob_size || total < INITRD_HEADER_SIZE) {
-            klog(KLOG_FATAL,
-                 "initrd total_len %lu exceeds blob %lu",
-                 total, blob_size);
-            return NULL;
-        }
-
-        /*
-         * The header records an entry count, and it has to: every entry's
-         * offset is relative to the payload, while the payload follows the
-         * index, so without a count the payload base is uncomputable. Walking
-         * until a zero name_len -- the first guess at this -- reads the first
-         * bytes of an ELF header as a 20-byte index entry and treats them as
-         * one, which puts the payload base inside the file and yields a
-         * garbage ELF that happens to pass the magic check some of the time.
-         *
-         * Entry names are not padded or aligned; the bytes follow the fixed
-         * part immediately, so `pos` advances by exactly name_len.
-         */
-        entries = initrd_le32((const uint8_t *)img + 12);
-        for (unsigned int e = 0; e < entries && pos + INITRD_ENTRY_SIZE <= total; e++) {
-            unsigned int entry_name_len =
-                initrd_le16((const uint8_t *)img + pos);
-            unsigned long esz = initrd_le64((const uint8_t *)img + pos + 4);
-            unsigned long eoff = initrd_le64((const uint8_t *)img + pos + 12);
-
-            pos += INITRD_ENTRY_SIZE;
-            if (entry_name_len == 0 || pos + entry_name_len > total)
-                break;
-
-            if (!found && entry_name_len == name_len &&
-                !memcmp(img + pos, name, name_len)) {
-                off = eoff;
-                size = esz;
-                found = 1;
-            }
-            pos += entry_name_len;
-        }
-        payload = pos;
-
-        if (!found) {
-            klog(KLOG_DEBUG,
-                 "initrd has no entry named \"%.*s\" (%lu bytes)",
-                 (int)name_len, name, blob_size);
-            return NULL;
-        }
-        if (off + size > total) {
-            klog(KLOG_FATAL,
-                 "initrd \"init\" payload out of range: off %lu size %lu",
-                 off, size);
-            return NULL;
-        }
-
-        img = img + payload + off;
-        elf_size = size;
-    }
-
-    *out_size = elf_size;
-    return img;
-}
-
 struct task *process_create_init(void)
 {
     static char arg0_init[] = "init";
@@ -1252,23 +1145,11 @@ struct task *process_create_init(void)
         return NULL;
     }
 
-    /*
-     * The image is linked into the kernel by the build. If it is missing
-     * the link fails rather than producing a kernel that boots to a panic.
-     */
-    if (init_image_size == 0) {
-        klog(KLOG_FATAL, "no init image linked into the kernel");
-        task_put(t);
-        return NULL;
-    }
-
-    unsigned long elf_size = 0;
-    const unsigned char *elf = initrd_find_program(init_image,
-                           init_image_size,
-                           "init", 4,
-                           &elf_size);
+    size_t elf_size = 0;
+    const void *elf = initrd_find("init", &elf_size);
 
     if (!elf) {
+        klog(KLOG_FATAL, "there is no init in the initrd");
         task_put(t);
         return NULL;
     }
@@ -1439,8 +1320,8 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
      * through, so elf_validate() saw the container's magic instead of
      * 0x7f "ELF" and every execve returned -ENOEXEC -- on every input, not
      * just a bad one. Nothing below this point can succeed without it. */
-    unsigned long elf_size = 0;
-    const unsigned char *elf = NULL;
+    size_t elf_size = 0;
+    const void *elf = NULL;
     void *fs_image = NULL;
     size_t fs_image_size = 0;
 
@@ -1473,13 +1354,8 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
         }
     }
 
-    if (!elf) {
-        elf = initrd_find_program(init_image,
-                                  init_image_size,
-                                  prog, prog_len,
-                                  &elf_size);
-    }
-
+    if (!elf)
+        elf = initrd_find(prog, &elf_size);
     if (!elf)
         return -ENOENT;
 

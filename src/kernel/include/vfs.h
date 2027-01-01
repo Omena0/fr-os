@@ -209,6 +209,7 @@ struct super_ops {
 };
 
 struct vfs_super {
+    struct fs_type *s_type;             /* the VFS sets this one */
     u32 s_magic;
     u32 s_flags;          /* VFS_RDONLY, VFS_SHARED, VFS_VOLATILE */
     u32 s_blocksize;
@@ -236,6 +237,7 @@ struct vfs_source {
 
 /* A kind of filesystem. */
 struct fs_type {
+    struct module *owner;       /* THIS_MODULE, which stays while one is mounted */
     const char *name;
     u32 flags;
     /* Open it: a new superblock in *out, with s_root_inode. Returns -EINVAL, without a
@@ -253,6 +255,8 @@ void vfs_init(void);
 /* ------------------------------------------------------------ VFS API ----- */
 
 int vfs_register_type(struct fs_type *fs);
+/* When it is not mounted any more, which the module that it is in does not have to check. */
+void vfs_unregister_type(struct fs_type *fs);
 
 /* mount(2) and umount2(2), for the kernel too. `source` can be "". */
 int vfs_mount(const char *source, const char *target, const char *fstype, u32 flags,

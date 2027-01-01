@@ -12,4 +12,7 @@
  */
 int procfs_add(const char *name, void (*show)(struct textbuf *out));
 
+/* When this returns, `show` is not running and will not run again. */
+void procfs_remove(const char *name);
+
 #endif /* PROCFS_H */

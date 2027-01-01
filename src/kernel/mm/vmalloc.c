@@ -1,11 +1,12 @@
 /*
- * vmalloc.c - kernel memory of any size, in a window of addresses of its own, and the
- * kernel stacks.
+ * vmalloc.c - kernel memory of any size, in windows of addresses of its own: one for
+ * everything, such as the kernel stacks, and one for modules.
  *
  * Every page of an area is a frame of its own, so a large allocation needs no large
  * run of free memory. A page without a mapping follows each area: running over the end,
  * or for a stack over the end of the one below, faults.
  */
+#include <export.h>
 #include <kstring.h>
 #include <list.h>
 #include <panic.h>
@@ -13,20 +14,32 @@
 #include <uapi/errno.h>
 #include <vmm.h>
 
+struct window {
+    virt_addr_t base, end;
+    struct list_head areas;     /* by address */
+    /* The search for a gap begins after this one, so it does not go through everything
+     * that is there each time. */
+    struct list_head *last;
+};
+
+static struct window common = {
+    VMM_VMALLOC_BASE, VMM_VMALLOC_END, LIST_HEAD_INIT(common.areas), &common.areas,
+};
+static struct window for_modules = {
+    VMM_MODULE_BASE, VMM_MODULE_END, LIST_HEAD_INIT(for_modules.areas), &for_modules.areas,
+};
+
 struct vm_area {
+    struct window *window;
     virt_addr_t start;
     size_t size;                /* without the page after it */
-    struct list_head list;      /* on `areas` */
+    struct list_head list;      /* on window->areas */
     struct list_head hash;      /* on a bucket, until it is freed */
 };
 
 #define HASH_BUCKETS 256u
 
-static struct list_head areas = LIST_HEAD_INIT(areas);      /* by address */
 static struct list_head buckets[HASH_BUCKETS];
-/* The search for a gap begins after this one, so it does not go through everything that
- * is there each time. */
-static struct list_head *last_area = &areas;
 static spinlock_t lock = SPINLOCK_INIT;
 
 static struct list_head *area_bucket(virt_addr_t start)
@@ -42,26 +55,27 @@ static struct list_head *area_bucket(virt_addr_t start)
 static bool area_place(struct vm_area *area, struct list_head *after)
 {
     size_t span = area->size + PAGE_SIZE;
-    virt_addr_t start = VMM_VMALLOC_BASE;
+    struct window *w = area->window;
+    virt_addr_t start = w->base;
 
     for (;;) {
-        virt_addr_t end = VMM_VMALLOC_END;
+        virt_addr_t end = w->end;
 
-        if (after != &areas) {
+        if (after != &w->areas) {
             struct vm_area *before = list_entry(after, struct vm_area, list);
 
             start = before->start + before->size + PAGE_SIZE;
         }
-        if (after->next != &areas)
+        if (after->next != &w->areas)
             end = list_entry(after->next, struct vm_area, list)->start;
         if (end - start >= span) {
             area->start = start;
             list_add(&area->list, after);
-            last_area = &area->list;
+            w->last = &area->list;
             return true;
         }
         after = after->next;
-        if (after == &areas)
+        if (after == &w->areas)
             return false;
     }
 }
@@ -92,26 +106,27 @@ static bool area_map(const struct vm_area *area)
 
 static void area_remove(struct vm_area *area)
 {
-    if (last_area == &area->list)
-        last_area = area->list.prev;
+    if (area->window->last == &area->list)
+        area->window->last = area->list.prev;
     list_del(&area->list);
 }
 
-void *vmalloc(size_t size)
+static void *allocate(struct window *w, size_t size)
 {
     struct vm_area *area;
     bool ok;
     u64 flags;
 
-    if (!size || size > VMM_VMALLOC_END - VMM_VMALLOC_BASE)
+    if (!size || size > w->end - w->base)
         return NULL;
     area = kmalloc(sizeof(*area));
     if (!area)
         return NULL;
+    area->window = w;
     area->size = ALIGN_UP(size, PAGE_SIZE);
 
     flags = spinlock_irqsave(&lock);
-    ok = area_place(area, last_area) || area_place(area, &areas);
+    ok = area_place(area, w->last) || area_place(area, &w->areas);
     if (ok && !area_map(area)) {
         area_remove(area);
         ok = false;
@@ -124,6 +139,17 @@ void *vmalloc(size_t size)
         return NULL;
     }
     return (void *)(uintptr_t)area->start;
+}
+
+void *vmalloc(size_t size)
+{
+    return allocate(&common, size);
+}
+EXPORT_SYMBOL(vmalloc);
+
+void *vmalloc_module(size_t size)
+{
+    return allocate(&for_modules, size);
 }
 
 void vfree(void *addr)
@@ -152,6 +178,7 @@ void vfree(void *addr)
         panic("vfree: nothing was allocated at %p", addr);
     kfree(found, sizeof(*found));
 }
+EXPORT_SYMBOL(vfree);
 
 void *kstack_alloc(size_t size)
 {

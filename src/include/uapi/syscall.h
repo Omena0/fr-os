@@ -331,6 +331,9 @@ struct iovec {
 
 /* Security, and settings of a process. */
 #define SYS_prctl       256u
+#define SYS_init_module   257u
+#define SYS_finit_module  258u
+#define SYS_delete_module 259u
 
 /* Highest number the kernel will accept before returning -ENOSYS without
  * consulting the dispatch table. Bounds-checking this is what keeps a garbage

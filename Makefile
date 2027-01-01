@@ -40,6 +40,15 @@ STAGE2_OBJ := $(OBJ)/boot/stage2_entry.S.o $(OBJ)/boot/stage2_long.S.o \
 # Makefile edit. Object paths mirror the source paths.
 KERNEL_C_SRC := $(sort $(shell find src/kernel -name '*.c'))
 KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
+# The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
+# MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
+# the kernel instead.
+MODULES :=
+BUILTIN ?=
+MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
+MODULE_SOURCES := $(foreach m,$(MODULE_NAMES),$(MODULE_SRC_$m))
+KERNEL_C_SRC := $(filter-out $(MODULE_SOURCES),$(KERNEL_C_SRC))
+
 KERNEL_OBJ := $(patsubst src/%.c,$(OBJ)/%.c.o,$(KERNEL_C_SRC)) \
               $(patsubst src/%.S,$(OBJ)/%.S.o,$(KERNEL_S_SRC))
 KERNEL_ENTRY_OBJ := $(OBJ)/kernel/core/kmain.S.o $(OBJ)/kernel/core/main.c.o
@@ -156,13 +165,38 @@ $(OBJ)/kernel/%.S.o: src/kernel/%.S $(BUILD_INPUTS_STAMP)
 	@mkdir -p $(dir $@)
 	$(HOST_CC_64) -MMD -MP -MF $@.d -c -x assembler-with-cpp $(KERNEL_CFLAGS) -I src/kernel/include $< -o $@
 
-$(OBJ)/kernel/drivers/%.c.o: src/kernel/drivers/%.c $(BUILD_INPUTS_STAMP)
-	@mkdir -p $(dir $@)
-	$(HOST_CC_64) $(KERNEL_CFLAGS) -MMD -MP -MF $@.d $< -c -o $@
-
 $(OBJ)/kernel/%.c.o: src/kernel/%.c $(BUILD_INPUTS_STAMP)
 	@mkdir -p $(dir $@)
-	$(HOST_CC_64) $(KERNEL_CFLAGS) -MMD -MP -MF $@.d $< -c -o $@
+	$(HOST_CC_64) $(KERNEL_CFLAGS) -DMODULE_NAME='"$(basename $(notdir $<))"' -MMD -MP -MF $@.d $< -c -o $@
+
+# A module is only loaded by a kernel that was built with the same headers and flags. The
+# digest in the stamp stands for those.
+KERNEL_ABI = $(shell cat $(BUILD_INPUTS_STAMP))
+$(OBJ)/kernel/module/abi.c.o: KERNEL_CFLAGS += -DKERNEL_ABI='"$(KERNEL_ABI)"'
+
+# $(call module_rules,NAME,SOURCES,FILE) makes a module from these sources. The object
+# define.o has what module.h calls MODULE_DEFINE.
+module_objects = $(patsubst %.c,$(OBJ)/module/$1/%.o,$2) $(OBJ)/module/$1/define.o
+
+define module_rules
+$(OBJ)/module/$1/%.o: %.c $(BUILD_INPUTS_STAMP)
+	@mkdir -p $$(dir $$@)
+	$(HOST_CC_64) $(KERNEL_CFLAGS) -DMODULE -DMODULE_NAME='"$1"' -MMD -MP -MF $$@.d $$< -c -o $$@
+
+$(OBJ)/module/$1/define.c: $(BUILD_INPUTS_STAMP)
+	@mkdir -p $$(dir $$@)
+	@echo '#include <module.h>' > $$@
+	@echo "MODULE_DEFINE(\"$1\", \"$$$$(cat $$<)\");" >> $$@
+
+$(OBJ)/module/$1/define.o: $(OBJ)/module/$1/define.c
+	$(HOST_CC_64) $(KERNEL_CFLAGS) -DMODULE $$< -c -o $$@
+
+$3: $(call module_objects,$1,$2) $(VERIFY_ISA_PY)
+	@mkdir -p $$(dir $$@)
+	$(HOST_LD_64) -r -o $$@ $$(filter %.o,$$^)
+	$(HOST_OBJCOPY) --strip-debug $$@
+	@$$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$$@
+endef
 
 $(OBJ)/libc/%.S.o: src/libc/%.S $(BUILD_INPUTS_STAMP)
 	@mkdir -p $(dir $@)
@@ -501,6 +535,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_file_maps.c \
 		 tests/runtime/kernel/test_names.c \
 		 tests/runtime/kernel/test_procfs.c \
+		 tests/runtime/kernel/test_modules.c \
 		 tests/runtime/kernel/test_tty.c \
 		 tests/runtime/kernel/test_pty.c \
 		 tests/runtime/kernel/test_signals.c \
@@ -513,16 +548,23 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_security_syscalls.c \
 		 tests/runtime/init/test_init_system.c
 
-build/test-runner: $(RUNTIME_TESTS) $(INIT_ELF) $(HELLO_ELF) $(BUILD)/libc.a
+# Modules for test_modules.c, which has them in it. The kernel finds them in the initrd too,
+# for those that need each other.
+TEST_MODULE_NAMES := $(basename $(notdir $(wildcard tests/runtime/modules/*.c)))
+TEST_MODULES := $(patsubst %,$(BUILD)/test-modules/%.ko,$(TEST_MODULE_NAMES))
+$(foreach m,$(TEST_MODULE_NAMES),$(eval $(call module_rules,$m,tests/runtime/modules/$m.c,$(BUILD)/test-modules/$m.ko)))
+
+build/test-runner: $(TEST_MODULES) $(RUNTIME_TESTS) $(INIT_ELF) $(HELLO_ELF) $(BUILD)/libc.a
 	@mkdir -p $(dir $@)
 	$(HOST_CC_64) $(USER_CFLAGS) -I tests/runtime/framework $(USER_LDFLAGS) -o $@ \
 		$(RUNTIME_TESTS) $(BUILD)/libc.a
 	strip --strip-all --strip-debug $@
 
-$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) tools/initrd.py
+$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ --program init=$(INIT_ELF) \
-		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF)
+		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF) \
+		$(foreach m,$(TEST_MODULES),--program $(notdir $m)=$m)
 
 $(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.boot $(BUILD)/initrd-runtime.img $(FS_IMAGE) tools/disk.py
 	@echo "--stage1 build/stage1.bin \\"

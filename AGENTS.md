@@ -44,7 +44,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
   `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`,
-  `virtio/`, `block/` and single files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
+  `virtio/`, `block/` and single files), `module/` (the loader of `.ko` files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
   `tools/mkext4.py` (or with `make FS_TYPE=frfs` into FrFS by `tools/mkfs.py`),

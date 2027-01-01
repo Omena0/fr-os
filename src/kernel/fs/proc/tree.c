@@ -14,6 +14,7 @@
 #define PROC_MAGIC 0x9FA0u      /* as on Linux */
 
 struct proc_file {
+    char name[32];
     struct proc_entry entry;
     struct list_head list;
 };
@@ -37,18 +38,56 @@ static const struct proc_entry root_links[] = {
     { "mounts", VFS_IFLNK | 0777, .link = mounts_link },
 };
 
+/* Under vfs_lock(). */
+static struct proc_file *find_file(const char *name)
+{
+    struct proc_file *f;
+
+    list_for_each_entry(f, &files, list)
+        if (!strcmp(f->name, name))
+            return f;
+    return NULL;
+}
+
 int procfs_add(const char *name, void (*show)(struct textbuf *out))
 {
-    struct proc_file *f = kmalloc_zeroed(sizeof(*f));
+    struct proc_file *new = kmalloc_zeroed(sizeof(*new)), *f;
+    int rc = 0;
 
-    if (!f)
+    if (!new)
         return -ENOMEM;
-    f->entry = (struct proc_entry){ name, VFS_IFREG | 0444, .show = show };
+    strlcpy(new->name, name, sizeof(new->name));
+    new->entry = (struct proc_entry){ .name = new->name, .mode = VFS_IFREG | 0444 };
     vfs_lock();
-    list_add_tail(&f->list, &files);
+    f = find_file(name);
+    if (f && f->entry.show) {
+        rc = -EEXIST;
+    } else {
+        if (!f) {
+            list_add_tail(&new->list, &files);
+            f = new;
+            new = NULL;
+        }
+        f->entry.show = show;
+    }
     vfs_unlock();
-    return 0;
+    kfree(new, sizeof(*new));
+    return rc;
 }
+EXPORT_SYMBOL(procfs_add);
+
+/* The entry stays, because a file that is open still refers to it. */
+void procfs_remove(const char *name)
+{
+    struct proc_file *f;
+
+    vfs_lock();
+    f = find_file(name);
+    if (f)
+        f->entry.show = NULL;
+    vfs_unlock();
+}
+EXPORT_SYMBOL(procfs_remove);
 
 /* ---------------------------------------------------------------- inodes ----- */
 
@@ -169,9 +208,9 @@ static int root_lookup(struct vfs_inode *dir, const char *name, struct vfs_inode
     int pid = proc_number(name);
 
     if (pid < 0) {
-        list_for_each_entry(f, &files, list)
-            if (!strcmp(f->entry.name, name))
-                return proc_lookup_in(dir, &f->entry, 1, name, out);
+        f = find_file(name);
+        if (f && f->entry.show)
+            return proc_lookup_in(dir, &f->entry, 1, name, out);
         return proc_lookup_in(dir, root_links, ARRAY_SIZE(root_links), name, out);
     }
     /* A thread has a directory too, but is not listed. */
@@ -200,8 +239,9 @@ static int root_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out, si
     }
     list_for_each_entry(f, &files, list) {
         node.entry = &f->entry;
-        if (at++ == *pos)
-            return proc_emit(dir, &node, f->entry.name, at, pos, out, cap);
+        if (at++ < *pos || !f->entry.show)
+            continue;
+        return proc_emit(dir, &node, f->name, at, pos, out, cap);
     }
     node.entry = &proc_task_entry;
     node.pid = proc_next_task(*pos > FIRST_PROCESS ? (u32)(*pos - FIRST_PROCESS) : 1, 0);
@@ -255,6 +295,8 @@ static int make_text(const struct proc_node *node, struct textbuf *text)
         entry->show(text);
         return text->failed ? -ENOMEM : 0;
     }
+    if (!entry->show_task)
+        return -ENXIO;                  /* procfs_remove() */
     t = task_find_by_pid(node->pid);
     if (!t)
         return -ESRCH;

@@ -8,6 +8,7 @@
 #include <block.h>
 #include <klog.h>
 #include <kstring.h>
+#include <module.h>
 #include <uapi/device.h>
 #include <uapi/errno.h>
 #include "internal.h"
@@ -45,15 +46,19 @@ static void super_close(struct vfs_super *sb)
     if (sb->s_dev)
         sb->s_dev->super = NULL;
     if (sb->s_ops && sb->s_ops->release)
-        sb->s_ops->release(sb);
+        sb->s_ops->release(sb);         /* sb is not there any more */
 }
 
 static void super_put(struct vfs_super *sb)
 {
+    struct module *owner;
+
     if (--sb->s_mounts)
         return;
+    owner = sb->s_type->owner;
     list_del(&sb->s_list);
     super_close(sb);
+    module_put(owner);
 }
 
 /* Use the filesystem that is on a device already, or return 0 if there is none. */
@@ -81,15 +86,23 @@ int vfs_super_open(struct fs_type *fs, const struct vfs_source *source,
 
     if (rc)
         return MIN(rc, 0);
+    if (!module_get(fs->owner))
+        return -ENODEV;
     rc = fs->mount(source, &sb);
-    if (rc < 0)
+    if (rc < 0) {
+        module_put(fs->owner);
         return rc;
-    if (!sb->s_root) {
+    }
+    if (sb->s_root) {
+        module_put(fs->owner);          /* it is mounted already, and has one */
+    } else {
         sb->s_root = vfs_dentry_create(sb->s_root_inode, "/", NULL);
         if (!sb->s_root) {
             super_close(sb);
+            module_put(fs->owner);
             return -ENOMEM;
         }
+        sb->s_type = fs;
         sb->s_dev = source->dev;
         sb->s_dev_id = sb->s_dev ? block_device_number(sb->s_dev)
                                  : DEV_MAKE(0u, ++anonymous);
@@ -449,6 +462,18 @@ static int mount_locked(const char *source, const struct vfs_path *on,
     return rc;
 }
 
+/* A kind of filesystem that is not there yet can be in a module with its name. */
+static void request_type(const char *name)
+{
+    bool there;
+
+    vfs_lock();
+    there = vfs_find_type(name);
+    vfs_unlock();
+    if (!there)
+        module_request(name);
+}
+
 int vfs_mount(const char *source, const char *target, const char *fstype, u32 flags,
               const char *data)
 {
@@ -458,6 +483,8 @@ int vfs_mount(const char *source, const char *target, const char *fstype, u32 fl
     if (flags & ~(MOUNT_FLAGS | MS_REMOUNT | MS_BIND | MS_MOVE | MS_PRIVATE | MS_REC |
                   MS_SILENT))
         return -EINVAL;
+    if (!(flags & (MS_REMOUNT | MS_BIND | MS_MOVE | MS_PRIVATE)))
+        request_type(fstype);
     vfs_lock();
     rc = vfs_walk(NULL, target, true, &on);
     if (rc == 0) {

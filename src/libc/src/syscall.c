@@ -429,6 +429,21 @@ int sys_prctl(int option, unsigned long arg2, unsigned long arg3, unsigned long 
                                   (long)arg5));
 }
 
+int sys_init_module(const void *image, size_t size, const char *params)
+{
+    return (int)check0(__syscall3(SYS_init_module, (long)image, (long)size, (long)params));
+}
+
+int sys_finit_module(int fd, const char *params, int flags)
+{
+    return (int)check0(__syscall3(SYS_finit_module, fd, (long)params, flags));
+}
+
+int sys_delete_module(const char *name, unsigned int flags)
+{
+    return (int)check0(__syscall2(SYS_delete_module, (long)name, (long)flags));
+}
+
 int sys_eventfd2(unsigned int initval, int flags)
 {
     return (int)check0(__syscall2(SYS_eventfd2, initval, flags));

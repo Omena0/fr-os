@@ -10,6 +10,7 @@
  * interrupt handlers).
  */
 
+#include <export.h>
 #include <klog.h>
 #include <console.h>
 #include <cpu_features.h>
@@ -93,6 +94,7 @@ klog_level_t klog_effective_level(const char *subsystem)
     }
     return klog_runtime_level;
 }
+EXPORT_SYMBOL(klog_effective_level);
 
 void klog_set_subsystem_level(const char *name, klog_level_t level)
 {
@@ -218,6 +220,7 @@ void klog_emit(klog_level_t level, const char *subsystem,
     (void)n;
     console_write(line);
 }
+EXPORT_SYMBOL(klog_emit);
 
 void klog_set_level(klog_level_t level)
 {

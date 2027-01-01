@@ -12,6 +12,7 @@
  * vmalloc hands out page-aligned blocks, slab objects are never page-aligned.
  */
 
+#include <export.h>
 #include <vmm.h>
 #include <pmm.h>
 #include <list.h>
@@ -567,6 +568,7 @@ void *kmalloc(size_t size)
     __atomic_fetch_add(&stat_bytes, c->size, __ATOMIC_RELAXED);
     return obj;
 }
+EXPORT_SYMBOL(kmalloc);
 
 void *kmalloc_zeroed(size_t size)
 {
@@ -576,6 +578,7 @@ void *kmalloc_zeroed(size_t size)
         memset(p, 0, size);
     return p;
 }
+EXPORT_SYMBOL(kmalloc_zeroed);
 
 void *kcalloc(size_t n, size_t size)
 {
@@ -691,6 +694,7 @@ void kfree(void *ptr, size_t size)
     __atomic_fetch_add(&stat_frees, 1, __ATOMIC_RELAXED);
     __atomic_fetch_sub(&stat_bytes, c->size, __ATOMIC_RELAXED);
 }
+EXPORT_SYMBOL(kfree);
 
 void *krealloc(void *ptr, size_t old_size, size_t new_size)
 {

@@ -10,9 +10,11 @@ KLOG_SUBSYSTEM("init");
 
 /* From link.ld. */
 extern const struct initcall _initcalls[], _einitcalls[];
+extern const struct module_param _modparam[], _emodparam[];
 
 void initcalls_run(void)
 {
+    module_params_boot(_modparam, (size_t)(_emodparam - _modparam));
     for (const struct initcall *i = _initcalls; i < _einitcalls; i++) {
         int rc = i->call();
 

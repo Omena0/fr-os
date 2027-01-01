@@ -63,10 +63,17 @@ SECTIONS
         _rodata = .;
         *(.rodata .rodata.*)
         /* The init functions of module.h, by level. */
-        . = ALIGN(16);
+        . = ALIGN(8);
         _initcalls = .;
         KEEP(*(SORT_BY_NAME(.initcalls.*)))
         _einitcalls = .;
+        /* What modules can use (export.h), and the parameters of what is built in. */
+        _ksymtab = .;
+        KEEP(*(.ksymtab))
+        _eksymtab = .;
+        _modparam = .;
+        KEEP(*(.modparam))
+        _emodparam = .;
         _erodata = .;
     }
 

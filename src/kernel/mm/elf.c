@@ -15,7 +15,7 @@
  * anonymous page for it, which is exactly the bss semantics the ELF ABI
  * specifies and costs nothing until the program reads it.
  */
-#include <stdbool.h>
+#include <elf.h>
 #include <io.h>
 #include <types.h>
 #include <list.h>
@@ -29,61 +29,6 @@
 #include <process.h>
 
 KLOG_SUBSYSTEM("elf");
-
-/* ------------------------------------------------------------- on-disk ------- */
-
-#define EI_NIDENT      16
-#define EI_CLASS        4
-#define EI_DATA         5
-#define EI_VERSION      6
-
-#define ELFCLASS64      2
-#define ELFDATA2LSB     1
-#define EV_CURRENT      1
-
-#define ET_EXEC         2
-#define ET_DYN          3
-#define EM_X86_64      62
-
-#define PT_NULL         0
-#define PT_LOAD         1
-#define PT_DYNAMIC      2
-#define PT_INTERP       3
-#define PT_NOTE         4
-#define PT_PHDR         6
-#define PT_TLS          7
-
-#define PF_X            1
-#define PF_W            2
-#define PF_R            4
-
-struct elf64_ehdr {
-    u8 e_ident[EI_NIDENT];
-    u16 e_type;
-    u16 e_machine;
-    u32 e_version;
-    u64 e_entry;
-    u64 e_phoff;
-    u64 e_shoff;
-    u32 e_flags;
-    u16 e_ehsize;
-    u16 e_phentsize;
-    u16 e_phnum;
-    u16 e_shentsize;
-    u16 e_shnum;
-    u16 e_shstrndx;
-} __packed;
-
-struct elf64_phdr {
-    u32 p_type;
-    u32 p_flags;
-    u64 p_offset;
-    u64 p_vaddr;
-    u64 p_paddr;
-    u64 p_filesz;
-    u64 p_memsz;
-    u64 p_align;
-} __packed;
 
 /* ------------------------------------------------------------ validation ---- */
 
@@ -101,22 +46,9 @@ static int elf_validate(const void *image, size_t size, u64 *out_phoff)
 {
     const struct elf64_ehdr *eh = image;
 
-    if (size < sizeof(*eh))
-        return -ENOEXEC;
-    if (eh->e_ident[0] != 0x7f || eh->e_ident[1] != 'E' ||
-        eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F')
-        return -ENOEXEC;
-    if (eh->e_ident[EI_CLASS] != ELFCLASS64)
-        return -ENOEXEC;
-    if (eh->e_ident[EI_DATA] != ELFDATA2LSB)
-        return -ENOEXEC;
-    if (eh->e_ident[EI_VERSION] != EV_CURRENT)
-        return -ENOEXEC;
-    if (eh->e_machine != EM_X86_64)
+    if (!elf_is_x86_64(image, size))
         return -ENOEXEC;
     if (eh->e_type != ET_EXEC && eh->e_type != ET_DYN)
-        return -ENOEXEC;
-    if (eh->e_version != EV_CURRENT)
         return -ENOEXEC;
 
     /*

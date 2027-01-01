@@ -50,6 +50,9 @@
 #define VMM_VMALLOC_END    0xFFFFC00100000000ULL
 #define VMM_MMIO_BASE      0xFFFFC00100000000ULL   /* see mmio_map() */
 #define VMM_MMIO_END       0xFFFFC01100000000ULL
+/* Modules are less than 2 GiB from the kernel, so that both can call each other. */
+#define VMM_MODULE_BASE    KERNEL_VIRT_END
+#define VMM_MODULE_END     (VMM_MODULE_BASE + (512ULL << 20))
 
 /*
  * Initialise the kernel's own address space: build a PML4, map the direct map, map the
@@ -151,7 +154,8 @@ void mmio_unmap(volatile void *addr, size_t size);
  * end is not mapped.
  */
 void *vmalloc(size_t size);
-void vfree(void *addr);
+void *vmalloc_module(size_t size);      /* between VMM_MODULE_BASE and VMM_MODULE_END */
+void vfree(void *addr);                 /* of either */
 
 /* Kernel stacks come from there, so one that overflows faults. */
 void *kstack_alloc(size_t size);
