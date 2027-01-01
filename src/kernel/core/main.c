@@ -22,6 +22,7 @@
 #include <version.h>
 
 #include <console.h>
+#include <display.h>
 #include <drivers/serial.h>
 #include <vfs.h>
 #include <fw_cfg.h>
@@ -120,17 +121,12 @@ void kmain(uint64_t bootinfo_phys)
      * turns out to be unusable or the bootinfo is malformed.
      */
     serial_init();
-    console_init(NULL);
 
     /*
      * Copy the bootloader report out of bootloader memory before anything can
      * reclaim it. Validating the magic here rather than in the bootloader is
      * deliberate: the check has to be in the kernel too, because the bootinfo
      * is a plain struct in memory and nothing prevents it from being wrong.
-     *
-     * This happens after the serial-only console_init and before the one that
-     * would use a framebuffer, because choosing a framebuffer needs the
-     * framebuffer description.
      */
     const struct bootinfo *src = boot_ptr((phys_addr_t)bootinfo_phys);
 
@@ -285,32 +281,8 @@ void kmain(uint64_t bootinfo_phys)
      */
     kmalloc_init();
 
-    /*
-     * The framebuffer backend is attached here rather than with the bootinfo
-     * copy above, and the reason is that attaching it allocates.
-     *
-     * console_fb_init() kmalloc()s the cell buffer behind the text grid, and
-     * against an allocator that has not been initialised that call is not a
-     * failed allocation: every cache is still zeroed BSS, so the partial list
-     * tests empty against a freelist threaded through NULL, slab_new() runs
-     * with c->per_slab == 0, and its free-list-threading loop — which walks
-     * from c->per_slab - 1 down to 0 and indexes the slab at i - 1 — becomes
-     * four billion iterations writing the same address. It is latent on
-     * SeaBIOS only because SeaBIOS reports no linear framebuffer, so the
-     * call is never made; on any firmware that reports one, this is the first
-     * thing the kernel executes after the banner.
-     *
-     * kmalloc() is the only allocator-backed call on this path, so moving the
-     * attachment below kmalloc_init() is the whole of the fix. The cost is
-     * that the framebuffer comes up after the paging switch rather than
-     * before it, which is why the VGA buffer and the framebuffer base are
-     * both resolved through vmm_boot_ptr() rather than stored as pointers:
-     * the low identity view they used to be reached through is gone by now.
-     *
-     * The serial-only console_init(NULL) above is untouched and still first,
-     * so every failure between here and the framebuffer is still reported.
-     */
-    console_init(&boot);
+    /* The text on the screen needs memory. Until here it only went to the serial port. */
+    display_init(&boot);
 
     kmain_banner();
     kmain_report_cpu();

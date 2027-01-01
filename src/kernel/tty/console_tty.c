@@ -62,14 +62,22 @@ static void com1_irq(void *arg)
         typed(c);
 }
 
+void console_tty_resize(void)
+{
+    struct winsize ws = {
+        .ws_row = (u16)console_rows(), .ws_col = (u16)console_columns(),
+    };
+
+    if (console_tty.ops)
+        tty_set_winsize(&console_tty, &ws);
+}
+
 void console_tty_init(void)
 {
     tty_setup(&console_tty, &console_ops, DEV_CONSOLE);
-    console_tty.winsize.ws_row = (uint16_t)console_rows();
-    console_tty.winsize.ws_col = (uint16_t)console_columns();
+    console_tty_resize();
 
     keyboard_init(typed);
-    pointer_init();
 
     irq_request(IRQ_LINE_COM1, IRQ_EDGE, com1_irq, NULL, "serial");
     serial_enable_receive_irq();

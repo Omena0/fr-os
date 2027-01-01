@@ -5,7 +5,7 @@
 #include <kstring.h>
 #include <process.h>
 #include <syscall.h>
-#include <console.h>
+#include <display.h>
 #include <input.h>
 #include <uapi/graphics.h>
 #include <audio.h>
@@ -26,48 +26,46 @@ long sc_screen_release(struct syscall_regs *r)
 
 long sc_gfx_info(struct syscall_regs *r)
 {
-    struct framebuffer_info fb;
-    struct gfx_display_info info;
+    struct gfx_display_info info = { .size = sizeof(info) };
+    struct surface s;
 
-    if (!console_framebuffer_get_info(&fb))
+    if (!display_get_surface(&s))
         return -ENODEV;
-    memset(&info, 0, sizeof(info));
-    info.size = sizeof(info);
-    info.width = fb.width;
-    info.height = fb.height;
-    info.pitch = fb.pitch;
-    info.bpp = fb.bpp;
-    info.red_shift = fb.red_shift;
-    info.green_shift = fb.green_shift;
-    info.blue_shift = fb.blue_shift;
+    info.width = s.width;
+    info.height = s.height;
+    info.pitch = s.pitch;
+    info.bpp = s.bpp;
+    info.red_shift = s.red_shift;
+    info.green_shift = s.green_shift;
+    info.blue_shift = s.blue_shift;
     return copy_to_user(arg0(r), &info, sizeof(info)) < 0 ? -EFAULT : 0;
 }
 
+/* gfx_present(pixels, size): show a picture that is as large as the screen. */
 long sc_gfx_present(struct syscall_regs *r)
 {
-    u64 src = arg0(r);
-    u64 len = arg1(r);
-    struct framebuffer_info fb;
-    uint8_t chunk[4096];
-    uint64_t total, off = 0;
+    u64 src = arg0(r), size = arg1(r), done = 0;
+    struct surface s;
+    u8 chunk[4096];
 
-    if (!console_framebuffer_get_info(&fb) || fb.bpp != 32)
+    if (!display_get_surface(&s) || s.bpp != 32)
         return -ENODEV;
     if (!tty_screen_owned() || tty_screen_owner_pid() != current_task()->pid)
         return -EPERM;
-    total = (uint64_t)fb.width * fb.height * 4;
-    if (len != total || !user_range_ok(syscall_user_mm(), src, len))
+    if (size != (u64)s.width * s.height * 4 || !user_range_ok(syscall_user_mm(), src, size))
         return -EINVAL;
-    while (off < total) {
-        size_t n = (size_t)(total - off);
-        if (n > sizeof(chunk))
-            n = sizeof(chunk);
-        if (copy_from_user(chunk, src + off, n) < 0)
+    while (done < size) {
+        size_t n = (size_t)MIN(size - done, sizeof(chunk));
+        int rc;
+
+        if (copy_from_user(chunk, src + done, n) < 0)
             return -EFAULT;
-        if (console_framebuffer_write(off, chunk, n) < 0)
-            return -EIO;
-        off += n;
+        rc = display_write(done, chunk, n);
+        if (rc < 0)
+            return rc;
+        done += n;
     }
+    display_present();
     return 0;
 }
 

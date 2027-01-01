@@ -124,6 +124,8 @@ void tty_end_session(u32 sid);
  */
 int tty_check_foreground(struct tty *tty, int sig);
 int tty_set_foreground(struct tty *tty, int pgrp);
+/* Tells the programs in the foreground if it is another one. */
+void tty_set_winsize(struct tty *tty, const struct winsize *ws);
 
 /* ------------------------------------------------------------ the console ---- */
 
@@ -136,17 +138,20 @@ extern struct tty console_tty;
  * first process exists, because that starts with descriptors for the console.
  */
 void console_tty_init(void);
+/* The screen has another size. */
+void console_tty_resize(void);
 
 /*
- * Screen ownership. While a process owns the screen, the console skips VGA and
- * framebuffer output so that it does not draw over the owner's picture. Serial
- * output is not affected.
+ * Screen ownership. While a process owns the screen, the console does not draw, and
+ * its text comes back afterwards. Serial output is not affected.
  *
  * tty_screen_claim() returns 0, or -EPERM if another process owns the screen.
- * Claiming again as the owner succeeds. Release is always allowed.
+ * Claiming again as the owner succeeds. Only the owner can release it.
+ * tty_screen_take_back() is for a panic.
  */
 int tty_screen_claim(void);
 void tty_screen_release(void);
+void tty_screen_take_back(void);
 bool tty_screen_owned(void);
 u32 tty_screen_owner_pid(void);
 

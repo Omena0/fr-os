@@ -329,22 +329,25 @@ static long set_termios(struct tty *tty, unsigned long request, const void *arg)
     return 0;
 }
 
-static long set_winsize(struct tty *tty, const void *arg)
+void tty_set_winsize(struct tty *tty, const struct winsize *ws)
 {
-    struct winsize ws;
-    bool changed;
-    u32 group;
-    u64 flags;
+    u64 flags = spinlock_irqsave(&tty->lock);
+    bool changed = memcmp(ws, &tty->winsize, sizeof(*ws)) != 0;
+    u32 group = tty->foreground;
 
-    if (copy_from_user(&ws, (u64)arg, sizeof(ws)) < 0)
-        return -EFAULT;
-    flags = spinlock_irqsave(&tty->lock);
-    changed = memcmp(&ws, &tty->winsize, sizeof(ws)) != 0;
-    tty->winsize = ws;
-    group = tty->foreground;
+    tty->winsize = *ws;
     spinlock_unlock_irqrestore(&tty->lock, flags);
     if (changed && group)
         signal_group(group, SIGWINCH);
+}
+
+static long set_winsize(struct tty *tty, const void *arg)
+{
+    struct winsize ws;
+
+    if (copy_from_user(&ws, (u64)arg, sizeof(ws)) < 0)
+        return -EFAULT;
+    tty_set_winsize(tty, &ws);
     return 0;
 }
 

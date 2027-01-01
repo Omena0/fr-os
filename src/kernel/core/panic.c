@@ -196,7 +196,7 @@ static __noreturn void panic_common(const char *fmt, __builtin_va_list ap,
     if (nth > 2)
         halt();
     if (nth == 1)
-        console_break_lock();
+        console_begin_panic();
     kvsnprintf(message, sizeof(message), fmt, ap);
     if (nth == 2) {
         say("\n*** and another one while it was reported: %s\n", message);
@@ -214,6 +214,7 @@ static __noreturn void panic_common(const char *fmt, __builtin_va_list ap,
     show_calls(f, frame_pointer);
     show_tasks();
     say("\nThe system has stopped.\n");
+    console_sync();
     halt();
 }
 

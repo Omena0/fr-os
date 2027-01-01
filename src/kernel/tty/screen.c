@@ -1,6 +1,8 @@
 /*
  * screen.c - which process draws on the screen itself.
  */
+#include <console.h>
+#include <display.h>
 #include <process.h>
 #include <tty.h>
 #include <uapi/errno.h>
@@ -18,9 +20,22 @@ int tty_screen_claim(void)
     return 0;
 }
 
+void tty_screen_take_back(void)
+{
+    if (!owner_pid)
+        return;
+    owner_pid = 0;
+    console_redraw();
+}
+
 void tty_screen_release(void)
 {
-    owner_pid = 0;
+    struct task *t = current_task();
+
+    if (!t || owner_pid != t->pid)
+        return;
+    tty_screen_take_back();
+    display_size_changed();     /* it may have, and waited for this */
 }
 
 bool tty_screen_owned(void)

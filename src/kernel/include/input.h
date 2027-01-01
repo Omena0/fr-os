@@ -62,7 +62,8 @@ u64 keyboard_state(void);
 u8 keyboard_repeat(void);
 void keyboard_set_repeat(u8 value);
 
-void pointer_init(void);
+/* How large the screen is in pixels, or 0 for one with text. */
+void pointer_set_area(u32 width, u32 height);
 void pointer_get(struct mouse_state *out);
 
 #endif /* INPUT_H */

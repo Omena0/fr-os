@@ -105,8 +105,7 @@ static inline void list_move(struct list_head *entry, struct list_head *dst)
     list_add_tail(entry, dst);
 }
 
-#define list_entry(ptr, type, member) \
-    ((type *)((char *)(ptr) - offsetof(type, member)))
+#define list_entry(ptr, type, member) container_of(ptr, type, member)
 
 /* Put a list in order. Entries that are equal stay as they are. (core/list.c) */
 void list_sort(struct list_head *head,

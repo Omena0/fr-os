@@ -73,21 +73,22 @@ void pointer_unregister(void)
 }
 EXPORT_SYMBOL(pointer_unregister);
 
-void pointer_init(void)
+void pointer_set_area(u32 width, u32 height)
 {
-    struct framebuffer_info info;
-    u32 cell_width = 0, cell_height = 0;
+    u32 cell_width, cell_height;
+    u64 flags;
 
-    if (console_framebuffer_get_info(&info) && info.width && info.height) {
-        pointer.width = (s32)info.width;
-        pointer.height = (s32)info.height;
-    } else {                    /* text */
+    if (!width || !height) {    /* text */
         console_font_cell(&cell_width, &cell_height);
-        pointer.width = (s32)(console_columns() * cell_width);
-        pointer.height = (s32)(console_rows() * cell_height);
+        width = console_columns() * cell_width;
+        height = console_rows() * cell_height;
     }
+    flags = spinlock_irqsave(&pointer.lock);
+    pointer.width = (s32)width;
+    pointer.height = (s32)height;
     pointer.x = pointer.width / 2;
     pointer.y = pointer.height / 2;
+    spinlock_unlock_irqrestore(&pointer.lock, flags);
 }
 
 void pointer_get(struct mouse_state *out)
