@@ -68,7 +68,7 @@ struct fb_cell {
     int16_t bg_idx;
     uint8_t fg_r, fg_g, fg_b;
     uint8_t bg_r, bg_g, bg_b;
-};
+} __packed;             /* so that memcmp() can compare them */
 
 struct fb_text {
     struct framebuffer_info *info;
@@ -79,9 +79,9 @@ struct fb_text {
 
     uint32_t pitch;
     uint32_t cols, rows;
-    uint64_t scrollback;
 
     struct fb_cell *cells;
+    bool overdrawn;     /* a program has drawn over them: the pixels are not theirs */
     const uint8_t (*font)[16];
     uint32_t font_width, font_height;
 };
@@ -489,6 +489,7 @@ long console_framebuffer_write(uint64_t offset, const void *src, size_t len)
         console_release(flags);
         return -EINVAL;
     }
+    fb.overdrawn = true;
     while (len) {
         uint32_t y = (uint32_t)(offset / ((uint64_t)info->width * 4));
         uint32_t xbyte = (uint32_t)(offset % ((uint64_t)info->width * 4));
@@ -632,6 +633,16 @@ static void console_fb_clear(void)
             fb_render_glyph(c, r, ' ', fr, fg, fb_, br, bg, bb, 0);
         }
     }
+    fb.overdrawn = false;
+}
+
+static void fb_draw_cell(uint32_t col, uint32_t row)
+{
+    const struct fb_cell *cell = &fb.cells[row * fb.cols + col];
+    uint8_t fr, fg, fb_, br, bg, bb;
+
+    fb_cell_colors(cell, &fr, &fg, &fb_, &br, &bg, &bb);
+    fb_render_glyph(col, row, cell->ch, fr, fg, fb_, br, bg, bb, cell->flags);
 }
 
 static void console_fb_scroll(void)
@@ -642,26 +653,21 @@ static void console_fb_scroll(void)
         return;
     }
 
-    memmove(&fb.cells[0], &fb.cells[fb.cols],
-        (size_t)(fb.rows - 1) * fb.cols * sizeof(struct fb_cell));
-    for (uint32_t c = 0; c < fb.cols; c++) {
-        struct fb_cell *cell = &fb.cells[(fb.rows - 1) * fb.cols + c];
-        cell->ch = ' ';
-        fb_cell_set_attr(cell);
-    }
+    struct fb_cell blank = { .ch = ' ' };
 
-    /* Repaint entire screen since every row shifted up. */
-    for (uint32_t r = 0; r < fb.rows; r++) {
-        for (uint32_t c = 0; c < fb.cols; c++) {
-            struct fb_cell *cell = &fb.cells[r * fb.cols + c];
-            uint8_t fr, fg, fb_, br, bg, bb;
+    fb_cell_set_attr(&blank);
+    /* Every cell gets the one below it. Most of a screen is the same there, and drawing
+     * is what takes the time. */
+    for (uint32_t i = 0; i < fb.rows * fb.cols; i++) {
+        struct fb_cell *cell = &fb.cells[i];
+        const struct fb_cell *from = i < (fb.rows - 1) * fb.cols ? cell + fb.cols : &blank;
 
-            fb_cell_colors(cell, &fr, &fg, &fb_, &br, &bg, &bb);
-            fb_render_glyph(c, r, cell->ch, fr, fg, fb_, br, bg, bb,
-                            cell->flags);
-        }
+        if (!fb.overdrawn && !memcmp(cell, from, sizeof(*cell)))
+            continue;
+        *cell = *from;
+        fb_draw_cell(i % fb.cols, i / fb.cols);
     }
-    fb.scrollback++;
+    fb.overdrawn = false;
     if (cursor_y >= fb.rows)
         cursor_y = fb.rows - 1;
 }
@@ -1039,14 +1045,8 @@ void console_blink_tick(u64 now_ns)
     if (fb.cells && fb.cols) {
         for (uint32_t r = 0; r < fb.rows; r++) {
             for (uint32_t c = 0; c < fb.cols; c++) {
-                struct fb_cell *cell = &fb.cells[r * fb.cols + c];
-                uint8_t fr, fg, fb_, br, bg, bb;
-
-                if (!(cell->flags & TA_BLINK))
-                    continue;
-                fb_cell_colors(cell, &fr, &fg, &fb_, &br, &bg, &bb);
-                fb_render_glyph(c, r, cell->ch, fr, fg, fb_, br, bg, bb,
-                                cell->flags);
+                if (fb.cells[r * fb.cols + c].flags & TA_BLINK)
+                    fb_draw_cell(c, r);
             }
         }
     }
