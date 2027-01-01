@@ -87,6 +87,16 @@ static void show(struct editor *e)
     fflush(stdout);
 }
 
+/*
+ * Go to the start of a row that is empty. The output of a program may have ended in the middle
+ * of one, which then gets a mark: the spaces after it only reach the next row if something was
+ * there already. Otherwise this writes over the mark.
+ */
+static void start_row(void)
+{
+    printf("\033[7m%%\033[m%*s\r \r", (int)screen_columns() - 1, "");
+}
+
 /* Leave the line as it is, and go to the row after it. */
 static void leave(struct editor *e)
 {
@@ -293,6 +303,7 @@ int line_edit(const char *prompt, char *line, size_t max)
     int key;
 
     line[0] = '\0';
+    start_row();
     show(&e);
     while ((key = read_key()) != KEY_ENTER && key != KEY_END_OF_INPUT)
         if (!edit(&e, key))

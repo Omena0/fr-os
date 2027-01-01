@@ -95,10 +95,12 @@ static ssize_t vfs_file_read(struct file *f, void *buf, size_t count)
     struct vfs_inode *in = vfs_file_inode(f);
     ssize_t n;
 
-    if (!in || !in->i_ops->read)
+    if (!in)
         return -EBADF;
     if (vfs_is_dir(in))
         return -EISDIR;
+    if (!in->i_ops->read)
+        return -EBADF;
     vfs_lock();
     n = in->i_ops->read(in, f->f_pos, buf, count);
     if (n > 0)

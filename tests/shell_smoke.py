@@ -28,6 +28,8 @@ SETTLE = 0.5                # for a program that prints nothing when it is ready
 
 CTRL_C, CTRL_D, CTRL_Z = "\x03", "\x04", "\x1a"
 
+# What the shell writes ahead of a prompt, in case that a line is not finished.
+ROW_START = re.compile(r"\x1b\[7m%\x1b\[m *\r \r")
 ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -37,7 +39,7 @@ class Failure(Exception):
 
 def plain(text):
     """Text as compared: no escapes and no CR."""
-    return ESCAPES.sub("", text).replace("\r", "")
+    return ESCAPES.sub("", ROW_START.sub("", text)).replace("\r", "")
 
 
 class Guest:
@@ -208,6 +210,7 @@ def errors(guest):
     guest.command("fg", "fg: current: no such job\n")
     guest.command("bg 7", "bg: 7: no such job\n")
     guest.command("nosuchprogram", "nosuchprogram: ")
+    guest.command("cat /bin", "cat: /bin: Is a directory\n")
 
 
 CASES = (interrupt, stop_and_continue, background, background_read, games, errors)

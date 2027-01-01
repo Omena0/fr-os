@@ -38,6 +38,8 @@
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).
 - Programs can get up to 2 MiB of arguments and environment. It was an error to have more than 16 of them, or one with more than 127 characters. Running a directory is `EACCES`.
+- The last line of a file is visible when it does not end with a newline. The prompt was written over it; now it is marked with `%`, as in zsh.
+- Reading a directory, as with `cat`, is `EISDIR` and no longer `EBADF`.
 - The command line of the shell can be longer than a row of the screen, and have up to 4095 characters. It has more keys: `^A`, `^E`, `^K`, `^U` and `^L`, and Ctrl with the arrows. Characters that are not ASCII are deleted as a whole.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.

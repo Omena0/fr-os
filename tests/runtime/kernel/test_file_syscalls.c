@@ -675,6 +675,10 @@ static int test_fs_open_directory_flag_dir(void) {
     long fd = syscall3(SYS_open, (long)"/bin", O_RDONLY | O_DIRECTORY, 0);
 
     TEST_ASSERT(fd >= 0, "O_DIRECTORY on a directory should succeed");
+    char byte;
+
+    TEST_ASSERT_EQ(syscall3(SYS_read, fd, (long)&byte, 1), -EISDIR,
+                   "reading a directory should return EISDIR");
     if (fd < 0)
         return TEST_PASS;
     TEST_ASSERT_EQ(syscall2(SYS_fstat, fd, (long)&st), 0, "fstat should succeed");

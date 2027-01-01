@@ -209,6 +209,11 @@ def editing(test, columns):
     test.guest.expect("\n" + line[5:] + "\n" + PROMPT)
     test.guest.send("\x1b[A\n")
     test.guest.expect("\n" + line[5:] + "\n" + PROMPT)
+    with open(os.path.join(test.share, "unfinished"), "w", encoding="utf-8") as f:
+        f.write("no newline")
+    test.guest.send("\x0ccat /host/unfinished\n")
+    test.wait(lambda s: s.rows()[1:4] == ["no newline%", PROMPT.rstrip(), ""],
+              "an unfinished line is not visible")
 
 
 def program(test):
