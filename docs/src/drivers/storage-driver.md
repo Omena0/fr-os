@@ -12,8 +12,12 @@ The storage driver provides block device access (read/write of fixed-size sector
 - `virtio_blk.c` drives the disks of QEMU, named `vda`, `vdb` and so on. Data goes
   directly between the disk and the caller's memory. It uses the virtio layer that
   [pci.md](pci.md) describes, and supports read-only disks and flushing.
+- `nvme.c` drives NVM Express disks, named `nvme0n1` and so on: the first number is the
+  controller and the second the disk on it. Blocks can be 512 to 4096 bytes.
 - `ata.c` drives IDE disks with programmed I/O, named `hda` to `hdd`. It is for old
   hardware, and for QEMU with `FS_BUS=ide`.
+- `nvme` and `ata` are [modules](../kernel/module-system.md) in the initrd. The first
+  one is loaded when there is such a controller.
 - There is one request at a time for each disk, and its end is polled for. The
   filesystems hold a spinlock during disk I/O, so there is nothing else the CPU could do.
   Once that is a sleeping lock, requests can wait for an interrupt and overlap; the

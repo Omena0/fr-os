@@ -73,19 +73,28 @@ def make_image(name, options):
     return image
 
 
+# What QEMU gets besides the drive, which has the id "volume", for each kind of disk.
+BUSES = {
+    "virtio": ("-device", "virtio-blk-pci,drive=volume"),
+    "nvme": ("-device", "nvme,serial=volume,drive=volume"),
+}
+bus = "virtio"
+
+
 def start(name, image, command, write_log=None, memory="1G"):
     """Boot and run a command. Returns the process and the path of the serial log."""
     system = path_for(name, "os")
     shutil.copyfile(os.path.join(BUILD, "os.img"), system)
     log = path_for(name, "log")
-    drive = f"file={image},format=raw,if=virtio"
+    drive = f"file={image},format=raw,if=none,id=volume"
     if write_log:
         open(write_log, "wb").close()
         drive = (f"driver=blklogwrites,file.driver=file,file.filename={image},"
-                 f"log.driver=file,log.filename={write_log},if=virtio")
+                 f"log.driver=file,log.filename={write_log},if=none,id=volume")
     args = ["qemu-system-x86_64", "-machine", "pc,acpi=off", "-m", memory, "-no-reboot",
             *machine_arguments,
             "-drive", f"file={system},format=raw,if=ide,index=0", "-drive", drive,
+            *BUSES[bus],
             "-display", "none", "-serial", f"file:{log}",
             "-fw_cfg", f'name=opt/fr-os/cmdline,string=init="fs-stress {command}"']
     return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -239,7 +248,7 @@ def prepare():
 
 
 def main():
-    global size_mb
+    global size_mb, bus
     parser = argparse.ArgumentParser(description="Stress the ext4 driver.")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--operations", type=int, default=3000)
@@ -247,6 +256,7 @@ def main():
     parser.add_argument("--powers", type=int, default=2)
     parser.add_argument("--moments", type=int, default=6, help="for each power case")
     parser.add_argument("--layouts", default=",".join(LAYOUTS))
+    parser.add_argument("--bus", choices=BUSES, default=bus, help="how the volume is attached")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     parser.add_argument("--emulate", action="store_true", help="do not use KVM")
     parser.add_argument("--cpu", help="as for QEMU's -cpu; 'max,-sse4.2' has no "
@@ -254,7 +264,7 @@ def main():
     parser.add_argument("--size-mb", type=int, default=size_mb, help="of each volume, "
                         "which a layout case fills")
     args = parser.parse_args()
-    size_mb = args.size_mb
+    size_mb, bus = args.size_mb, args.bus
     kvm = not args.emulate and os.access("/dev/kvm", os.R_OK | os.W_OK)
     machine_arguments.extend(["-accel", "kvm" if kvm else "tcg", "-cpu", args.cpu or "max"])
     prepare()

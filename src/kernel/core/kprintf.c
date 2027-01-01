@@ -8,6 +8,7 @@
  * keeping the number parser free of presentation concerns.
  */
 
+#include <export.h>
 #include <kprintf.h>
 #include <kstring.h>
 
@@ -433,6 +434,7 @@ ksize_t ksnprintf(char *buf, size_t size, const char *fmt, ...)
     va_end(ap);
     return strlen(buf);
 }
+EXPORT_SYMBOL(ksnprintf);
 
 ksize_t kformat(char *buf, size_t size, const char *fmt, ...)
 {

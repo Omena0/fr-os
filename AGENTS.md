@@ -48,7 +48,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
   `tools/mkext4.py` (or with `make FS_TYPE=frfs` into FrFS by `tools/mkfs.py`),
-  `build/fs.img`, and attached as a virtio disk (`FS_BUS=ide` for IDE). The guest writes to
+  `build/fs.img`, and attached as a virtio disk (`FS_BUS=nvme` or `ide` for others). The guest writes to
   that image, and it keeps the changes until `make` repacks it because a program
   or a file under `filesystem/` changed; put anything worth keeping in
   `filesystem/`. The build installs
@@ -124,7 +124,7 @@ you claim a kernel change works, run it and read the output.
   `python3 tools/fsck_image.py IMAGE` checks any ext4 or FrFS image.
 - `make fs-stress` puts the ext4 driver under stress, with crashes and power failures
   (`tests/fs_stress.py`). Run it after any change in `src/kernel/fs/ext4/`, `buffer.c`, `pagecache.c` or a
-  disk driver: 20 s with KVM. It is not in `make check`; CI runs a smaller one.
+  disk driver: 20 s with KVM. `tests/fs_stress.py --bus nvme` uses another driver. It is not in `make check`; CI runs a smaller one.
 - `make shell-smoke` types at the shell prompt over the serial port and checks job
   control. `tests/shell_smoke.py` is the place for tests that need the real shell.
 - `DISKS=a.img:b.img` gives `run.sh` more disks; `tests/mount_disks.py` uses it.
@@ -324,7 +324,7 @@ offsets, not all of them.
 
 - The root filesystem is ext4 on the second disk; `/tmp` is a ramfs, `/dev` a devfs
   (`devfs.h`) and `/proc` a procfs (`procfs.h`). What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
-  virtio-blk or ATA PIO, and both poll. Drivers for old hardware, and FrFS, are modules in
+  virtio-blk, NVMe or ATA PIO, and all of them poll. Drivers for old hardware, and FrFS, are modules in
   `filesystem/lib/modules/` (`MODULES` in the Makefile), and `run.sh` passes `modules=` for them.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
   off during disk I/O. A thread ends only on its own way back to user mode,

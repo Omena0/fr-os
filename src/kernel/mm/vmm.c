@@ -709,6 +709,7 @@ phys_addr_t kernel_ptr_to_phys(const void *ptr)
         return 0;
     return page + (virt & (PAGE_SIZE - 1));
 }
+EXPORT_SYMBOL(kernel_ptr_to_phys);
 
 /* ------------------------------------------------- device memory ----------- */
 

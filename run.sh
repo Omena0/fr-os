@@ -7,6 +7,7 @@ DEBUG="${DEBUG:-0}"
 IMAGE="${IMAGE:-build/os.img}"
 FS_IMAGE="${FS_IMAGE:-build/fs.img}"
 FS_BUS="${FS_BUS:-virtio}"
+FS_OPTIONS="${FS_OPTIONS:-}"
 FS_DIR="${FS_DIR:-filesystem}"
 HOST_DIR="${HOST_DIR-host}"
 DISKS="${DISKS:-}"
@@ -57,8 +58,10 @@ if [ -f "$FS_IMAGE" ] && [ "$FS_BUS" != 9p ]; then
     fs_drive="file=${FS_IMAGE},format=raw,media=disk"
     case "$FS_BUS" in
         virtio) qemu_args+=(-drive "${fs_drive},if=virtio") ;;
+        nvme) qemu_args+=(-drive "${fs_drive},if=none,id=root"
+                          -device "nvme,serial=root,drive=root${FS_OPTIONS:+,$FS_OPTIONS}") ;;
         ide) qemu_args+=(-drive "${fs_drive},if=ide,index=1") ;;
-        *) echo "run.sh: FS_BUS has to be virtio, ide or 9p" >&2; exit 2 ;;
+        *) echo "run.sh: FS_BUS has to be virtio, nvme, ide or 9p" >&2; exit 2 ;;
     esac
 fi
 

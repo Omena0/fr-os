@@ -6,22 +6,29 @@ usage: machine_smoke.py [os.img]   (FS_IMAGE is the root filesystem)
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
 from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
 
-# Name, words for the kernel, settings of run.sh, and what /proc/interrupts has to have.
+INTERRUPTS, MOUNTS = "cat /proc/interrupts", "cat /proc/mounts"
+APIC = (INTERRUPTS, r"IO-APIC +serial"), (INTERRUPTS, r"APIC +timer")
+PIC = (INTERRUPTS, r"XT-PIC +serial"), (INTERRUPTS, r" 0: +\d+ +XT-PIC +timer")
+
+# Name, words for the kernel, settings of run.sh, and commands with what they have to print.
 # {cpu} is the model that the emulator takes by default.
 MACHINES = (
-    ("apic", (), {}, (r"IO-APIC +serial", r"APIC +timer")),
-    ("apic without x2apic", (), {"CPU": "{cpu},-x2apic"}, (r"IO-APIC +serial", r"APIC +timer")),
-    ("apic without deadlines", (), {"CPU": "{cpu},-tsc-deadline"},
-     (r"IO-APIC +serial", r"APIC +timer")),
-    ("pic", ("noapic",), {}, (r"XT-PIC +serial", r" 0: +\d+ +XT-PIC +timer")),
-    ("pic without an apic", (), {"CPU": "{cpu},-apic"},
-     (r"XT-PIC +serial", r" 0: +\d+ +XT-PIC +timer")),
+    ("apic", (), {}, APIC),
+    ("apic without x2apic", (), {"CPU": "{cpu},-x2apic"}, APIC),
+    ("apic without deadlines", (), {"CPU": "{cpu},-tsc-deadline"}, APIC),
+    ("pic", ("noapic",), {}, PIC),
+    ("pic without an apic", (), {"CPU": "{cpu},-apic"}, PIC),
+    ("nvme", (), {"FS_BUS": "nvme"}, ((MOUNTS, "/dev/nvme0n1 / ext4"),)),
+    ("nvme with large blocks", (),
+     {"FS_BUS": "nvme", "FS_OPTIONS": "logical_block_size=4096,physical_block_size=4096"},
+     ((MOUNTS, "/dev/nvme0n1 / ext4"),)),
 )
 
 
@@ -42,8 +49,8 @@ def check(image, scratch, cpu, name, words, settings, wants):
         guest.connect()
         guest.expect("EOF to stop")
         guest.expect("\n" + PROMPT)
-        text = guest.command("cat /proc/interrupts")
-        for want in wants:
+        for line, want in wants:
+            text = guest.command(line)
             if not re.search(want, text):
                 raise Failure(f"{name}: no {want!r} in\n{text}")
         # 100 ticks in a second of the clock, whatever the host does in the meantime.
@@ -52,8 +59,15 @@ def check(image, scratch, cpu, name, words, settings, wants):
         passed, rate = uptime(guest) - from_time, ticks(guest) - from_ticks
         if passed < 1 or not 0.8 < rate / passed / 100 < 1.2:
             raise Failure(f"{name}: {rate} ticks in {passed} s")
+        guest.command("cp /bin/echo /written")
+        guest.command("sync")
+        guest.command("/written it runs", "\nit runs\n")
     finally:
         guest.close()
+    done = subprocess.run([sys.executable, "tools/fsck_image.py", disk], cwd=boot.ROOT,
+                          capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise Failure(f"{name}: {done.stdout}{done.stderr}")
     print(f"machine: {name} ok", flush=True)
 
 
