@@ -20,6 +20,10 @@
 - `/dev` has `null`, `zero`, `full`, `tty`, `console`, `ptmx` and `pts`. `stat` reports device numbers in `st_rdev`.
 - `open` accepts `O_NOCTTY`.
 
+### Booting
+
+- The system starts on machines with about 8 GiB of memory or more, and uses memory above 4 GiB. It used to crash early in the boot.
+
 ### Files
 
 - Files have access, modification and change times with nanoseconds, and keep them on disk. Packed files have the time of their source file.

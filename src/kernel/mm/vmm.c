@@ -33,17 +33,20 @@ extern char __kernel_stack_top[];
 phys_addr_t kernel_pgd;
 
 /*
- * Physical extent of the direct map.
- *
- * E820 is not consulted, on purpose: this runs before the allocator exists, and
- * mapping 4 GiB costs the same four page directories whether the machine has
- * 4 GiB or 512 MiB of it. Addresses past the machine's memory are simply never
- * touched, and a fault there is the same as a fault on any other absent page.
+ * The least that the direct map covers. Device registers and firmware tables are below
+ * 4 GiB, and mapping that much costs the same whether there is memory or not.
  */
-#define DIRECT_MAP_BYTES  (4ULL << 30)
+#define DIRECT_MAP_MIN (4ULL << 30)
 
-/* 2 MiB, the granularity the direct map and vmalloc both use. */
-#define VMALLOC_CHUNK (2ULL << 20)
+/* The most, with pages of 1 GiB: what one PDPT covers. */
+#define DIRECT_MAP_MAX (512ULL << 30)
+
+static phys_addr_t direct_map_bytes;
+
+phys_addr_t vmm_direct_map_end(void)
+{
+    return direct_map_bytes;
+}
 
 /*
  * How much of the kernel window is mapped up front: eight page tables of 512
@@ -268,11 +271,23 @@ void vmm_debug_walk(phys_addr_t pgd, virt_addr_t virt)
 
 /* ------------------------------------------------- bootstrap mapping ------- */
 
-static void map_direct_map(uint64_t *pml4)
+static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
 {
     phys_addr_t pdpt = boot_table_alloc();
     uint64_t *pdpt_entries = early_phys(pdpt);
-    unsigned gib = (unsigned)(DIRECT_MAP_BYTES >> 30);
+    unsigned gib;
+
+    /* A page directory for each GiB is more than the pool has for a large machine, so
+     * without 1 GiB pages the map ends at the minimum. Every 64-bit processor since
+     * about 2010 has them. */
+    direct_map_bytes = DIRECT_MAP_MIN;
+    if (cpu_features.has_1gb_pages)
+        direct_map_bytes = MIN(MAX(ALIGN_UP(ram_end, 1ULL << 30), DIRECT_MAP_MIN),
+                               DIRECT_MAP_MAX);
+    if (direct_map_bytes < ram_end)
+        klog(KLOG_WARN, "memory above %llu GiB is not used",
+             (unsigned long long)(direct_map_bytes >> 30));
+    gib = (unsigned)(direct_map_bytes >> 30);
 
     /* PML4[256] is 0xFFFF800000000000, the direct map base. */
     pml4[256] = pdpt | PTE_PRESENT | PTE_WRITE;
@@ -384,7 +399,7 @@ static void map_kernel_window(uint64_t *pml4)
 
 /* ------------------------------------------------- init --------------------- */
 
-void vmm_init(void)
+void vmm_init(phys_addr_t ram_end)
 {
     phys_addr_t pool_base = kernel_virt_to_phys((virt_addr_t)(uintptr_t)boot_pt_pool);
     uint64_t *pml4;
@@ -394,7 +409,7 @@ void vmm_init(void)
     kernel_pgd = boot_table_alloc();
     pml4 = early_phys(kernel_pgd);
 
-    map_direct_map(pml4);
+    map_direct_map(pml4, ram_end);
     map_kernel_window(pml4);
 
     klog(KLOG_INFO, "vmm: kernel PML4 at %#lx from %lu pool pages "
@@ -565,6 +580,7 @@ int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
     *pte = (phys & PTE_ADDR_MASK) | PTE_PRESENT |
            ((prot & VM_WRITE) ? PTE_WRITE : 0) |
            ((prot & VM_USER) ? PTE_USER : 0) |
+           ((prot & VM_NOCACHE) ? PTE_PCD | PTE_PWT : 0) |
            ((prot & VM_EXEC) ? 0 : PTE_NX);
 
     tlb_flush_entry(pgd, virt);
@@ -719,24 +735,67 @@ phys_addr_t vmm_translate(phys_addr_t pgd, virt_addr_t virt, uint64_t **leaf)
     return phys;
 }
 
-int vmm_map_large(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
-          uint64_t count_pages_2mib, uint32_t prot)
+phys_addr_t kernel_ptr_to_phys(const void *ptr)
 {
-    for (uint64_t i = 0; i < count_pages_2mib; i++) {
-        int r = vmm_map_page(pgd, virt + i * VMALLOC_CHUNK,
-                     phys + i * VMALLOC_CHUNK, prot);
+    virt_addr_t virt = (virt_addr_t)(uintptr_t)ptr;
+    phys_addr_t page;
 
-        if (r)
-            return r;
+    if (virt >= PHYS_DIRECT_MAP && virt < PHYS_DIRECT_MAP + direct_map_bytes)
+        return virt_to_phys_direct(virt);
+    if (!vmm_lookup_page(kernel_pgd, virt, &page, NULL))
+        return 0;
+    return page + (virt & (PAGE_SIZE - 1));
+}
+
+/* ------------------------------------------------- device memory ----------- */
+
+/* Addresses are handed out once and never again. The window has 64 GiB, and a
+ * pointer that outlives mmio_unmap() faults instead of reaching another device. */
+static virt_addr_t mmio_next = VMM_MMIO_BASE;
+static spinlock_t mmio_lock = SPINLOCK_INIT;
+
+volatile void *mmio_map(phys_addr_t phys, size_t size)
+{
+    size_t offset = phys & (PAGE_SIZE - 1);
+    size_t span = ALIGN_UP(offset + size, PAGE_SIZE);
+    virt_addr_t base;
+    u64 flags;
+
+    if (!size)
+        return NULL;
+    flags = spinlock_irqsave(&mmio_lock);
+    base = mmio_next;
+    if (span < size || span > VMM_MMIO_END - base)
+        base = 0;
+    for (size_t off = 0; base && off < span; off += PAGE_SIZE) {
+        if (vmm_map_page(kernel_pgd, base + off, phys - offset + off,
+                         VM_READ | VM_WRITE | VM_NOCACHE)) {
+            mmio_unmap((volatile void *)(uintptr_t)base, off);
+            base = 0;
+        }
     }
-    return 0;
+    if (base)
+        mmio_next = base + span;
+    spinlock_unlock_irqrestore(&mmio_lock, flags);
+    return base ? (volatile void *)(uintptr_t)(base + offset) : NULL;
+}
+
+void mmio_unmap(volatile void *addr, size_t size)
+{
+    virt_addr_t virt = (virt_addr_t)(uintptr_t)addr;
+    virt_addr_t base = virt & ~(virt_addr_t)(PAGE_SIZE - 1);
+
+    if (!addr)
+        return;
+    for (virt_addr_t at = base; at < virt + size; at += PAGE_SIZE)
+        vmm_unmap_page(kernel_pgd, at);
 }
 
 /* ------------------------------------------------- vmalloc ----------------- */
 
 /*
- * The vmalloc window is carved into 2 MiB chunks and split, so the bookkeeping
- * is a first-fit over a sorted array rather than a buddy tree. vmalloc serves
+ * The vmalloc window is a sorted array of blocks that is searched first-fit,
+ * rather than a buddy tree. vmalloc serves
  * large, long-lived objects where there are few live blocks and fragmentation
  * costs more than allocation latency; a kmalloc hot path is the opposite and
  * lives in its own file.
@@ -1004,66 +1063,6 @@ void *vmalloc(size_t size)
         }
 
         if (attempt == 0 && !vmalloc_grow(size))
-            break;
-    }
-
-out_fail:
-    spinlock_unlock_irqrestore(&vmalloc_lock, flags);
-    return NULL;
-}
-
-void *vmalloc_aligned(size_t size, size_t alignment)
-{
-    u64 flags;
-    virt_addr_t virt;
-
-    if (!size || alignment < PAGE_SIZE || (alignment & (alignment - 1)))
-        return NULL;
-    if (alignment > VMALLOC_CHUNK)
-        return NULL;   /* chunks are the granularity below which nothing
-                 * here can be positioned */
-
-    size = ALIGN_UP(size, alignment);
-    flags = spinlock_irqsave(&vmalloc_lock);
-
-    for (int attempt = 0; attempt < 2; attempt++) {
-        for (unsigned i = 0; i < vmalloc_block_count; i++) {
-            struct vmalloc_block *b = &vmalloc_blocks[i];
-
-            if (b->used || b->end - b->start < size)
-                continue;
-
-        /* Start the allocation at the first aligned address
-         * inside the block, leaving the head as its own free
-         * block. Skipping the head rather than splitting the
-         * front off is what makes the alignment land, because
-         * every block starts on a chunk boundary. */
-        virt = ALIGN_UP(b->start, alignment);
-        if (virt + size > b->end)
-            continue;
-
-        virt_addr_t orig_end = b->end;
-
-        if (virt > b->start) {
-            if (block_insert(i, b->start, virt, false))
-                goto out_fail;
-            vmalloc_blocks[i + 1].start = virt;
-        }
-        unsigned at = (virt > b->start) ? i + 1 : i;
-        if (virt + size < orig_end) {
-            if (block_insert(at + 1, virt + size, orig_end, false))
-                goto out_fail;
-            vmalloc_blocks[at].end = virt + size;
-        }
-        if (block_insert(at, virt, virt + size, true)) {
-            goto out_fail;
-        }
-
-        spinlock_unlock_irqrestore(&vmalloc_lock, flags);
-        return (void *)(uintptr_t)virt;
-        }
-
-        if (attempt == 0 && !vmalloc_grow(size + alignment))
             break;
     }
 

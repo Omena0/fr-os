@@ -824,7 +824,7 @@ static bool meta_find_run(const struct e820_entry *map, uint32_t count,
         if (base + length < base)
             continue;
         lo = ALIGN_UP(base, PAGE_SIZE);
-        hi = ALIGN_DOWN(base + length, PAGE_SIZE);
+        hi = ALIGN_DOWN(MIN(base + length, vmm_direct_map_end()), PAGE_SIZE);
         if (hi <= lo || hi - lo < size)
             continue;
         if (hi - lo > best_len) {
@@ -899,6 +899,9 @@ void pmm_init(phys_addr_t e820_phys, uint32_t e820_count)
 
     if (highest == 0)
         panic("pmm: no usable memory reported by E820\n");
+
+    /* Everybody reaches a page through the direct map. */
+    highest = MIN(highest, vmm_direct_map_end());
 
     pmm_total_pages = highest >> PAGE_SHIFT;
 
@@ -1164,7 +1167,7 @@ void pmm_init(phys_addr_t e820_phys, uint32_t e820_count)
         if (base + length < base)
             continue;
         lo = ALIGN_UP(base, PAGE_SIZE) >> PAGE_SHIFT;
-        hi = ALIGN_DOWN(base + length, PAGE_SIZE) >> PAGE_SHIFT;
+        hi = MIN(ALIGN_DOWN(base + length, PAGE_SIZE) >> PAGE_SHIFT, pmm_total_pages);
 
         while (lo < hi) {
             phys_addr_t run = usable_run_end(lo, hi);

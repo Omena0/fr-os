@@ -48,6 +48,7 @@
 #define VM_WRITE   0x2
 #define VM_EXEC    0x4
 #define VM_USER    0x8
+#define VM_NOCACHE 0x10     /* device memory: every access reaches the device */
 
 /* Mapping flags. */
 #define VM_FIXED   0x0100   /* must land at exactly `addr` */
@@ -110,6 +111,8 @@ static inline uint64_t *recursive_entry(unsigned level, unsigned index)
 #define VMM_KSTACK_BASE    0xFFFFC00080000000ULL
 #define VMM_KSTACK_END     0xFFFFC00084000000ULL
 #define VMM_KSTACK_SIZE    (VMM_KSTACK_END - VMM_KSTACK_BASE)
+#define VMM_MMIO_BASE      0xFFFFC00100000000ULL   /* see mmio_map() */
+#define VMM_MMIO_END       0xFFFFC01100000000ULL
 
 /*
  * A virtual memory area. VMAs describe ranges with uniform properties; a
@@ -188,9 +191,14 @@ struct address_space {
  * entry, map the direct map, map the kernel image, and switch CR3 to it.
  *
  * Must run before anything else allocates or touches a large array, because the
- * moment CR3 is replaced the stage2 bootstrap tables are gone.
+ * moment CR3 is replaced the stage2 bootstrap tables are gone. `ram_end` is the end of
+ * the highest usable memory.
  */
-void vmm_init(void);
+void vmm_init(phys_addr_t ram_end);
+
+/* Where the direct map ends. All physical memory below can be reached with
+ * phys_to_virt(), and the page allocator ignores what is above. */
+phys_addr_t vmm_direct_map_end(void);
 
 /* Switch the current CPU to the kernel's master PML4. Called on every CPU
  * during bring-up. */
@@ -255,15 +263,28 @@ static inline phys_addr_t kernel_virt_to_phys(virt_addr_t virt)
     return (virt - KERNEL_VIRT_BASE) + KERNEL_LANDING_ADDR;
 }
 
+/* The physical address behind any kernel pointer: the direct map, the kernel image,
+ * vmalloc or a stack. 0 if nothing is mapped there. Only the page that holds `ptr` is
+ * known to be contiguous. */
+phys_addr_t kernel_ptr_to_phys(const void *ptr);
+
+/* -------------------------------------------------------- device memory ----- */
+
+/*
+ * Map `size` bytes of device registers at `phys`, uncached. Neither has to be page
+ * aligned. NULL if there is no memory for the page tables. mmio_unmap() takes what
+ * mmio_map() returned, with the same size.
+ */
+volatile void *mmio_map(phys_addr_t phys, size_t size);
+void mmio_unmap(volatile void *addr, size_t size);
+
 /* ------------------------------------------------------------- vmalloc ----- */
 
 /*
- * Kernel virtual allocations of arbitrary size, backed by non-contiguous
- * frames. Suitable above roughly a page, where contiguity stops being
- * reasonable to require. Returns the direct-map alias of the mapping.
+ * Kernel allocations of arbitrary size, rounded up to pages, in their own window of
+ * addresses. Each is backed by one physically contiguous run.
  */
 void *vmalloc(size_t size);
-void *vmalloc_aligned(size_t size, size_t alignment);
 void vfree(void *addr);
 
 /*
@@ -324,9 +345,6 @@ phys_addr_t vmm_translate(phys_addr_t pgd, virt_addr_t virt, uint64_t **leaf);
 int vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys,
             uint64_t **leaf);
 
-/* Populate all leaf entries in a large-page-aligned range. */
-int vmm_map_large(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
-          uint64_t count_pages_2mib, uint32_t prot);
 
 /* -------------------------------------------------------- address spaces -- */
 

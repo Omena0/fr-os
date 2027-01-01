@@ -91,6 +91,7 @@ static inline void *boot_ptr(phys_addr_t phys)
 static void kmain_banner(void);
 static void kmain_report_cpu(void);
 static void kmain_report_memory(void);
+static phys_addr_t usable_memory_end(void);
 static void kmain_report_framebuffer(void);
 
 /*
@@ -260,7 +261,7 @@ void kmain(uint64_t bootinfo_phys)
      * identity window is gone — which is why direct_map_ready flips here and
      * boot_ptr() changes meaning below this line.
      */
-    vmm_init();
+    vmm_init(usable_memory_end());
     vmm_switch_to_kernel_pgd();
     direct_map_ready = true;
 
@@ -558,6 +559,16 @@ static void kmain_report_memory(void)
             (i + 1 == boot.e820_count) ? "  <- highest usable"
                             : "");
     }
+}
+
+static phys_addr_t usable_memory_end(void)
+{
+    phys_addr_t end = 0;
+
+    for (uint32_t i = 0; i < boot.e820_count; i++)
+        if (e820_copy[i].type == E820_USABLE && e820_copy[i].length)
+            end = MAX(end, e820_copy[i].base + e820_copy[i].length);
+    return end;
 }
 
 static void kmain_report_framebuffer(void)
