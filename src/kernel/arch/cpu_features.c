@@ -11,6 +11,7 @@
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
+#include <vmm.h>
 
 KLOG_SUBSYSTEM("cpuid");
 
@@ -55,8 +56,7 @@ static inline void feat_set(uint64_t *f, uint32_t reg, uint32_t bit, uint64_t id
  * rather than what the kernel was compiled to expect.
  */
 /*
- * Measure the TSC against channel 2 of the PIT, for processors that do not say how fast it is
- * (CPUID leaf 0x15).
+ * Measure the TSC against channel 2 of the PIT, if nobody says how fast it is.
  *
  * That channel is the one of the PC speaker. Port 0x61 has its gate in bit 0, which lets it
  * count, the speaker in bit 1, and its output in bit 5, which is high after the end of the
@@ -147,6 +147,85 @@ static uint64_t calibrate_tsc_against_pit(void)
     }
     outb(PIT_GATE_PORT, port);
     return ticks * PIT_INPUT_HZ / (count * 1000);
+}
+
+/* ------------------------------------------- what KVM says about the TSC --- */
+
+#define CPUID_HYPERVISOR        0x40000000u     /* its name is in EBX, ECX and EDX */
+#define CPUID_KVM_FEATURES      0x40000001u
+#define KVM_FEATURE_CLOCK       (1u << 3)
+#define MSR_KVM_SYSTEM_TIME     0x4b564d01u     /* address of the structure, and 1 to start */
+
+/* KVM writes here how to make nanoseconds of the TSC: shift it by `shift`, multiply by
+ * `multiplier`, and drop 32 bits. The version is odd while it does. */
+struct kvm_time {
+    uint32_t version;
+    uint32_t pad;
+    uint64_t tsc, nanoseconds;
+    uint32_t multiplier;
+    int8_t shift;
+    uint8_t flags;
+    uint8_t pad2[2];
+} __attribute__((packed, aligned(32)));
+_Static_assert(sizeof(struct kvm_time) == 32, "the interface of KVM");
+
+static uint64_t tsc_khz_from_kvm(void)
+{
+    static volatile struct kvm_time time;
+    uint32_t a, b, c, d;
+    uint64_t khz = 0;
+
+    cpuid_raw(CPUID_HYPERVISOR, 0, &a, &b, &c, &d);
+    if (b != 0x4b4d564b || c != 0x564b4d56 || d != 0x4d)        /* "KVMKVMKVM" */
+        return 0;
+    cpuid_raw(CPUID_KVM_FEATURES, 0, &a, &b, &c, &d);
+    if (!(a & KVM_FEATURE_CLOCK))
+        return 0;
+    wrmsr(MSR_KVM_SYSTEM_TIME, kernel_virt_to_phys((virt_addr_t)(uintptr_t)&time) | 1);
+    if (time.multiplier && !(time.version & 1)) {
+        khz = (1000000ull << 32) / time.multiplier;
+        khz = time.shift < 0 ? khz << -time.shift : khz >> time.shift;
+    }
+    wrmsr(MSR_KVM_SYSTEM_TIME, 0);          /* only the frequency was of interest */
+    return khz;
+}
+
+/* Leaf 0x15: the TSC makes EBX ticks for EAX ticks of a crystal with ECX Hz. Not all
+ * processors that have the leaf know the crystal. */
+static uint64_t tsc_khz_from_cpuid(uint32_t max_leaf)
+{
+    uint32_t denominator, numerator, crystal, d;
+
+    if (max_leaf < CPUID_TSC)
+        return 0;
+    cpuid_raw(CPUID_TSC, 0, &denominator, &numerator, &crystal, &d);
+    if (!denominator || !numerator || !crystal)
+        return 0;
+    return (uint64_t)crystal * numerator / denominator / 1000;
+}
+
+static const char *const tsc_sources[] = {
+    [TSC_FROM_HYPERVISOR] = "from the hypervisor",
+    [TSC_FROM_CPUID] = "from the processor",
+    [TSC_MEASURED] = "measured with the PIT",
+};
+
+/* Whoever knows is asked first. In a virtual machine that is the hypervisor, as its TSC need
+ * not be that of the processor. */
+static void find_tsc_frequency(uint32_t max_leaf)
+{
+    bool virtual = (cpu_features.basic_ecx >> 31) & 1;
+
+    cpu_features.tsc_source = TSC_FROM_HYPERVISOR;
+    cpu_features.tsc_khz = virtual ? tsc_khz_from_kvm() : 0;
+    if (!cpu_features.tsc_khz) {
+        cpu_features.tsc_source = TSC_FROM_CPUID;
+        cpu_features.tsc_khz = tsc_khz_from_cpuid(max_leaf);
+    }
+    if (!cpu_features.tsc_khz) {
+        cpu_features.tsc_source = TSC_MEASURED;
+        cpu_features.tsc_khz = calibrate_tsc_against_pit();
+    }
 }
 
 void cpu_features_init(void)
@@ -287,32 +366,7 @@ void cpu_features_init(void)
         }
     }
 
-    /* TSC frequency. CPUID 0x15 reports a crystal ratio where available. */
-    cpu_features.tsc_khz = 0;
-    cpu_features.tsc_source = 0;
-    if (max_leaf >= CPUID_TSC) {
-        uint32_t denom = 0, numer = 0, ecx = 0;
-
-        cpuid_raw(CPUID_TSC, 0, &a, &denom, &numer, &ecx);
-        /*
-         * Leaf 0x15: EAX is the crystal clock in Hz, EBX the denominator
-         * and ECX the numerator of the TSC ratio.
-         *
-         * The old code read the multiplier from EDX, which this leaf does
-         * not define and which comes back 0, so tsc_khz was 0 on every
-         * machine and every klog timestamp read [    0.000 ...].
-         */
-        if (a != 0 && denom != 0 && numer != 0) {
-            cpu_features.tsc_khz = (uint64_t)a * numer / denom;
-            cpu_features.tsc_source = 1;
-        }
-    }
-
-    if (!cpu_features.tsc_khz) {
-        cpu_features.tsc_khz = calibrate_tsc_against_pit();
-        if (cpu_features.tsc_khz)
-            cpu_features.tsc_source = 2;
-    }
+    find_tsc_frequency(max_leaf);
 
     cpu_features.hypervisor = (cpu_features.basic_ecx >> 31) & 1;
     cpu_features.apic = (cpu_features.basic_edx >> 9) & 1;
@@ -443,9 +497,7 @@ void cpu_features_init(void)
     if (cpu_features.tsc_khz)
         klog(KLOG_INFO, "cpu: tsc %llu kHz (%s), invariant=%d\n",
              (unsigned long long)cpu_features.tsc_khz,
-             cpu_features.tsc_source == 1 ? "crystal ratio"
-             : cpu_features.tsc_source == 2 ? "measured against PIT"
-                             : "unknown source",
+             tsc_sources[cpu_features.tsc_source],
              cpu_features.invariant_tsc);
     else
         /*

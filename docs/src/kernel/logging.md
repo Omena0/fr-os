@@ -46,7 +46,7 @@ Example:
 [    0.345678] [2] WARN  sched/mlfq.c:201: CPU 2: run queue starvation detected
 ```
 
-Timestamps are nanoseconds since boot (from the TSC, calibrated against HPET).
+Timestamps are nanoseconds since boot, from the TSC of the processor. KVM tells a guest how fast it is, and so do many processors of Intel (CPUID leaf 0x15). Otherwise the kernel measures it at boot, against the PIT.
 
 ## Output Sinks
 
