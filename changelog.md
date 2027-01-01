@@ -10,6 +10,7 @@
 - Added `prctl` with `PR_SET_NAME`, `PR_SET_PDEATHSIG`, `PR_SET_CHILD_SUBREAPER` and `PR_SET_NO_NEW_PRIVS`, and `wait`.
 - A process whose parent ended is reported to its new parent with `SIGCHLD`.
 - `getppid` is right in every thread, also after the thread that created it or the parent process ended.
+- Fixed a crash that was possible when one task freed a large piece of kernel memory while another asked for one, and a limit of 768 such pieces.
 
 ## 0D
 

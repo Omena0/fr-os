@@ -56,61 +56,10 @@
 #define VM_ZERO    0x0400   /* zero the existing contents */
 #define VM_HUGE    0x0800   /* use 2 MiB pages where possible */
 
-/* Flags for the recursive-map self-reference. */
-#define VMM_RECURSE_PML4_INDEX  511
-#define VMM_RECURSE_OFFSET      0xFFFFFF8000000000ULL
-
-/*
- * Recursive mapping -- defined here, but not built.
- *
- * Mapping a page table entry into itself at a known offset makes the whole page
- * table tree reachable as ordinary memory, so any level can be read or written
- * with a single load instead of a walk of up to four dependent ones. A walk of
- * dependent loads is the single largest cost in a page-fault handler, so this
- * is a real optimisation.
- *
- * It is not built yet, and the reason is the ordering. The full form needs 512
- * PDs and 512*512 PTs -- 16 MiB of page tables, or 2 MiB if only the top three
- * levels are mapped -- and it would have to be built at the one moment this
- * code cannot afford a large fixed cost: vmm_init() runs before the physical
- * allocator exists, so the first tables come from a static pool inside the
- * kernel image.
- *
- * vmm.c therefore uses an ordinary four-level walk. The helpers below describe
- * where the tables land and are correct for any page table that *is*
- * recursively mapped, but nothing is recursively mapped today. They are kept
- * so that when a full map becomes affordable, the walk in vmm.c is the only
- * thing that has to change.
- *
- * Do not assume a recursive map exists anywhere in code that runs before
- * vmm_init() completes. It does not, at any level.
- */
-#define RECURSIVE_PML4_ENTRY  (VMM_RECURSE_PML4_INDEX * 512 + 511)
-/* PML4_ENTRY_OF, PDPT_ENTRY_OF, PD_ENTRY_OF and PT_ENTRY_OF live in boot.h,
- * next to KERNEL_VIRT_BASE: the loader fills the higher half with them and so
- * does this file, and two copies of an index formula is one copy too many. */
-
-static inline void *rec_pml4(void)  { return (void *)(VMM_RECURSE_OFFSET + 0x0000ull); }
-static inline void *rec_pdpte(void) { return (void *)(VMM_RECURSE_OFFSET + 0x1000ull); }
-static inline void *rec_pd(void)   { return (void *)(VMM_RECURSE_OFFSET + 0x2000ull); }
-static inline void *rec_pt(void)   { return (void *)(VMM_RECURSE_OFFSET + 0x3000ull); }
-
-/* One virtual address per index: with the recursive map, entry `i` of a table
- * at level L is simply VMM_RECURSE_OFFSET + L*0x1000 + i*8. */
-static inline uint64_t *recursive_entry(unsigned level, unsigned index)
-{
-    return (uint64_t *)(VMM_RECURSE_OFFSET + (uint64_t)level * 0x1000 +
-                (uint64_t)index * 8);
-}
-
 /* Kernel virtual memory layout, matching src/kernel/link.ld and boot.h. */
 #define VMM_KERNEL_BASE    PHYS_DIRECT_MAP
 #define VMM_VMALLOC_BASE   VMALLOC_AREA
-#define VMM_VMALLOC_END    0xFFFFC00080000000ULL
-#define VMM_VMALLOC_SIZE   (VMM_VMALLOC_END - VMM_VMALLOC_BASE)
-#define VMM_KSTACK_BASE    0xFFFFC00080000000ULL
-#define VMM_KSTACK_END     0xFFFFC00084000000ULL
-#define VMM_KSTACK_SIZE    (VMM_KSTACK_END - VMM_KSTACK_BASE)
+#define VMM_VMALLOC_END    0xFFFFC00100000000ULL
 #define VMM_MMIO_BASE      0xFFFFC00100000000ULL   /* see mmio_map() */
 #define VMM_MMIO_END       0xFFFFC01100000000ULL
 
@@ -142,9 +91,7 @@ struct vma {
 /*
  * A process address space.
  *
- * `pgd` is the physical address of the PML4. It is stored as a physical address
- * rather than a pointer because the recursive map is keyed off the *current*
- * CR3: dereferencing this PML4 requires a context switch to it.
+ * `pgd` is the physical address of the PML4.
  */
 struct address_space {
     phys_addr_t pgd;
@@ -187,8 +134,8 @@ struct address_space {
 };
 
 /*
- * Initialise the kernel's own address space: build a PML4 with the recursive
- * entry, map the direct map, map the kernel image, and switch CR3 to it.
+ * Initialise the kernel's own address space: build a PML4, map the direct map, map the
+ * kernel image, and switch CR3 to it.
  *
  * Must run before anything else allocates or touches a large array, because the
  * moment CR3 is replaced the stage2 bootstrap tables are gone. `ram_end` is the end of
@@ -281,18 +228,16 @@ void mmio_unmap(volatile void *addr, size_t size);
 /* ------------------------------------------------------------- vmalloc ----- */
 
 /*
- * Kernel allocations of arbitrary size, rounded up to pages, in their own window of
- * addresses. Each is backed by one physically contiguous run.
+ * Kernel memory of any size, rounded up to pages, in a window of addresses of its own
+ * (vmalloc.c). The pages are not next to each other in physical memory. The page after the
+ * end is not mapped.
  */
 void *vmalloc(size_t size);
 void vfree(void *addr);
 
-/*
- * Reserve a virtual range without backing it, or hand out raw pages during
- * early boot before vmalloc's own metadata exists. Used by pmm_init() to place
- * its bitmaps when no contiguous run is available.
- */
-void *vmalloc_raw(size_t size);
+/* Kernel stacks come from there, so one that overflows faults. */
+void *kstack_alloc(size_t size);
+void kstack_free(void *stack);
 
 /* ---------------------------------------------------------- page tables --- */
 
@@ -434,18 +379,6 @@ void vmm_debug_walk(phys_addr_t pgd, virt_addr_t virt);
 /* Flush the TLB entry for `virt` from `pgd`'s address space if the current
  * CR3 shares the top-level table with it (i.e. the translation is live). */
 void vmm_tlb_flush_entry(phys_addr_t pgd, virt_addr_t virt);
-
-/* -------------------------------------------------------- kernel stacks ---- */
-
-/*
- * Kernel stacks live in a dedicated vmalloc range rather than on the general
- * vmalloc heap, so that a stack overflow hits a guard page instead of
- * corrupting a neighbouring allocation. The guard is an unmapped hole below
- * each stack, and the mapping below the guard is PROT_NONE, so a runaway
- * recursion faults deterministically instead of quietly eating the heap.
- */
-void *kstack_alloc(size_t size);
-void kstack_free(void *stack);
 
 /* The base of the current CPU's interrupt stack. */
 void *irq_stack_top(void);

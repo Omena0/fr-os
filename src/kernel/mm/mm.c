@@ -77,33 +77,19 @@ KLOG_SUBSYSTEM("mm");
 
 /* ------------------------------------------------------------- vmas -------- */
 
-/*
- * One VMA, zeroed and unlinked.
- *
- * vmalloc rather than kmalloc: a VMA is 64 bytes and lives for the life of the
- * process, so the allocation rate is a handful per mapping operation rather
- * than a hot path, and vmalloc's slab-free first-fit is the cheaper thing to
- * carry into every fault. The block comes back zeroed anyway, but vfree() only
- * releases the block for reuse and the next allocation may be the slab's
- * poisoned-memory path on some other allocator, so the memset is what actually
- * establishes the invariant.
- */
+/* One VMA, zeroed and unlinked. */
 static struct vma *vma_alloc(void)
 {
-    struct vma *v = vmalloc(sizeof(*v));
+    struct vma *v = kmalloc_zeroed(sizeof(*v));
 
-    if (!v)
-        return NULL;
-
-    memset(v, 0, sizeof(*v));
-    list_init(&v->list);
+    if (v)
+        list_init(&v->list);
     return v;
 }
 
 static void vma_free(struct vma *v)
 {
-    if (v)
-        vfree(v);
+    kfree(v, sizeof(*v));
 }
 
 static void vma_copy(struct vma *dst, const struct vma *src)
@@ -232,13 +218,13 @@ struct address_space *mm_create(void)
     struct address_space *mm;
     uint64_t *src, *dst;
 
-    mm = vmalloc(sizeof(*mm));
+    mm = kmalloc(sizeof(*mm));
     if (!mm)
         return NULL;
 
     pgd = pt_alloc_zeroed(1);
     if (!pgd) {
-        vfree(mm);
+        kfree(mm, sizeof(*mm));
         return NULL;
     }
 
@@ -271,7 +257,7 @@ struct address_space *mm_create(void)
      * mm_create() is called from sys_fork, where the CPU is running on the
      * parent's PML4 -- a process PML4, and a process PML4 is a snapshot of
      * the kernel's shared entries taken when that process was created.
-     * vmalloc_grow() adds new VMALLOC_AREA mappings to the kernel PML4 after
+     * vmalloc() adds new VMALLOC_AREA mappings to the kernel PML4 after
      * the process already has its copy, so a snapshot is stale: the new
      * address space would inherit whatever vmalloc mappings happened to exist
      * at its parent's creation time, and any later kernel allocation would be
@@ -281,7 +267,7 @@ struct address_space *mm_create(void)
      * vmalloc (384) is built on first use; if no vmalloc has happened yet,
      * the entry is zero and the process would inherit nothing. Creating the
      * PDPT here is cheap (one page) and means the process always shares a
-     * live chain -- later vmalloc_grow() calls add PD/PT entries under it
+     * live chain -- later vmalloc() calls add PD/PT entries under it
      * that the process sees because the PDPT itself is shared.
      */
     src = (uint64_t *)phys_to_virt(kernel_pgd);
@@ -472,7 +458,7 @@ void mm_put(struct address_space *mm)
 
     spinlock_unlock_irqrestore(&mm->lock, flags);
 
-    vfree(mm);
+    kfree(mm, sizeof(*mm));
 }
 
 /* --------------------------------------------------------- vm manip --------- */
@@ -612,8 +598,7 @@ int mm_add_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
         return -EINVAL;
 
     /* Allocated before the lock so the critical section stays a list walk.
-     * vfree() on the error path takes vmalloc's own lock, which is a leaf, so
-     * doing it outside is strictly better and not merely tidier. */
+     * The allocator has locks of its own. */
     v = vma_alloc();
     if (!v)
         return -ENOMEM;
