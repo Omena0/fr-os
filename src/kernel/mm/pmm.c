@@ -531,29 +531,15 @@ static phys_addr_t exclude_free_blocks_locked(struct pmm_zone *z,
 
 struct page *pmm_alloc_pages(unsigned order, unsigned flags)
 {
-    unsigned start;
-
     if (order > BUDDY_MAX_ORDER)
         return NULL;
 
-    start = (flags & GFP_DMA) ? ZONE_DMA : ZONE_NORMAL;
+    /* The zones in the order to try them. What only old devices need goes last, and they
+     * cannot reach the memory of any other. */
+    static const unsigned order_of_zones[] = { ZONE_NORMAL, ZONE_HIGH, ZONE_DMA };
 
-    /*
-     * Fall forward through the zones, but only ever to an index that exists.
-     * The old loop bounded the attempt count instead of the index, so a
-     * request starting at ZONE_NORMAL reached zones[3] and one starting at
-     * ZONE_HIGH reached zones[4]. Those slots are adjacent .bss, and
-     * zones[3].free_list[0].next aliases page_array — a non-NULL pointer —
-     * so the `if (!zone->free_list[0].next) continue;` guard could not
-     * catch it. The allocator then took a spinlock on whatever fields
-     * happened to be there and walked a free list built out of page_array.
-     */
-    for (unsigned attempt = 0; attempt + start < ZONE_COUNT; attempt++) {
-        /* The device cannot reach the memory of any other zone. */
-        if ((flags & GFP_DMA) && attempt)
-            break;
-
-        struct pmm_zone *zone = &zones[start + attempt];
+    for (unsigned i = (flags & GFP_DMA) ? 2 : 0; i < ARRAY_SIZE(order_of_zones); i++) {
+        struct pmm_zone *zone = &zones[order_of_zones[i]];
         struct page *page;
         u64 irq;
 

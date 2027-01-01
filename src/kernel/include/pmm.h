@@ -12,13 +12,13 @@
  *                asking for GFP_DMA must be served from here.
  *   ZONE_NORMAL  everything else that fits in 32 bits. The common case.
  *   ZONE_HIGH    above 4 GiB, for devices that can only address 32 bits to stay
- *                clear of. Used when ZONE_NORMAL is full.
+ *                clear of. Used when ZONE_NORMAL has nothing.
  *
  * All of it is in the direct map. Memory that is not, because the processor lacks 1 GiB
  * pages, is ignored: see vmm_direct_map_end().
  *
- * Each zone has its own free lists so a DMA allocation can never consume memory
- * a normal allocation would have used.
+ * Each zone has its own free lists. ZONE_DMA is the last resort of an allocation that
+ * could be anywhere, so the drivers that need it find memory there.
  */
 #ifndef PMM_H
 #define PMM_H

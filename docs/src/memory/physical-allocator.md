@@ -40,12 +40,12 @@ Physical memory is divided into zones to satisfy different allocation requiremen
 |---|---|---|
 | `ZONE_DMA` | 0 – 16 MB | Legacy ISA DMA — device buffers for old hardware |
 | `ZONE_NORMAL` | 16 MB – 4 GB | Standard kernel and user page frames |
-| `ZONE_HIGH` | > 4 GB | Extended memory. **Not reachable through the direct map**, which covers only 4 GiB — a `ZONE_HIGH` frame dereferenced through `phys_to_virt()` faults. On a 4 GiB machine the zone is empty and this is latent. |
+| `ZONE_HIGH` | > 4 GB | The rest, for the kernel and for user pages. |
 
 Allocation requests specify which zone they require via `gfp_t` flags:
 
 - `GFP_DMA`: Must allocate from `ZONE_DMA`.
-- Default: Prefer `ZONE_NORMAL`, fall back to `ZONE_HIGH` if exhausted.
+- Default: Prefer `ZONE_NORMAL`, then `ZONE_HIGH`, and `ZONE_DMA` when there is nothing else.
 
 ## Core API
 

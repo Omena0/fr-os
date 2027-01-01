@@ -28,6 +28,7 @@
 #include <percpu.h>
 #include <types.h>
 
+#include <audio.h>
 #include "sb16.h"
 
 /* Audio mixer IRQ callback. */
@@ -228,6 +229,9 @@ void sb16_init(void)
     klog(KLOG_INFO, "sb16: Sound Blaster 16 at 0x%04x, IRQ %u, DMA ch1\n",
           SB16_BASE, SB16_IRQ);
     sb16_state = SB16_STATE_IDLE;
+
+    /* Get the buffer while there is memory that the DMA controller can reach. */
+    audio_init();
 }
 
 bool sb16_play_start(phys_addr_t dma_phys, size_t dma_size, uint32_t rate_hz)
