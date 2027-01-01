@@ -21,6 +21,10 @@
 - `/dev` has `null`, `zero`, `full`, `tty`, `console`, `ptmx` and `pts`. `stat` reports device numbers in `st_rdev`.
 - `open` accepts `O_NOCTTY`.
 
+### Files
+
+- A disk that is slow to write no longer causes input/output errors. The limit was a few seconds.
+
 ### Processes
 
 - The console belongs to one session. When the leader of a session ends, the foreground programs get `SIGHUP`.

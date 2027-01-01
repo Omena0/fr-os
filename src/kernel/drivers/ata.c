@@ -14,6 +14,9 @@
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
+#include <wait.h>
+
+KLOG_SUBSYSTEM("ata");
 
 #define ATA_PRIMARY_IO    0x1F0
 #define ATA_PRIMARY_CTRL  0x3F6
@@ -47,7 +50,12 @@
 
 #define ATA_MAX_SECTORS   256u    /* per command, 28-bit addressing */
 
-#define ATA_TIMEOUT 1000000u
+/* How long a drive may be busy. It has to be real time, because what the drive waits
+ * for is: a disk that spins up, or under QEMU the disk of the host. Giving up while
+ * the drive is still busy makes the commands after this one fail too. ATA allows
+ * emptying the write cache to take more than 30 s. */
+#define ATA_TIMEOUT_US       (30 * 1000000ull)
+#define ATA_FLUSH_TIMEOUT_US (120 * 1000000ull)
 
 struct ata_drive {
     u16 io;
@@ -63,16 +71,25 @@ static struct ata_drive ata_drives[BLOCK_MAX_DEVICES];
 static int ata_count;
 static bool ata_ready;
 
-static int ata_wait(struct ata_drive *d, u8 mask, u8 value)
+static int ata_wait_for(struct ata_drive *d, u8 mask, u8 value, u64 timeout_us)
 {
-    for (u32 i = 0; i < ATA_TIMEOUT; i++) {
-        u8 status = inb(d->io + ATA_REG_STATUS);
+    u64 start = rdtsc();
+    u64 limit = wait_us_to_tsc(timeout_us);
+    u8 status;
 
-        if ((status & mask) == value)
-            return 0;
+    while (((status = inb(d->io + ATA_REG_STATUS)) & mask) != value) {
+        if (rdtsc() - start > limit) {
+            klog(KLOG_ERROR, "drive at %x timed out, status %x", d->io, status);
+            return -1;
+        }
         io_wait();
     }
-    return -1;
+    return 0;
+}
+
+static int ata_wait(struct ata_drive *d, u8 mask, u8 value)
+{
+    return ata_wait_for(d, mask, value, ATA_TIMEOUT_US);
 }
 
 static void ata_delay400ns(struct ata_drive *d)
@@ -107,8 +124,8 @@ static int ata_identify(struct ata_drive *d)
 
     u8 status = inb(d->io + ATA_REG_STATUS);
 
-    if (status == 0)
-        return -1;              /* no drive on this slot */
+    if (status == 0 || status == 0xFF)
+        return -1;              /* no drive on this slot, or no channel */
     if (ata_wait(d, ATA_SR_BSY, 0) < 0)
         return -1;
     if (inb(d->io + ATA_REG_LBA1) || inb(d->io + ATA_REG_LBA2))
@@ -140,12 +157,15 @@ static int ata_command(struct ata_drive *d, u8 cmd, u32 lba, u32 count)
     return 0;
 }
 
+static int ata_result(struct ata_drive *d)
+{
+    return inb(d->io + ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF) ? -1 : 0;
+}
+
 /* Wait for the drive to finish; fail if it reports an error. */
 static int ata_wait_idle(struct ata_drive *d)
 {
-    if (ata_wait(d, ATA_SR_BSY, 0) < 0)
-        return -1;
-    return inb(d->io + ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF) ? -1 : 0;
+    return ata_wait(d, ATA_SR_BSY, 0) < 0 ? -1 : ata_result(d);
 }
 
 /* Wait until the drive wants the next sector moved. */
@@ -218,7 +238,9 @@ static int ata_flush(struct block_device *dev)
     if (!d || !d->present || ata_select(d, 0) < 0)
         return -1;
     outb(d->io + ATA_REG_CMD, ATA_CMD_FLUSH);
-    return ata_wait_idle(d);
+    if (ata_wait_for(d, ATA_SR_BSY, 0, ATA_FLUSH_TIMEOUT_US) < 0)
+        return -1;
+    return ata_result(d);
 }
 
 int block_init(void)
@@ -260,7 +282,7 @@ int block_init(void)
             b->private = d;
             ata_count++;
 
-            klog_emit(KLOG_INFO, "ata", "%s: %u sectors (%llu KiB)",
+            klog(KLOG_INFO, "%s: %u sectors (%llu KiB)",
                       b->name, b->sectors,
                       (unsigned long long)b->sectors / 2);
         }
