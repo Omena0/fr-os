@@ -83,7 +83,7 @@ fi
 
 if [ -n "$BOOT_SMOKE_SERIAL_SOCKET" ]; then
     qemu_args+=(
-        -chardev "socket,id=ser0,path=${BOOT_SMOKE_SERIAL_SOCKET},server=on,wait=off,logfile=${LOG}"
+        -chardev "socket,id=ser0,path=${BOOT_SMOKE_SERIAL_SOCKET},server=on,wait=on"
         -serial chardev:ser0
     )
 else

@@ -118,7 +118,7 @@ def check_ext4(image):
             raise Failure(f"{name} is {'missing' if want else 'there'}:\n{names}")
 
 
-def run(image, scratch, allow_tcg):
+def run(image, scratch):
     source = os.path.join(scratch, "source")
     os.mkdir(source)
     with open(f"{source}/note", "w", encoding="utf-8") as f:
@@ -130,7 +130,7 @@ def run(image, scratch, allow_tcg):
         f.truncate(1 << 20)
     os.environ |= {"DISKS": ":".join(disks), "HOST_DIR": source}
 
-    guest = shell.Guest(image, scratch, allow_tcg)
+    guest = shell.Guest(image, scratch)
     name = "boot"
     try:
         guest.connect()
@@ -161,7 +161,7 @@ def main(argv):
     scratch = os.path.join(boot.scratch_dir(boot.ROOT), f"mount-{os.getpid()}")
     os.makedirs(scratch)
     try:
-        run(image, scratch, not kvm)
+        run(image, scratch)
     except (Failure, OSError) as exc:
         print(f"mount-disks: FAIL in {exc}", flush=True)
         return boot.EXIT_FAIL

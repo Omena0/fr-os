@@ -16,7 +16,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -37,52 +36,38 @@ class Failure(Exception):
 
 
 def plain(text):
-    """Text as compared: no escapes, no CR, and repeated characters collapsed,
-    because the guest's serial output sometimes repeats one."""
-    return boot._collapse_runs(ESCAPES.sub("", text).replace("\r", ""))
+    """Text as compared: no escapes and no CR."""
+    return ESCAPES.sub("", text).replace("\r", "")
 
 
 class Guest:
     """A booted image with its serial port on a socket."""
 
-    def __init__(self, image, scratch, allow_tcg):
+    def __init__(self, image, scratch):
         pid = os.getpid()
         self.log = os.path.join(scratch, f"shell-{pid}.log")
         self.image = os.path.join(scratch, f"shell-{pid}.img")
         self.path = os.path.join(scratch, f"shell-{pid}.sock")
-        self.output = ""
         self.mark = 0
-        self.serial = None
+        self.serial = boot.SerialPort(self.path, self.log)
         shutil.copyfile(image, self.image)
         env = os.environ | {
             "IMAGE": self.image, "LOG": self.log, "HEADLESS": "1",
             "AUDIO": "0", "RUN_TIMEOUT": "", "TMPDIR": scratch,
             "BOOT_SMOKE_SERIAL_SOCKET": self.path,
         }
-        if allow_tcg:
-            env["FORCE_TCG"] = "1"
         self.proc = subprocess.Popen(
             ["./run.sh"], cwd=boot.ROOT, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def connect(self):
-        deadline = time.time() + ANSWER_TIMEOUT
-        while time.time() < deadline and self.proc.poll() is None:
-            self.serial = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                self.serial.connect(self.path)
-                self.serial.settimeout(0.1)
-                return
-            except OSError:
-                self.serial.close()
-                self.serial = None
-                time.sleep(0.05)
-        raise Failure("QEMU did not open its serial port")
+        if not self.serial.connect(self.proc, ANSWER_TIMEOUT):
+            raise Failure("QEMU did not open its serial port")
 
     def send(self, text):
         """Type `text`. expect() looks only at what comes after this."""
-        self.mark = len(self.output)
-        self.serial.sendall(text.encode())
+        self.mark = len(self.serial.output)
+        self.serial.send(text)
 
     def expect(self, want):
         """Wait for `want` in the output since the last send(), and return
@@ -90,18 +75,13 @@ class Guest:
         want = plain(want)
         deadline = time.time() + ANSWER_TIMEOUT
         while True:
-            seen = plain(self.output[self.mark:])
+            ended = self.serial.closed
+            seen = plain(self.serial.output[self.mark:].decode("utf-8", "replace"))
             if want in seen:
                 return seen
-            if time.time() > deadline or self.proc.poll() is not None:
+            if time.time() > deadline or ended:
                 raise Failure(f"expected {want!r}, got {seen[-400:]!r}")
-            try:
-                data = self.serial.recv(4096)
-            except socket.timeout:
-                continue
-            if not data:
-                raise Failure(f"the guest went away waiting for {want!r}")
-            self.output += data.decode("utf-8", "replace")
+            time.sleep(0.01)
 
     def command(self, line, *wants):
         """Run a command that ends by itself; return what it printed."""
@@ -133,8 +113,7 @@ class Guest:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
-        if self.serial:
-            self.serial.close()
+        self.serial.close()
         for path in (self.image, self.path):
             try:
                 os.unlink(path)
@@ -244,7 +223,7 @@ def main(argv):
 
     scratch = boot.scratch_dir(boot.ROOT)
     os.makedirs(scratch, exist_ok=True)
-    guest = Guest(image, scratch, not kvm)
+    guest = Guest(image, scratch)
     name = "boot"
     try:
         guest.connect()

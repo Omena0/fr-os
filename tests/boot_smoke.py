@@ -159,6 +159,7 @@ import subprocess
 import sys
 import time
 import socket
+import threading
 
 EXIT_PASS = 0
 EXIT_FAIL = 1
@@ -221,19 +222,58 @@ SIGNATURES = (
 RING3_IS_NOT_A_FAILURE = ("exception report", "unrecoverable page fault")
 
 
-def _collapse_runs(s):
-    """Collapse runs of one character to a single one.
+class SerialPort:
+    """The serial port of a guest, on a socket: what it prints goes to the log.
 
-    The guest's serial output occasionally repeats a character (observed as
-    "prrogram", "exiteed", "Fr IInit>"). A marker match should survive that,
-    and every marker used for a guest command is chosen without a deliberate
-    double letter, so collapsing both sides cannot hide a real mismatch.
+    QEMU could write the log itself (logfile=), but it puts a byte there twice each time
+    the socket is full, because it logs the byte and then tries again. That looked like a
+    guest that sometimes repeats a character.
     """
-    out = []
-    for ch in s:
-        if not out or out[-1] != ch:
-            out.append(ch)
-    return "".join(out)
+
+    def __init__(self, path, log):
+        self.path = path
+        self.log = open(log, "wb", buffering=0)
+        self.output = bytearray()
+        self.closed = False         # by the guest
+        self.socket = None
+        self.reader = threading.Thread(target=self._read, daemon=True)
+
+    def connect(self, proc, timeout):
+        """QEMU waits for this before it starts the guest. False if it is not there."""
+        deadline = time.time() + timeout
+        while time.time() < deadline and proc.poll() is None:
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self.socket.connect(self.path)
+                self.reader.start()
+                return True
+            except OSError:
+                self.socket.close()
+                self.socket = None
+                time.sleep(0.02)
+        return False
+
+    def _read(self):
+        while True:
+            try:
+                data = self.socket.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                break
+            self.log.write(data)
+            self.output += data
+        self.closed = True
+
+    def send(self, text):
+        self.socket.sendall(text.encode())
+
+    def close(self):
+        """Call this after QEMU has ended, to get all that it has sent."""
+        if self.socket:
+            self.reader.join(DRAIN_TIMEOUT)
+            self.socket.close()
+        self.log.close()
 
 
 def load_text(data):
@@ -577,14 +617,14 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
         except FileNotFoundError:
             pass
 
-    serial_socket = None
+    port = None
     if command is not None:
         serial_path = os.path.join(os.path.dirname(log), "serial-%d.sock" % os.getpid())
         try:
             os.unlink(serial_path)
         except FileNotFoundError:
             pass
-        serial_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        port = SerialPort(serial_path, log)
 
     env = os.environ | {
         "IMAGE": image,
@@ -616,6 +656,8 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
         command_reached = False
         marker_start = 0
         try:
+            if port is not None:
+                port.connect(proc, timeout)
             while True:
                 if time.time() - started > timeout:
                     stop_reason = "bound"
@@ -631,31 +673,14 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
                     # command to the guest (e.g. "runtime-tests") and wait
                     # for the test-runner's SUMMARY block to appear in the log.
                     if command is not None:
-                        # Give init a moment to process its flushed banner line,
-                        # then write the command to the guest's stdin (which QEMU
-                        # connects to its serial port).
+                        # Give init a moment to process its flushed banner line.
                         time.sleep(0.2)
                         marker_start = len(read_log(log))
                         try:
-                            if serial_socket is not None:
-                                serial_socket.settimeout(timeout)
-                                serial_socket.connect(serial_path)
-                                connection = serial_socket
-                                connection.settimeout(timeout)
-                                written = connection.send((command + "\n").encode())
-                            else:
-                                written = proc.stdin.write((command + "\n").encode())
-                                proc.stdin.flush()
-                            print("DEBUG: Sent command '%s' to guest (%d bytes written)"
-                                  % (command, written), file=sys.stderr)
-                        except BrokenPipeError:
-                            print(
-                                f"DEBUG: Failed to send command '{command}' - broken pipe",
-                                file=sys.stderr,
-                            )
-                            test_summary = None
-                        except Exception as e:
-                            print(f"DEBUG: Failed to send command '{command}' - {e}", file=sys.stderr)
+                            port.send(command + "\n")
+                        except OSError as e:
+                            print(f"boot-smoke: could not send '{command}': {e}",
+                                  file=sys.stderr)
                             test_summary = None
                         else:
                             # Poll for the SUMMARY line, which the test-runner prints
@@ -663,14 +688,8 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
                             deadline = time.time() + timeout
                             while time.time() < deadline and proc.poll() is None:
                                 text = load_text(read_log(log))
-                                if serial_socket is not None:
-                                    try:
-                                        connection.recv(4096)
-                                    except socket.timeout:
-                                        pass
-                                    text = load_text(read_log(log))
-                                if wait_for and _collapse_runs(wait_for) in _collapse_runs(
-                                        load_text(read_log(log)[marker_start:])):
+                                if wait_for and wait_for in load_text(
+                                        read_log(log)[marker_start:]):
                                     command_reached = True
                                     break
                                 if "==================== SUMMARY ====================" in text:
@@ -689,8 +708,6 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
                     break
                 time.sleep(0.025)
         finally:
-            if serial_socket is not None:
-                serial_socket.close()
             # SIGTERM, always. QEMU's chardev writes are asynchronous and
             # SIGKILL drops the tail of the serial log, which then reads as a
             # hang at the last line printed rather than as what happened.
@@ -713,6 +730,8 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
                 timed_out_draining = True
             else:
                 timed_out_draining = False
+            if port is not None:
+                port.close()
 
     elapsed = time.time() - started
     watchdog = os.path.exists(f"{log}.watchdog")
@@ -752,7 +771,7 @@ def _parse_summary(text):
             # Look for the Suites and Tests lines in the next few lines
             for j in range(i + 1, min(i + 4, len(lines))):
                 if m := re.match(
-                    r"Suites:\s+(\d+)\s+total,\s+(\d+)\s+passed,\s+(\d+)\s+failed,\s+(\d+)\s+skipp+ed",
+                    r"Suites:\s+(\d+)\s+total,\s+(\d+)\s+passed,\s+(\d+)\s+failed,\s+(\d+)\s+skipped",
                     lines[j],
                 ):
                     result["suites"] = {
@@ -763,7 +782,7 @@ def _parse_summary(text):
                     }
                     continue
                 if m := re.match(
-                    r"Tests:\s+(\d+)\s+total,\s+(\d+)\s+passed,\s+(\d+)\s+failed,\s+(\d+)\s+skipp+ed",
+                    r"Tests:\s+(\d+)\s+total,\s+(\d+)\s+passed,\s+(\d+)\s+failed,\s+(\d+)\s+skipped",
                     lines[j],
                 ):
                     result["tests"] = {

@@ -127,18 +127,18 @@ def listings(guest, share):
         write(f"{share}/many/{name}", "")
     seen = shell.plain(guest.command("ls /host/many"))
     for name in names[::50] + names[-1:]:
-        need(boot._collapse_runs(name) in seen, f"{name} is missing in the list")
+        need(name in seen, f"{name} is missing in the list")
 
 
 CASES = (contents, from_guest, programs, directories, links, listings)
 
 
-def share_machine(image, scratch, allow_tcg):
+def share_machine(image, scratch):
     # A comma in the path has a meaning for QEMU, if run.sh does not take care.
     share = os.path.join(scratch, "share, with a comma")
     os.mkdir(share)
     os.environ["HOST_DIR"] = share
-    guest = shell.Guest(image, scratch, allow_tcg)
+    guest = shell.Guest(image, scratch)
     name = "boot"
     try:
         guest.connect()
@@ -154,7 +154,7 @@ def share_machine(image, scratch, allow_tcg):
         guest.close()
 
 
-def root_machine(image, scratch, allow_tcg):
+def root_machine(image, scratch):
     root = os.path.join(scratch, "root")
     shutil.copytree(os.path.join(boot.ROOT, "filesystem"), root)
     shutil.copy2(os.path.join(boot.ROOT, "build", "fs-stress"), f"{root}/bin/fs-stress")
@@ -164,8 +164,6 @@ def root_machine(image, scratch, allow_tcg):
         "IMAGE": system, "LOG": log, "HEADLESS": "1", "AUDIO": "0", "RUN_TIMEOUT": "150",
         "TMPDIR": scratch, "FS_BUS": "9p", "FS_DIR": root,
     }
-    if allow_tcg:
-        env["FORCE_TCG"] = "1"
     subprocess.run(["./run.sh", f"init=fs-stress share 1 {OPERATIONS}"], cwd=boot.ROOT,
                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.PIPE, check=False)
@@ -190,7 +188,7 @@ def main(argv):
     os.makedirs(scratch)
     failed = False
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        for done in [pool.submit(machine, image, scratch, not kvm)
+        for done in [pool.submit(machine, image, scratch)
                      for machine in (share_machine, root_machine)]:
             try:
                 done.result()

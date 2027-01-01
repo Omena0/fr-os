@@ -62,7 +62,9 @@ with shell-style quoting.
   writable, otherwise TCG with `-cpu max`. `FORCE_TCG=1` pins TCG.
 - **Serial**: one COM1 chardev tees the guest's serial to both stdio and
   `$LOG` via QEMU's `logfile=`. In `BOOT_SMOKE_SERIAL_SOCKET` mode the guest
-  serial is a unix socket instead.
+  serial is a unix socket instead, the guest starts when somebody connects, and
+  that program writes the log. QEMU puts a byte in its own log file twice each
+  time the reader of a socket is slow.
 - **Display**: a window only when `HEADLESS` is unset and `DISPLAY` or
   `WAYLAND_DISPLAY` is set. It uses SDL with guest GL disabled
   (`-display sdl,gl=off`); the GTK backend on a Wayland-only session froze

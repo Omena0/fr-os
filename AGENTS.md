@@ -162,6 +162,9 @@ you claim a kernel change works, run it and read the output.
 - The serial chardev syntax has a colon: `-serial chardev:s0`. `chardev=s0`
   gives a 0-byte log and a one-line error that is easy to miss.
 - `run.sh` needs `mux=on` for stdin to reach the guest.
+- A character that is doubled in a serial log (`prrogram`) is from QEMU, not from the
+  guest: `logfile=` repeats a byte each time the reader of the socket is slow. Harnesses
+  use `boot_smoke.SerialPort`, which writes the log itself.
 - Run gdb and QEMU in one bounded shell command (`qemu ... -S -s & sleep 4; gdb
   ...; kill %1`). Backgrounding them separately gives no output.
 - A breakpoint on a standalone symbol does not prove a call did not happen: the
@@ -328,10 +331,6 @@ offsets, not all of them.
 - Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
-- The guest's serial output occasionally repeats one character (seen as
-  `prrogram`, `exiteed`, `Helllo, World!`). It is intermittent, appears in libc
-  `printf` output, and the boot-smoke command matcher tolerates it by collapsing
-  repeated characters. The cause is not yet diagnosed.
 
 For what is being built right now, see `TODO.md` and `git log`.
 
