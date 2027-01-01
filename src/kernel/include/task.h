@@ -105,20 +105,6 @@ typedef enum {
     TASK_DEAD,         /* reaped or detached; the object is on its way out */
 } task_state_t;
 
-/* -------------------------------------------------------- credentials ------ */
-
-/* Capability bits. Only the ones this subsystem checks are defined; the mask is
- * u64 so the security subsystem can extend it without an ABI change. */
-#define CAP_SYS_NICE    (1ULL << 23)   /* sched_setscheduler, affinity */
-#define CAP_SYS_ADMIN   (1ULL << 21)
-#define CAP_DAC_OVERRIDE (1ULL << 1)
-
-struct cred {
-    u32 uid;
-    u32 gid;
-    u64 caps;
-};
-
 /* ------------------------------------------------------------- cpumask ------ */
 
 /*
@@ -375,8 +361,7 @@ struct task {
 
     /* --- files ------------------------------------------------------------ */
     struct fd_table *fdtable;
-    struct cred cred;
-    bool no_new_privs;      /* execve must not raise cred; inherited, never cleared */
+    bool no_new_privs;      /* execve must not raise the credentials; inherited, never cleared */
     /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
      * fork/clone. Reported and validated; not enforced yet. */
     struct rlimit rlim[RLIMIT_NLIMITS];

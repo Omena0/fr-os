@@ -163,6 +163,9 @@ void signal_inherit(struct task *child, struct task *parent, bool share_actions,
         child->process->live++;
         spinlock_unlock_irqrestore(&task_all_lock, flags);
         process_put(own);
+    } else {
+        cred_read(parent, &child->process->cred);
+        child->process->umask = parent->process->umask;
     }
 }
 
@@ -398,7 +401,7 @@ static void notify_parent_locked(struct sig_process *p, int code, int status)
     if (!parent || parent->process == p)
         return;
     info.si_pid = (int)leader->tgid;
-    info.si_uid = (int)leader->cred.uid;
+    info.si_uid = (int)leader->process->cred.uid;
     info.si_status = status;
     if ((code != CLD_STOPPED && code != CLD_CONTINUED) ||
         !(parent->sighand->actions[SIGCHLD].sa_flags & SA_NOCLDSTOP))
@@ -474,7 +477,7 @@ static struct siginfo_t info_from(const struct task *sender, int sig, int code)
         .si_signo = sig,
         .si_code = code,
         .si_pid = sender ? (int)sender->tgid : 0,
-        .si_uid = sender ? (int)sender->cred.uid : 0,
+        .si_uid = sender ? (int)sender->process->cred.uid : 0,
     };
 }
 
@@ -1101,9 +1104,16 @@ long sys_sigaltstack(const struct sigaltstack *user_ss,
     return 0;
 }
 
-static bool sig_may_send(const struct task *from, const struct task *to)
+/* SIGCONT is for everybody in the session: a shell has to be able to continue a program that
+ * runs as somebody else. */
+static bool sig_may_send(const struct task *from, const struct task *to, int sig)
 {
-    return from->cred.uid == 0 || from->cred.uid == to->cred.uid;
+    const struct cred *me = &from->process->cred, *other = &to->process->cred;
+
+    return capable(CAP_KILL) || from->process == to->process ||
+           me->euid == other->uid || me->euid == other->suid ||
+           me->uid == other->uid || me->uid == other->suid ||
+           (sig == SIGCONT && from->sid == to->sid);
 }
 
 /*
@@ -1142,7 +1152,7 @@ long sys_kill(s64 pid, s64 sig)
             hit = t->pgid == (pid == 0 ? me->pgid : (u32)-pid);
         if (!hit)
             continue;
-        if (!sig_may_send(me, t)) {
+        if (!sig_may_send(me, t, (int)sig)) {
             if (rc != 0)
                 rc = -EPERM;
             continue;
@@ -1221,7 +1231,7 @@ static long send_to_tid(s64 tid, bool to_process, const struct siginfo_t *info)
             continue;
         if (to_process ? t->process->live == 0 : t->detached)
             break;
-        rc = sig_may_send(me, t) ? 0 : -EPERM;
+        rc = sig_may_send(me, t, info->si_signo) ? 0 : -EPERM;
         if (rc == 0 && info->si_signo)
             rc = send_locked(t, to_process, info);
         break;

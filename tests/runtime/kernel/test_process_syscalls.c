@@ -1265,7 +1265,12 @@ static int test_setrlimit_cur_above_max(void) {
 
 static int test_setrlimit_raise_hard_eperm(void) {
     struct rlimit rl = { 1, RLIM_INFINITY };
-    TEST_ASSERT_EQ(syscall2(SYS_setrlimit, RLIMIT_NOFILE, (long)&rl), -EPERM, "raising the hard limit should return EPERM");
+    long rc;
+
+    TEST_ASSERT_EQ(seteuid(1000), 0, "root may do it");
+    rc = syscall2(SYS_setrlimit, RLIMIT_NOFILE, (long)&rl);
+    TEST_ASSERT_EQ(seteuid(0), 0, "back to root");
+    TEST_ASSERT_EQ(rc, -EPERM, "raising the hard limit should return EPERM");
     return TEST_PASS;
 }
 

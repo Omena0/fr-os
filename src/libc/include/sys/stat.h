@@ -61,7 +61,11 @@ int mkdir(const char *path, mode_t mode);
 int mkdirat(int dirfd, const char *path, mode_t mode);
 int fstatat(int dirfd, const char *path, struct stat *buf, int flags);
 int chmod(const char *path, mode_t mode);
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+mode_t umask(mode_t mask);      /* permissions that new files do not get */
 int chown(const char *path, uid_t owner, gid_t group);
+int lchown(const char *path, uid_t owner, gid_t group);     /* of a link itself */
+int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags);
 int fchmod(int fd, mode_t mode);
 int fchown(int fd, uid_t owner, gid_t group);
 

@@ -47,6 +47,8 @@
 - Scripts that start with `#!` can be run like programs.
 - The libc has `glob`, `fnmatch`, `setjmp`, `strsignal` and `getpwnam`, and `fopen` knows `e`.
 - Fixed `realloc`: making a block smaller by 16 or 32 bytes damaged the memory after it.
+- Users and groups count: each process acts for some, files have an owner and permissions, and the kernel checks them. There are the set-user-ID, set-group-ID and sticky bits, `umask`, and `setuid`, `setgroups` and the like. `/proc` and signals are limited in the same way.
+- The libc has `nftw`, `fdopendir`, `execl`, `execlp` and `execle`, and the functions for `/etc/group`.
 - Fixed the clock: on a busy host it sometimes was wrong by some percent, or only counted in steps of 10 ms.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.

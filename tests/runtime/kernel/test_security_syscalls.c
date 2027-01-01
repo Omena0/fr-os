@@ -1,7 +1,7 @@
 /*
  * test_security_syscalls.c - Security syscall tests
  *
- * Tests for syscalls 200-215: setuid, setgid, arch_prctl, ...
+ * arch_prctl. Users and groups are in test_users.c.
  */
 
 #include "test_framework.h"
@@ -16,38 +16,10 @@
 #define EPERM       1
 #define EINVAL      22
 
-static inline long syscall1(long n, long a1) {
-    long ret;
-    asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1) : "rcx", "r11", "memory");
-    return ret;
-}
-
 static inline long syscall2(long n, long a1, long a2) {
     long ret;
     asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2) : "rcx", "r11", "memory");
     return ret;
-}
-
-/* ===== setuid / setgid ===== */
-
-static int test_setuid_basic(void) {
-    /* setuid/setgid are not implemented in this kernel yet; the syscall
-     * numbers below are placeholders. Skip rather than probe an ABI that
-     * does not exist, which would only ever test the kernel's -ENOSYS
-     * fallback. */
-    return TEST_SKIP;
-}
-
-static int test_setgid_basic(void) {
-    return TEST_SKIP;
-}
-
-static int test_setuid_invalid_user(void) {
-    return TEST_SKIP;
-}
-
-static int test_setgid_invalid_group(void) {
-    return TEST_SKIP;
 }
 
 /* ===== arch_prctl ===== */
@@ -79,13 +51,9 @@ static int test_arch_prctl_invalid_code(void) {
 struct test_suite test_security_syscalls = {
     .name = "Security Syscalls",
     .cases = (struct test_case[]) {
-        { "setuid_basic", test_setuid_basic, true },
-        { "setgid_basic", test_setgid_basic, true },
-        { "setuid_invalid_user", test_setuid_invalid_user, true },
-        { "setgid_invalid_group", test_setgid_invalid_group, true },
         { "arch_prctl_get_fs", test_arch_prctl_get_fs_basic, false },
         { "arch_prctl_get_gs", test_arch_prctl_get_gs_basic, false },
         { "arch_prctl_invalid_code", test_arch_prctl_invalid_code, false },
     },
-    .num_cases = 7,
+    .num_cases = 3,
 };

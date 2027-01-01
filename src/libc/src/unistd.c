@@ -69,15 +69,12 @@ extern int sys_dup3(int oldfd, int newfd, int flags);
 extern pid_t sys_getpgid(pid_t pid);
 extern int sys_setpgid(pid_t pid, pid_t pgid);
 extern pid_t sys_setsid(void);
+extern pid_t sys_getsid(pid_t pid);
 extern int sys_execve(const char *path, char *const argv[], char *const envp[]);
 extern pid_t sys_fork(void);
 extern pid_t sys_wait4(pid_t pid, int *wstatus, int options, void *rusage);
 extern int sys_waitid(int idtype, unsigned int id, struct siginfo_t *infop,
                       int options);
-extern uid_t sys_getuid(void);
-extern uid_t sys_geteuid(void);
-extern gid_t sys_getgid(void);
-extern gid_t sys_getegid(void);
 extern int sys_getcpu(unsigned *cpu, void *cache);
 extern int sys_ioctl(int fd, unsigned long request, ...);
 
@@ -266,6 +263,11 @@ int setpgid(pid_t pid, pid_t pgid)
 pid_t setsid(void)
 {
     return sys_setsid();
+}
+
+pid_t getsid(pid_t pid)
+{
+    return sys_getsid(pid);
 }
 
 pid_t getppid(void)
@@ -558,31 +560,10 @@ long getauxval(long type)
     return 0;
 }
 
-/* ------------------------------ user/group --------------------------------- */
-
-uid_t getuid(void)
-{
-    return (uid_t)sys_getuid();
-}
-
-uid_t geteuid(void)
-{
-    return (uid_t)sys_geteuid();
-}
-
-gid_t getgid(void)
-{
-    return (gid_t)sys_getgid();
-}
-
-gid_t getegid(void)
-{
-    return (gid_t)sys_getegid();
-}
-
 /* ---------------------------- filesystem stubs ----------------------------- */
 
 extern int sys_chdir(const char *path);
+extern int sys_faccessat(int dirfd, const char *path, int mode, int flags);
 extern int sys_fchdir(int fd);
 extern long sys_getcwd(char *buf, unsigned long size);
 extern int sys_unlink(const char *path);
@@ -664,6 +645,16 @@ ssize_t readlink(const char *path, char *buf, size_t bufsiz)
 int access(const char *pathname, int mode)
 {
     return sys_access(pathname, mode);
+}
+
+int faccessat(int dirfd, const char *path, int mode, int flags)
+{
+    return sys_faccessat(dirfd, path, mode, flags);
+}
+
+int eaccess(const char *path, int mode)
+{
+    return sys_faccessat(AT_FDCWD, path, mode, AT_EACCESS);
 }
 
 int truncate(const char *path, off_t length)

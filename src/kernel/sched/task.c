@@ -160,9 +160,6 @@ struct task *task_alloc(const char *name, struct address_space *mm)
 
     cpumask_setall(&t->cpumask);
     t->affinity_mask = 0;
-    t->cred.uid = 0;
-    t->cred.gid = 0;
-    t->cred.caps = 0;
 
     if (name)
         strlcpy(t->comm, name, TASK_COMM_LEN);
@@ -211,7 +208,6 @@ void task_inherit(struct task *child, struct task *parent)
     child->sid = parent->sid;
     child->nice = parent->nice;
     child->policy = parent->policy;
-    child->cred = parent->cred;
     child->no_new_privs = parent->no_new_privs;
     memcpy(child->rlim, parent->rlim, sizeof(child->rlim));
     cpumask_copy(&child->cpumask, &parent->cpumask);

@@ -35,11 +35,23 @@ long sc_thread_create(struct syscall_regs *r);
 long sc_getpgid(struct syscall_regs *r);
 long sc_setpgid(struct syscall_regs *r);
 long sc_setsid(struct syscall_regs *r);
-long sc_getuid(struct syscall_regs *r);
-long sc_getgid(struct syscall_regs *r);
+long sc_getsid(struct syscall_regs *r);
 long sc_getrlimit(struct syscall_regs *r);
 long sc_setrlimit(struct syscall_regs *r);
 long sc_get_init_cmd(struct syscall_regs *r);
+
+/* cred.c */
+long sc_getuid(struct syscall_regs *r);
+long sc_getgid(struct syscall_regs *r);
+long sc_getresuid(struct syscall_regs *r);
+long sc_getresgid(struct syscall_regs *r);
+long sc_setuid(struct syscall_regs *r);
+long sc_setgid(struct syscall_regs *r);
+long sc_setresuid(struct syscall_regs *r);
+long sc_setresgid(struct syscall_regs *r);
+long sc_getgroups(struct syscall_regs *r);
+long sc_setgroups(struct syscall_regs *r);
+long sc_umask(struct syscall_regs *r);
 
 /* tls.c */
 long sc_arch_prctl(struct syscall_regs *r);
@@ -117,6 +129,7 @@ long sc_stat(struct syscall_regs *r);
 long sc_lstat(struct syscall_regs *r);
 long sc_fstatat(struct syscall_regs *r);
 long sc_access(struct syscall_regs *r);
+long sc_faccessat(struct syscall_regs *r);
 long sc_chdir(struct syscall_regs *r);
 long sc_fchdir(struct syscall_regs *r);
 long sc_getcwd(struct syscall_regs *r);
@@ -131,6 +144,8 @@ long sc_symlink(struct syscall_regs *r);
 long sc_link(struct syscall_regs *r);
 long sc_readlink(struct syscall_regs *r);
 long sc_chmod(struct syscall_regs *r);
+long sc_fchmodat(struct syscall_regs *r);
+long sc_fchownat(struct syscall_regs *r);
 long sc_fchmod(struct syscall_regs *r);
 long sc_chown(struct syscall_regs *r);
 long sc_fchown(struct syscall_regs *r);

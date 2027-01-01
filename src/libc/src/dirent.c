@@ -2,6 +2,7 @@
  * dirent.c - opendir/readdir/closedir over the kernel's getdents entries.
  */
 #include <dirent.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -19,22 +20,44 @@ struct __dirstream {
 
 extern long sys_getdents(int fd, void *buf, unsigned long count);
 
-DIR *opendir(const char *name)
+DIR *fdopendir(int fd)
 {
+    struct stat st;
     DIR *d;
-    int fd = open(name, O_RDONLY | O_DIRECTORY);
 
-    if (fd < 0)
+    if (fstat(fd, &st) < 0)
         return NULL;
-    d = malloc(sizeof(*d));
-    if (!d) {
-        close(fd);
-        errno = ENOMEM;
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
         return NULL;
     }
+    d = malloc(sizeof(*d));
+    if (!d)
+        return NULL;
     d->fd = fd;
     d->pos = d->len = 0;
     return d;
+}
+
+DIR *opendir(const char *name)
+{
+    int fd = open(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *d = fd < 0 ? NULL : fdopendir(fd);
+
+    if (!d && fd >= 0)
+        close(fd);
+    return d;
+}
+
+int dirfd(DIR *dirp)
+{
+    return dirp->fd;
+}
+
+void rewinddir(DIR *dirp)
+{
+    lseek(dirp->fd, 0, SEEK_SET);
+    dirp->pos = dirp->len = 0;
 }
 
 struct dirent *readdir(DIR *dirp)

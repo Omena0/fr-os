@@ -43,6 +43,11 @@
 #define VFS_IFREG 0100000
 #define VFS_IFLNK 0120000
 
+/* And above the permissions. */
+#define VFS_SET_UID 04000u
+#define VFS_SET_GID 02000u
+#define VFS_STICKY  01000u              /* only owners remove what is in the directory */
+
 /* Flags of a mounted filesystem. */
 #define VFS_RDONLY 0x0001u               /* the same as MS_RDONLY */
 /* Somebody else changes it too. So every name is looked up by the driver, each time, and
@@ -162,6 +167,7 @@ struct vfs_attr {
 #define VFS_ATTR_GID   0x04u
 #define VFS_ATTR_ATIME 0x08u
 #define VFS_ATTR_MTIME 0x10u
+#define VFS_ATTR_NOW   0x20u    /* both times are the current one, for vfs_setattr() */
 
 struct vfs_dentry {
     char d_name[VFS_NAME_MAX + 1];
@@ -293,10 +299,19 @@ int vfs_getcwd(char *buf, size_t size);
 /* -EROFS if the filesystem or the mount is read-only. */
 int vfs_may_write(const struct vfs_path *path);
 
+/* Whether the current process may do this, a sum of R_OK, W_OK and X_OK. Returns 0 or
+ * -EACCES. The second one is about its real user. */
+int vfs_permission(const struct vfs_inode *in, u32 want);
+int vfs_permission_real(const struct vfs_inode *in, u32 want);
+/* Whether execve(2) gives the program the rights of its owner or group. */
+bool vfs_has_privileges(const struct vfs_inode *in);
+
 /* For a driver that makes a superblock: set up what the VFS has in it. */
 void vfs_super_init(struct vfs_super *sb);
 
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb);
+/* For a driver that has made an inode in `dir`: set its mode, and whom it belongs to. */
+void vfs_inode_init_owner(struct vfs_inode *in, const struct vfs_inode *dir, u32 mode);
 struct vfs_inode *vfs_inode_get(struct vfs_inode *in);
 void vfs_inode_put(struct vfs_inode *in);
 

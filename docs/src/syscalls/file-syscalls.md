@@ -20,7 +20,7 @@ The numbers are those of `src/include/uapi/syscall.h`.
 | 75 | `sys_poll` | `int sys_poll(struct pollfd *fds, nfds_t n, int timeout_ms)` | Wait for descriptors |
 | 76 | `sys_stat` | `int sys_stat(const char *path, struct stat *buf)` | Get file metadata |
 | 77 | `sys_lstat` | `int sys_lstat(const char *path, struct stat *buf)` | stat without following symlinks |
-| 78 | `sys_access` | `int sys_access(const char *path, int mode)` | Check file access permission |
+| 78 | `sys_access` | `int sys_access(const char *path, int mode)` | Whether the real user may do this with a file |
 | 79 | `sys_mkdir` | `int sys_mkdir(const char *path, mode_t mode)` | Create directory |
 | 80 | `sys_rmdir` | `int sys_rmdir(const char *path)` | Remove directory |
 | 81 | `sys_unlink` | `int sys_unlink(const char *path)` | Remove file |
@@ -66,6 +66,10 @@ The numbers are those of `src/include/uapi/syscall.h`.
 | 121 | `sys_fstatfs` | `int sys_fstatfs(int fd, struct statfs *buf)` | The same by descriptor |
 | 122 | `sys_mount` | `int sys_mount(const char *source, const char *target, const char *type, unsigned long flags, const void *data)` | Mount, bind, move or remount. See [mount-system.md](../filesystem/mount-system.md) |
 | 123 | `sys_umount2` | `int sys_umount2(const char *target, int flags)` | Unmount |
+| 124 | `sys_umask` | `mode_t sys_umask(mode_t mask)` | Permissions that new files do not get. Returns the mask of before |
+| 125 | `sys_faccessat` | `int sys_faccessat(int dirfd, const char *path, int mode, int flags)` | `sys_access` relative to `dirfd`; with `AT_EACCESS` for the effective user |
+| 126 | `sys_fchmodat` | `int sys_fchmodat(int dirfd, const char *path, mode_t mode, int flags)` | `sys_chmod` relative to `dirfd`. There are no flags |
+| 127 | `sys_fchownat` | `int sys_fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)` | `sys_chown` relative to `dirfd`; with `AT_SYMLINK_NOFOLLOW` of a link itself |
 
 ## `sys_open` Flags
 

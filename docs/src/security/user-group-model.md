@@ -1,69 +1,66 @@
-# User and Group Model
+# Users and Groups
 
-## Overview
+Every process acts for a user and for some groups, and every file belongs to one of each. The kernel only knows their numbers. The names are in `/etc/passwd` and `/etc/group`, which the libc reads.
 
-The OS uses a standard Unix user/group identity model. Every process has credentials: a user ID (UID) and group ID (GID), plus supplementary groups. These are checked by the kernel for every access to a file, IPC object, or privileged operation.
+## Credentials
 
-## Credential Structure
+They are in `struct cred` (`cred.h`), which all threads of a process share:
 
-```c
-struct cred {
-    uid_t  uid;       // real user ID
-    uid_t  euid;      // effective user ID (used for permission checks)
-    uid_t  suid;      // saved set-user-ID (for setuid programs)
-    gid_t  gid;       // real group ID
-    gid_t  egid;      // effective group ID
-    gid_t  sgid;      // saved set-group-ID
-    uint32_t ngroups; // number of supplementary groups
-    gid_t  groups[NGROUPS_MAX]; // supplementary groups (max 32)
-    cap_t  caps;      // capability bitmask (see capabilities.md)
-};
-```
+| | |
+|---|---|
+| `uid`, `gid` | The real ones: who started the process |
+| `euid`, `egid` | The effective ones: who it acts for. These count for what it may do, and new files belong to them |
+| `suid`, `sgid` | The saved ones, which it can go back to |
+| `groups` | Up to 32 more groups (`NGROUPS_MAX`) |
 
-Each process has one `struct cred` (reference-counted; `fork` shares, `execve` may create a new one).
+`fork` copies them. They only change with the system calls of [security-syscalls.md](../syscalls/security-syscalls.md), and when `execve` runs a program with the set-user-ID or set-group-ID bit: then the effective and the saved id are those of the file. This does not happen on a mount with `nosuid`, after `PR_SET_NO_NEW_PRIVS`, or for a script.
 
-## Permission Check Algorithm
+`AT_SECURE` in the auxiliary vector tells a program that it has more rights than whoever started it.
 
-For file access (`open`, `stat`, `mkdir`, etc.):
+## Files
 
-1. If `euid == 0` (root): grant all access (bypass mode/owner check). Still subject to capability checks for special operations.
-2. If `euid == file.uid`: use the **owner** permission bits (rwx in bits 6–8).
-3. Else if `egid == file.gid` or any supplementary group matches: use **group** permission bits (bits 3–5).
-4. Else: use **other** permission bits (bits 0–2).
+The three permissions of a file are for its owner, its group and all others. Only the first set that fits counts: an owner without permission does not get that of the group. Root can read and write everything, and run what somebody can run.
 
-## Setuid / Setgid Programs
+| To | you need |
+|---|---|
+| use a name in a directory | execution of it, and of every directory on the way |
+| list a directory | reading |
+| add, remove or rename a name | writing and execution of the directory |
+| the same in one with the sticky bit, such as `/tmp` | also to own the file or the directory |
+| move a directory to another one | also writing of itself, as its `..` changes |
+| make another hard link | to own the file, or be able to read and write it |
+| change permissions or times | to own it. Setting the times to now only needs writing |
+| give it to another group | to own it, and be in that group |
+| give it to another user | to be root |
 
-If a binary has the setuid bit set (`-rwsr-xr-x`):
+These rules are in `src/kernel/fs/vfs/access.c`, and no driver has to know them. A driver only calls `vfs_inode_init_owner()` for a new inode.
 
-- On `execve`, the process's `euid` is set to the binary's owner UID.
-- This allows a non-root process to temporarily gain the privileges of a specific user (typically root).
-- The real UID (`uid`) remains the original user's UID (for `getuid()` introspection).
+They are checked when a file is opened. What is open stays usable, whoever has it.
 
-Setuid programs must be carefully audited. They represent the highest-risk executables on the system.
+- New files get the effective user and group, or the group of the directory if that has the set-group-ID bit. Their permissions are those that the program asks for, without the bits in its `umask`.
+- When somebody writes to a file or it gets another owner, it loses the set-user-ID and set-group-ID bits. Root can write without that.
+- On a [share of the host](../filesystem/host-share.md), files belong to whom they belong to on the host, and new ones to whoever runs QEMU.
 
-## Standard System Users
+`access` asks about the real user, for programs with the set-user-ID bit. `faccessat` with `AT_EACCESS`, or `eaccess`, asks about the effective one.
 
-| UID | Username | Purpose |
-|---|---|---|
-| 0 | root | Superuser — all privileges |
-| 1 | daemon | Background daemons without specific user |
-| 2 | network | Network daemon group |
-| 100+ | user accounts | Regular users |
+## Other things that are checked
 
-## `sys_getuid` / `sys_setuid`
+Code asks `capable()` for one of the [capabilities](capabilities.md) of Linux. Root has all of them, and nobody else has any, until they are implemented.
 
-```c
-uid_t sys_getuid(void);    // returns cred.uid
-uid_t sys_geteuid(void);   // returns cred.euid
-int sys_setuid(uid_t uid); // if euid==0: sets uid,euid,suid; else: sets euid (to suid or uid)
-int sys_setresuid(uid_t ruid, uid_t euid, uid_t suid); // full credential control
-```
+| | |
+|---|---|
+| Signals | The sender's real or effective user has to be the real or saved one of the receiver. `SIGCONT` can be sent to everybody in the session |
+| `/proc/PID` | `environ`, `maps`, `stack`, `fd`, `exe` and `cwd` are only for the same user. `/proc/kallsyms` is empty for users |
+| Devices | Have an owner and permissions as files do. Disks are only for root |
+| Mounting, kernel modules, turning the machine off, a higher hard limit | Only root |
 
-`sys_setuid(0)` (become root) requires `euid == 0` or `CAP_SETUID`.
+## Tests
+
+`tests/runtime/kernel/test_users.c`, which is part of `make test-runtime`.
 
 ## Related Documents
 
 - [capabilities.md](capabilities.md)
 - [syscall-filtering.md](syscall-filtering.md)
-- [security/overview.md](overview.md)
+- [overview.md](overview.md)
 - [syscalls/security-syscalls.md](../syscalls/security-syscalls.md)

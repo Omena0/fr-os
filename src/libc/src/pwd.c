@@ -2,6 +2,7 @@
  * pwd.c - reading /etc/passwd.
  */
 #include <pwd.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,10 +14,19 @@ static FILE *file;
 static char line[1024];
 static struct passwd entry;
 
+static bool parse_id(const char *text, unsigned *id)
+{
+    char *end;
+
+    *id = (unsigned)strtoul(text, &end, 10);
+    return end != text && !*end;
+}
+
 /* name:password:uid:gid:full name:home:shell */
 static struct passwd *parse(void)
 {
     char *fields[FIELDS], *s = line;
+    unsigned uid, gid;
 
     line[strcspn(line, "\n")] = '\0';
     for (int i = 0; i < FIELDS; i++) {
@@ -27,12 +37,13 @@ static struct passwd *parse(void)
         if (s)
             *s++ = '\0';
     }
-    if (!*fields[0] || *fields[0] == '#')
+    /* An id that is no number must not become 0, which is root. */
+    if (!*fields[0] || *fields[0] == '#' || !parse_id(fields[2], &uid) ||
+        !parse_id(fields[3], &gid))
         return NULL;
     entry = (struct passwd){
         .pw_name = fields[0], .pw_passwd = fields[1],
-        .pw_uid = (uid_t)strtoul(fields[2], NULL, 10),
-        .pw_gid = (gid_t)strtoul(fields[3], NULL, 10),
+        .pw_uid = uid, .pw_gid = gid,
         .pw_gecos = fields[4], .pw_dir = fields[5], .pw_shell = fields[6],
     };
     return &entry;

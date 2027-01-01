@@ -4,6 +4,7 @@
 #ifndef PROCESS_TIMERS_H
 #define PROCESS_TIMERS_H
 
+#include <spinlock.h>
 #include <timer.h>
 #include <uapi/signal.h>
 

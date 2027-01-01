@@ -400,7 +400,7 @@ static long type_byte(struct tty *tty, const void *arg)
     const struct task *me = current_task();
     u8 c;
 
-    if (tty->session != me->sid && me->cred.uid != 0)
+    if (tty->session != me->sid && !capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (copy_from_user(&c, (u64)arg, sizeof(c)) < 0)
         return -EFAULT;

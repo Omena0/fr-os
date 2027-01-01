@@ -75,6 +75,8 @@ static int prepare_new(const struct vfs_path *base, const char *path,
         rc = -EEXIST;
     } else if (rc == -ENOENT) {
         rc = vfs_may_write(parent);
+        if (rc == 0)
+            rc = vfs_may_change_names(parent->dentry->d_inode, NULL);
     }
     if (rc < 0)
         vfs_path_put(parent);
@@ -175,6 +177,8 @@ int vfs_link(const struct vfs_path *obase, const char *oldpath,
         rc = -EPERM;
     else if (src.mnt != parent.mnt)
         rc = -EXDEV;
+    else if (vfs_may_link(src.dentry->d_inode) < 0)
+        rc = -EPERM;
     else if (!dir->i_ops->link)
         rc = -EACCES;
     else
@@ -208,6 +212,8 @@ static int remove_name(const struct vfs_path *base, const char *path, bool want_
     rc = vfs_child(parent.dentry, name, &d);
     if (rc == 0)
         rc = vfs_may_write(&parent);
+    if (rc == 0)
+        rc = vfs_may_change_names(parent.dentry->d_inode, d->d_inode);
     if (rc < 0)
         goto out;
     if (d->d_flags & DCACHE_MOUNTED) {
@@ -288,7 +294,14 @@ int vfs_rename(const struct vfs_path *obase, const char *oldpath,
         goto out;
     if (dst && dst->d_inode == src->d_inode)
         goto out;                   /* two names for one file: nothing to do */
-    rc = may_rename(src, to.dentry, dst);
+    rc = vfs_may_change_names(from.dentry->d_inode, src->d_inode);
+    if (rc == 0)
+        rc = vfs_may_change_names(to.dentry->d_inode, dst ? dst->d_inode : NULL);
+    /* In another directory, its ".." changes. */
+    if (rc == 0 && from.dentry != to.dentry && vfs_is_dir(src->d_inode))
+        rc = vfs_permission(src->d_inode, W_OK);
+    if (rc == 0)
+        rc = may_rename(src, to.dentry, dst);
     if (rc < 0)
         goto out;
     vfs_d_expect(to.dentry, nname);

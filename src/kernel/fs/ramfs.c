@@ -157,6 +157,7 @@ static int make(struct vfs_inode *dir, const char *name, u32 mode, void *private
         kfree(private, size);
         return -ENOMEM;
     }
+    vfs_inode_init_owner(in, dir, mode);
     entry_add(dir, e, in);
     if (out)
         *out = in;
@@ -225,8 +226,11 @@ static int ramfs_create(struct vfs_inode *dir, const char *name, u32 mode,
 
 static int ramfs_create_unnamed(struct vfs_inode *dir, u32 mode, struct vfs_inode **out)
 {
-    *out = inode_create(dir->i_sb, VFS_IFREG | (mode & 07777), NULL);
-    return *out ? 0 : -ENOMEM;
+    *out = inode_create(dir->i_sb, VFS_IFREG, NULL);
+    if (!*out)
+        return -ENOMEM;
+    vfs_inode_init_owner(*out, dir, VFS_IFREG | (mode & 07777));
+    return 0;
 }
 
 static int ramfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
@@ -505,7 +509,7 @@ static int ramfs_mount(const struct vfs_source *source, struct vfs_super **out)
         rs->sb.s_ops = &ramfs_super_ops;
         rs->sb.s_private = rs;
         vfs_super_init(&rs->sb);
-        root = inode_create(&rs->sb, VFS_IFDIR | 0777, dir);
+        root = inode_create(&rs->sb, VFS_IFDIR | VFS_STICKY | 0777, dir);
     }
     if (!root) {
         kfree(dir, sizeof(*dir));

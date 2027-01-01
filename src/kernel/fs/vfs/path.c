@@ -143,6 +143,9 @@ int vfs_walk(const struct vfs_path *base, const char *path, bool follow_final,
             path_up(&cur);
             continue;
         }
+        rc = vfs_permission(cur.dentry->d_inode, X_OK);
+        if (rc < 0)
+            break;
         rc = path_down(&cur, name, &next);
         if (rc < 0)
             break;
@@ -278,6 +281,8 @@ int vfs_set_cwd(const struct vfs_path *path)
 
     if (!vfs_is_dir(path->dentry->d_inode))
         return -ENOTDIR;
+    if (vfs_permission(path->dentry->d_inode, X_OK) < 0)
+        return -EACCES;
     vfs_lock();                 /* procfs may be looking at it */
     old = t->cwd;
     t->cwd = vfs_path_get(path);

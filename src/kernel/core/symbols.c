@@ -1,6 +1,7 @@
 /*
  * symbols.c - names for addresses, and walking the stack. See symbols.h.
  */
+#include <cred.h>
 #include <interrupt.h>
 #include <kprintf.h>
 #include <kstring.h>
@@ -140,8 +141,11 @@ size_t stack_walk_task(const struct task *t, u64 *out, size_t max)
 
 /* ------------------------------------------------------- /proc/kallsyms ----- */
 
+/* Nothing for users, because the addresses help to attack the kernel. */
 static void show_kallsyms(struct textbuf *out)
 {
+    if (!capable(CAP_SYS_ADMIN))
+        return;
     for (u32 i = 0; i < symbol_count; i++) {
         struct symbol s;
 

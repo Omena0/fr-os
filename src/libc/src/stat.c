@@ -24,6 +24,9 @@ extern int sys_chmod(const char *path, unsigned int mode);
 extern int sys_fchmod(int fd, unsigned int mode);
 extern int sys_chown(const char *path, int uid, int gid);
 extern int sys_fchown(int fd, int uid, int gid);
+extern int sys_fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+extern int sys_fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags);
+extern mode_t sys_umask(mode_t mask);
 extern int sys_utimensat(int dirfd, const char *path,
                          const struct timespec *times, int flags);
 
@@ -105,6 +108,26 @@ int fchmod(int fd, mode_t mode)
 int chown(const char *path, uid_t owner, gid_t group)
 {
     return sys_chown(path, owner, group);
+}
+
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
+{
+    return sys_fchmodat(dirfd, path, mode, flags);
+}
+
+mode_t umask(mode_t mask)
+{
+    return sys_umask(mask);
+}
+
+int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags)
+{
+    return sys_fchownat(dirfd, path, owner, group, flags);
+}
+
+int lchown(const char *path, uid_t owner, gid_t group)
+{
+    return sys_fchownat(AT_FDCWD, path, owner, group, AT_SYMLINK_NOFOLLOW);
 }
 
 int fchown(int fd, uid_t owner, gid_t group)

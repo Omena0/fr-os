@@ -1,25 +1,22 @@
 # Security Syscalls
 
-## Syscall Table: Security (Numbers 200–210)
+## Syscall Table
 
 | Number | Name | Signature | Description |
 |---|---|---|---|
-| 200 | `sys_getuid` | `uid_t sys_getuid(void)` | Get real UID |
-| 201 | `sys_geteuid` | `uid_t sys_geteuid(void)` | Get effective UID |
-| 202 | `sys_getgid` | `gid_t sys_getgid(void)` | Get real GID |
-| 203 | `sys_getegid` | `gid_t sys_getegid(void)` | Get effective GID |
-| 204 | `sys_setuid` | `int sys_setuid(uid_t uid)` | Set UID (requires `CAP_SETUID` if not own UID) |
-| 205 | `sys_setgid` | `int sys_setgid(gid_t gid)` | Set GID (requires `CAP_SETGID`) |
-| 206 | `sys_setresuid` | `int sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)` | Set real/effective/saved UIDs |
-| 207 | `sys_setresgid` | `int sys_setresgid(gid_t rgid, gid_t egid, gid_t sgid)` | Set real/effective/saved GIDs |
-| 208 | `sys_getgroups` | `int sys_getgroups(int size, gid_t *list)` | Get supplementary groups |
-| 209 | `sys_setgroups` | `int sys_setgroups(int size, const gid_t *list)` | Set supplementary groups (`CAP_SETGID`) |
-| 210 | `sys_capget` | `int sys_capget(struct cap_header *hdrp, struct cap_data *datap)` | Get capability sets |
-| 211 | `sys_capset` | `int sys_capset(struct cap_header *hdrp, const struct cap_data *datap)` | Set capability sets |
-| 256 | `sys_prctl` | `int sys_prctl(int option, uint64_t arg2, ...)` | Settings of a process (name, parent-death signal, etc.) |
-| 213 | `sys_seccomp` | `int sys_seccomp(uint32_t op, uint32_t flags, void *uargs)` | Install syscall filter |
-| 214 | `sys_unshare` | `int sys_unshare(int flags)` | Create new namespaces for this process |
-| 215 | `sys_setns` | `int sys_setns(int nsfd, int nstype)` | Join an existing namespace |
+| 15, 16 | `sys_getuid`, `sys_getgid` | `uid_t sys_getuid(void)` | The real user, and group |
+| 256 | `sys_prctl` | `int sys_prctl(int option, uint64_t arg2, ...)` | Settings of a process |
+| 257 to 259 | `sys_init_module`, `sys_finit_module`, `sys_delete_module` | | See [module-system.md](../kernel/module-system.md) |
+| 260, 261 | `sys_getresuid`, `sys_getresgid` | `int sys_getresuid(uid_t *real, uid_t *effective, uid_t *saved)` | All three ids |
+| 262, 263 | `sys_setuid`, `sys_setgid` | `int sys_setuid(uid_t uid)` | For root, set all three. For others, set the effective id to the real or the saved one |
+| 264, 265 | `sys_setresuid`, `sys_setresgid` | `int sys_setresuid(uid_t real, uid_t effective, uid_t saved)` | Set each that is not -1. For others than root, to one that the process has |
+| 266 | `sys_getgroups` | `int sys_getgroups(int size, gid_t *list)` | The other groups. With size 0, how many there are |
+| 267 | `sys_setgroups` | `int sys_setgroups(size_t count, const gid_t *list)` | Set them, for root |
+| 268 | `sys_getsid` | `pid_t sys_getsid(pid_t pid)` | The session of a process, or with 0 of this one |
+
+They change all threads of the process. The libc builds `geteuid`, `seteuid`, `setreuid` and the like from them. What the ids mean is in [user-group-model.md](../security/user-group-model.md).
+
+Planned, without a number yet: `sys_capget`, `sys_capset`, `sys_seccomp`, `sys_unshare` and `sys_setns`.
 
 ## `sys_capget` / `sys_capset` Structures
 
@@ -46,7 +43,7 @@ Implemented, with the values of Linux (`uapi/prctl.h`):
 | `PR_SET_NAME`, `PR_GET_NAME` | The name of the calling thread, 16 bytes with the terminator. Kernel messages show it. | copied | name of the program |
 | `PR_SET_PDEATHSIG`, `PR_GET_PDEATHSIG` | The signal that the process gets when its parent ends, or 0. | cleared | kept |
 | `PR_SET_CHILD_SUBREAPER`, `PR_GET_CHILD_SUBREAPER` | Descendants that lose their parent become children of this process, and not of init. | cleared | kept |
-| `PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS` | `execve` never gives more privileges. Cannot be taken back. Programs with more privileges do not exist yet, so nothing has to be refused. | copied | kept |
+| `PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS` | `execve` never gives more privileges. Cannot be taken back. The set-user-ID bit of a program has no effect. | copied | kept |
 
 The parent of a process is the thread that forked it. So the parent-death signal is also sent when that thread ends and the rest of its process goes on, as in Linux. The setting belongs to the whole process, where Linux has one for each thread.
 
@@ -61,16 +58,6 @@ Planned: `PR_SET_DUMPABLE` with core dumps, and `PR_CAP_AMBIENT` with capabiliti
 | `SECCOMP_GET_ACTION_AVAIL` | Check if a filter action type is supported. |
 
 Requires `PR_SET_NO_NEW_PRIVS` to have been set, or `CAP_SYS_ADMIN`.
-
-## `sys_setuid` Implementation
-
-1. `copy_from_user(uid)` (no pointer — it's a value argument).
-2. Permission check:
-   - If `euid == 0`: set `uid`, `euid`, `suid` all to `uid`.
-   - Else if `uid == current->uid` or `uid == current->suid`: set `euid = uid` (drop privileges).
-   - Else: return `-EPERM`.
-3. Update `current->cred`.
-4. If `euid` changed to non-zero: drop all capabilities (unless `CAP_SETUID` is in the permitted set and the process explicitly retained them via `sys_capset`).
 
 ## `sys_unshare` Implementation
 

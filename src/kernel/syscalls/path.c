@@ -2,9 +2,11 @@
  * path.c - files by name, and their metadata.
  */
 #include <types.h>
+#include <cred.h>
 #include <kstring.h>
 #include <ktime.h>
 #include <process.h>
+#include <signals.h>
 #include <vfs.h>
 #include <syscall.h>
 #include "syscalls.h"
@@ -70,10 +72,17 @@ static long lookup_at(int dirfd, u64 user, bool follow, struct vfs_path *out)
     return rc;
 }
 
+/* The permissions of a new file, without those that the process never gives. */
+static u32 new_mode(u32 mode)
+{
+    return mode & 07777 & ~__atomic_load_n(&caller()->process->umask, __ATOMIC_RELAXED);
+}
+
 /* ----------------------------------------------------------------- opening -- */
 
-/* Whether a file of this mode can be opened like this. */
-static long check_open(const struct vfs_path *path, u32 flags)
+/* Whether a file of this mode can be opened like this. Who has just created it can do so
+ * with any permissions. */
+static long check_open(const struct vfs_path *path, u32 flags, bool created)
 {
     u32 type = path->dentry->d_inode->mode & VFS_IFMT;
     bool write = (flags & O_ACCMODE) != O_RDONLY;
@@ -82,6 +91,14 @@ static long check_open(const struct vfs_path *path, u32 flags)
         return -ENOTDIR;
     if (type == VFS_IFDIR && (write || (flags & (O_CREAT | O_TRUNC))))
         return -EISDIR;
+    if (!created) {
+        u32 want = ((flags & O_ACCMODE) != O_WRONLY ? R_OK : 0) |
+                   (write || (flags & O_TRUNC) ? W_OK : 0);
+        long rc = vfs_permission(path->dentry->d_inode, want);
+
+        if (rc < 0)
+            return rc;
+    }
     /* Say so here, and not at the first write. A device is not on the filesystem. */
     if ((write || (flags & O_TRUNC)) && type == VFS_IFREG)
         return vfs_may_write(path);
@@ -100,6 +117,7 @@ static long open_at(int dirfd, u64 user, u32 flags, u32 mode)
     struct vfs_inode *in;
     struct file *f;
     struct at at;
+    bool created = false;
     long rc;
 
     if (flags & ~supported || (flags & O_ACCMODE) == O_ACCMODE)
@@ -112,14 +130,15 @@ static long open_at(int dirfd, u64 user, u32 flags, u32 mode)
         vfs_path_put(&path);
         rc = -EEXIST;
     } else if (rc == -ENOENT && (flags & O_CREAT)) {
-        rc = vfs_create(&at.base, at.path, (mode & 07777) | VFS_IFREG, &path);
+        rc = vfs_create(&at.base, at.path, new_mode(mode) | VFS_IFREG, &path);
+        created = rc == 0;
     }
     at_put(&at);
     if (rc < 0)
         return rc;
 
     in = path.dentry->d_inode;
-    rc = check_open(&path, flags);
+    rc = check_open(&path, flags, created);
     /* There is nothing to cut off in a device. */
     if (rc == 0 && (flags & O_TRUNC) && (in->mode & VFS_IFMT) == VFS_IFREG)
         rc = vfs_truncate_inode(in, 0);
@@ -203,24 +222,34 @@ long sc_fstatat(struct syscall_regs *r)
     return stat_at((int)(s32)arg0(r), arg1(r), arg2(r), !(flags & AT_SYMLINK_NOFOLLOW));
 }
 
-/* access(2): check whether the file exists and the requested access bits.
- * Everything is a single root user, so only existence (F_OK) is meaningful
- * today; a read-only mount refuses W_OK. */
-long sc_access(struct syscall_regs *r)
+/* With mode 0, only whether the file exists. */
+static long access_at(int dirfd, u64 user, u32 mode, u32 flags)
 {
-    int mode = (int)(s32)arg1(r);
+    struct vfs_inode *in;
     struct vfs_path path;
     long rc;
 
-    if (mode & ~(R_OK | W_OK | X_OK))
+    if (mode & ~(u32)(R_OK | W_OK | X_OK) || flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW))
         return -EINVAL;
-    rc = lookup_at(AT_FDCWD, arg0(r), true, &path);
+    rc = lookup_at(dirfd, user, !(flags & AT_SYMLINK_NOFOLLOW), &path);
     if (rc < 0)
         return rc;
-    if (mode & W_OK)
+    in = path.dentry->d_inode;
+    rc = flags & AT_EACCESS ? vfs_permission(in, mode) : vfs_permission_real(in, mode);
+    if (rc == 0 && (mode & W_OK))
         rc = vfs_may_write(&path);
     vfs_path_put(&path);
     return rc;
+}
+
+long sc_access(struct syscall_regs *r)
+{
+    return access_at(AT_FDCWD, arg0(r), (u32)arg1(r), 0);
+}
+
+long sc_faccessat(struct syscall_regs *r)
+{
+    return access_at((int)(s32)arg0(r), arg1(r), (u32)arg2(r), (u32)arg3(r));
 }
 
 long sc_readlink(struct syscall_regs *r)
@@ -298,7 +327,7 @@ static long mkdir_at(int dirfd, u64 user, u32 mode)
 
     if (rc < 0)
         return rc;
-    rc = vfs_mkdir(&at.base, at.path, mode & 07777);
+    rc = vfs_mkdir(&at.base, at.path, new_mode(mode));
     at_put(&at);
     return rc;
 }
@@ -441,6 +470,16 @@ long sc_chmod(struct syscall_regs *r)
     return setattr_at(AT_FDCWD, arg0(r), true, &attr);
 }
 
+/* A link has no permissions of its own, so there is no flag for it. */
+long sc_fchmodat(struct syscall_regs *r)
+{
+    struct vfs_attr attr = { .valid = VFS_ATTR_MODE, .mode = (u32)arg2(r) };
+
+    if (arg3(r))
+        return -EINVAL;
+    return setattr_at((int)(s32)arg0(r), arg1(r), true, &attr);
+}
+
 long sc_fchmod(struct syscall_regs *r)
 {
     struct vfs_attr attr = { .valid = VFS_ATTR_MODE, .mode = (u32)arg1(r) };
@@ -453,6 +492,16 @@ long sc_chown(struct syscall_regs *r)
     struct vfs_attr attr = owner_attr((u32)arg1(r), (u32)arg2(r));
 
     return setattr_at(AT_FDCWD, arg0(r), true, &attr);
+}
+
+long sc_fchownat(struct syscall_regs *r)
+{
+    struct vfs_attr attr = owner_attr((u32)arg2(r), (u32)arg3(r));
+    u32 flags = (u32)arg4(r);
+
+    if (flags & ~AT_SYMLINK_NOFOLLOW)
+        return -EINVAL;
+    return setattr_at((int)(s32)arg0(r), arg1(r), !(flags & AT_SYMLINK_NOFOLLOW), &attr);
 }
 
 long sc_fchown(struct syscall_regs *r)
@@ -485,6 +534,8 @@ static long times_from_user(u64 utimes, struct vfs_attr *attr)
             return -EINVAL;
         *to[i] = (u64)ts[i].tv_sec * NSEC_PER_SEC + (u64)ts[i].tv_nsec;
     }
+    if (ts[0].tv_nsec == UTIME_NOW && ts[1].tv_nsec == UTIME_NOW)
+        attr->valid |= VFS_ATTR_NOW;
     return 0;
 }
 
@@ -520,7 +571,9 @@ long sc_truncate(struct syscall_regs *r)
     rc = lookup_at(AT_FDCWD, arg0(r), true, &path);
     if (rc < 0)
         return rc;
-    rc = vfs_may_write(&path);
+    rc = vfs_permission(path.dentry->d_inode, W_OK);
+    if (rc == 0)
+        rc = vfs_may_write(&path);
     if (rc == 0)
         rc = vfs_truncate_inode(path.dentry->d_inode, (u64)len);
     vfs_path_put(&path);

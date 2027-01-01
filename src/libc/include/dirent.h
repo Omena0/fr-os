@@ -22,6 +22,9 @@ struct dirent {
 };
 
 DIR *opendir(const char *name);
+DIR *fdopendir(int fd);         /* which then belongs to the stream */
+int dirfd(DIR *dirp);
+void rewinddir(DIR *dirp);
 struct dirent *readdir(DIR *dirp);
 int closedir(DIR *dirp);
 

@@ -2,6 +2,7 @@
  * system.c - the system as a whole.
  */
 #include <types.h>
+#include <cred.h>
 #include <kstring.h>
 #include <process.h>
 #include <ktime.h>
@@ -49,6 +50,8 @@ long sc_shutdown(struct syscall_regs *r)
 {
     uint16_t fn = (uint16_t)(s16)arg0(r);
 
+    if (!capable(CAP_SYS_BOOT))
+        return -EPERM;
     switch (fn) {
     case 0: /* Shutdown: pulse the reset register; QEMU exits with -no-reboot. */
         vfs_stop();

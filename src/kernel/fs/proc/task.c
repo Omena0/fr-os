@@ -187,15 +187,19 @@ static void show_status(struct textbuf *out, struct task *t, bool thread)
     struct task_info info = task_info(t, thread);
     struct address_space *mm = task_get_mm(t);
     char state = state_letter(t);
+    struct cred cred;
 
+    cred_read(t, &cred);
     text_printf(out, "Name:\t%s\nState:\t%c (%s)\n", t->comm, state, state_name(state));
     text_printf(out, "Tgid:\t%u\nPid:\t%u\nPPid:\t%u\nTracerPid:\t0\n", t->tgid, t->pid,
                 t->ppid);
-    text_printf(out, "Uid:\t%u\t%u\t%u\t%u\n", t->cred.uid, t->cred.uid, t->cred.uid,
-                t->cred.uid);
-    text_printf(out, "Gid:\t%u\t%u\t%u\t%u\n", t->cred.gid, t->cred.gid, t->cred.gid,
-                t->cred.gid);
-    text_printf(out, "FDSize:\t%u\n", TASK_MAX_FDS);
+    /* The last one is for access to files. There is no way to make it another one. */
+    text_printf(out, "Uid:\t%u\t%u\t%u\t%u\n", cred.uid, cred.euid, cred.suid, cred.euid);
+    text_printf(out, "Gid:\t%u\t%u\t%u\t%u\n", cred.gid, cred.egid, cred.sgid, cred.egid);
+    text_printf(out, "FDSize:\t%u\nGroups:\t", TASK_MAX_FDS);
+    for (u32 i = 0; i < cred.group_count; i++)
+        text_printf(out, "%u ", cred.groups[i]);
+    text_printf(out, "\n");
     if (mm) {
         struct mm_usage usage;
 
@@ -480,7 +484,7 @@ static const struct proc_entry task_entries[] = {
     { "environ", VFS_IFREG | 0400, .show_task = show_environ },
     { "exe", VFS_IFLNK | 0777, .link = path_link, .follow = exe_follow },
     { "fd", VFS_IFDIR | 0500, .dir = &fd_dir_ops },
-    { "maps", VFS_IFREG | 0444, .show_task = show_maps },
+    { "maps", VFS_IFREG | 0400, .show_task = show_maps },
     { "mounts", VFS_IFREG | 0444, .show_task = show_mounts },
     { "root", VFS_IFLNK | 0777, .link = path_link, .follow = root_follow },
     { "stack", VFS_IFREG | 0400, .show_task = show_stack },

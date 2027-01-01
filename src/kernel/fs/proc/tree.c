@@ -1,6 +1,7 @@
 /*
  * tree.c - the directories and names of procfs, and reading its files. See proc.h.
  */
+#include <cred.h>
 #include <kprintf.h>
 #include <kstring.h>
 #include <module.h>
@@ -116,6 +117,20 @@ static u32 node_number(const struct proc_node *node)
     return (u32)(key >> 32) | 1u;
 }
 
+/* What is about a process belongs to whoever it acts for. */
+static void set_owner(struct vfs_inode *in, const struct proc_node *node)
+{
+    struct task *t = node->pid ? task_find_by_pid(node->pid) : NULL;
+    struct cred cred;
+
+    if (!t)
+        return;
+    cred_read(t, &cred);
+    in->uid = cred.euid;
+    in->gid = cred.egid;
+    task_put(t);
+}
+
 int proc_iget(struct vfs_super *sb, const struct proc_node *node, struct vfs_inode **out)
 {
     struct vfs_inode *in = vfs_inode_find(sb, node_key(node));
@@ -123,6 +138,7 @@ int proc_iget(struct vfs_super *sb, const struct proc_node *node, struct vfs_ino
     struct proc_node *copy;
 
     if (in && same_node(proc_node(in), node)) {
+        set_owner(in, node);
         *out = in;
         return 0;
     }
@@ -137,6 +153,7 @@ int proc_iget(struct vfs_super *sb, const struct proc_node *node, struct vfs_ino
     in->i_private = copy;
     in->ino = node_number(node);
     in->mode = entry->mode;
+    set_owner(in, node);
     in->nlink = entry->dir ? 2 : 1;
     in->i_ops = entry->dir ? entry->dir : entry->link ? &link_ops : &file_ops;
     in->i_fops = entry->dir ? &vfs_file_ops : &text_ops;
@@ -257,12 +274,23 @@ static const struct inode_ops root_ops = {
 
 /* ----------------------------------------------------------------- links ----- */
 
+static bool may_follow(const struct proc_node *node)
+{
+    struct task *t = node->entry->follow ? task_find_by_pid(node->pid) : NULL;
+    bool may = !t || cred_may_inspect(t);
+
+    task_put(t);
+    return may;
+}
+
 static ssize_t link_read(struct vfs_inode *in, char *buf, size_t cap)
 {
     const struct proc_node *node = proc_node(in);
     struct textbuf text = { 0 };
     size_t len;
 
+    if (!may_follow(node))
+        return -EACCES;
     node->entry->link(&text, node);
     len = MIN(text.len, cap);
     if (len)
@@ -275,7 +303,9 @@ static int link_follow(struct vfs_inode *in, struct vfs_path *out)
 {
     const struct proc_node *node = proc_node(in);
 
-    return node->entry->follow ? node->entry->follow(node, out) : -EOPNOTSUPP;
+    if (!node->entry->follow)
+        return -EOPNOTSUPP;
+    return may_follow(node) ? node->entry->follow(node, out) : -EACCES;
 }
 
 static const struct inode_ops link_ops = {

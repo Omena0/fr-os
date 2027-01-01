@@ -766,24 +766,69 @@ gid_t sys_getgid(void)
     return (gid_t)__syscall0(SYS_getgid);
 }
 
-/*
- * There is no SYS_geteuid or SYS_getegid, and there is no way to add one
- * without editing the ABI header, which this file does not own. Inventing a
- * number here would be worse than the duplication: the kernel's dispatch table
- * has no entry for it, so the call would return -ENOSYS and every program that
- * checks privileges through the effective ids would fail closed. The kernel's
- * struct cred holds a single uid and a single gid with no saved-set and no
- * privilege-drop path, so the effective id *is* the real id and SYS_getuid and
- * SYS_getgid already return the right answer.
- */
-uid_t sys_geteuid(void)
+int sys_getresuid(uid_t *real, uid_t *effective, uid_t *saved)
 {
-    return sys_getuid();
+    return (int)check0(__syscall3(SYS_getresuid, (long)real, (long)effective, (long)saved));
 }
 
-gid_t sys_getegid(void)
+int sys_getresgid(gid_t *real, gid_t *effective, gid_t *saved)
 {
-    return sys_getgid();
+    return (int)check0(__syscall3(SYS_getresgid, (long)real, (long)effective, (long)saved));
+}
+
+int sys_setuid(uid_t uid)
+{
+    return (int)check0(__syscall1(SYS_setuid, uid));
+}
+
+int sys_setgid(gid_t gid)
+{
+    return (int)check0(__syscall1(SYS_setgid, gid));
+}
+
+int sys_setresuid(uid_t real, uid_t effective, uid_t saved)
+{
+    return (int)check0(__syscall3(SYS_setresuid, real, effective, saved));
+}
+
+int sys_setresgid(gid_t real, gid_t effective, gid_t saved)
+{
+    return (int)check0(__syscall3(SYS_setresgid, real, effective, saved));
+}
+
+int sys_getgroups(int size, gid_t *list)
+{
+    return (int)check0(__syscall2(SYS_getgroups, size, (long)list));
+}
+
+int sys_setgroups(size_t count, const gid_t *list)
+{
+    return (int)check0(__syscall2(SYS_setgroups, (long)count, (long)list));
+}
+
+pid_t sys_getsid(pid_t pid)
+{
+    return (pid_t)check0(__syscall1(SYS_getsid, pid));
+}
+
+mode_t sys_umask(mode_t mask)
+{
+    return (mode_t)__syscall1(SYS_umask, mask);
+}
+
+int sys_faccessat(int dirfd, const char *path, int mode, int flags)
+{
+    return (int)check0(__syscall4(SYS_faccessat, dirfd, (long)path, mode, flags));
+}
+
+int sys_fchmodat(int dirfd, const char *path, mode_t mode, int flags)
+{
+    return (int)check0(__syscall4(SYS_fchmodat, dirfd, (long)path, mode, flags));
+}
+
+int sys_fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)
+{
+    return (int)check0(__syscall5(SYS_fchownat, dirfd, (long)path, uid, gid, flags));
 }
 
 /*

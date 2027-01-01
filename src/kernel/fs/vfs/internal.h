@@ -24,6 +24,15 @@ void vfs_i_init(void);
 void vfs_accessed(const struct vfs_path *path);
 void vfs_refresh(struct vfs_inode *in);
 
+/* access.c */
+/* Add a name to the directory, or take away or replace that of `old`. */
+int vfs_may_change_names(const struct vfs_inode *dir, const struct vfs_inode *old);
+int vfs_may_link(const struct vfs_inode *in);
+/* This may also change what the request is. */
+int vfs_may_setattr(const struct vfs_inode *in, struct vfs_attr *attr);
+/* The contents change: nobody gets the rights of the owner from them any more. */
+void vfs_drop_privileges(struct vfs_inode *in);
+
 /* dentry.c */
 void vfs_d_init(void);
 int vfs_child(struct vfs_dentry *dir, const char *name, struct vfs_dentry **out);

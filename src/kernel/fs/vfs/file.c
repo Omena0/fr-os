@@ -126,6 +126,8 @@ static ssize_t vfs_file_write(struct file *f, const void *buf, size_t count)
         f->f_pos = in->size;
     }
     n = in->i_ops->write(in, f->f_pos, buf, count);
+    if (n > 0)
+        vfs_drop_privileges(in);
     if (n > 0 && (f->path.mnt->mnt_flags & MS_SYNCHRONOUS)) {
         int rc = vfs_fsync_inode(in);
 

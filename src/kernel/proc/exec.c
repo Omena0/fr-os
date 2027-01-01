@@ -6,6 +6,7 @@
  */
 #include <cmdline.h>
 #include <cpu_features.h>
+#include <cred.h>
 #include <initrd.h>
 #include <io.h>
 #include <klog.h>
@@ -173,7 +174,8 @@ static u64 *put_pointers(u64 *to, const struct exec_strings *s, size_t *at, unsi
  * shared libraries find everything from there.
  */
 static int build_stack(struct address_space *mm, const struct exec_strings *s,
-                       const struct elf_info *info, u64 *stack_pointer)
+                       const struct elf_info *info, const struct cred *cred,
+                       u64 *stack_pointer)
 {
     const u64 strings = ALIGN_DOWN(USER_STACK_TOP - s->used, 16);
     const u64 random[2] = { random_number(), random_number() };
@@ -181,7 +183,10 @@ static int build_stack(struct address_space *mm, const struct exec_strings *s,
     const u64 auxiliary[][2] = {
         { AT_PHDR, info->phdr_vaddr }, { AT_PHNUM, info->phdr_count },
         { AT_PAGESZ, PAGE_SIZE }, { AT_BASE, 0 }, { AT_ENTRY, info->entry },
-        { AT_UID, 0 }, { AT_EUID, 0 }, { AT_GID, 0 }, { AT_RANDOM, random_at },
+        { AT_UID, cred->uid }, { AT_EUID, cred->euid }, { AT_GID, cred->gid },
+        { AT_EGID, cred->egid },
+        { AT_SECURE, cred->uid != cred->euid || cred->gid != cred->egid },
+        { AT_RANDOM, random_at },
         { AT_ABI_VERSION, KERNEL_ABI_VERSION }, { AT_NULL, 0 },
     };
     size_t size = (1 + s->argc + 1 + s->envc + 1) * sizeof(u64) + sizeof(auxiliary);
@@ -222,7 +227,8 @@ static bool thread_pointer_ok(const struct address_space *mm)
 }
 
 static int build_image(struct address_space *mm, const void *image, size_t size,
-                       const struct exec_strings *s, struct elf_info *info, u64 *sp)
+                       const struct exec_strings *s, struct elf_info *info,
+                       const struct cred *cred, u64 *sp)
 {
     s64 stack;
     int rc = elf_load(mm, image, size, 0, info);
@@ -236,7 +242,7 @@ static int build_image(struct address_space *mm, const void *image, size_t size,
     mm->stack_top = USER_STACK_TOP;
     if (!thread_pointer_ok(mm))
         return -ENOEXEC;
-    return build_stack(mm, s, info, sp);
+    return build_stack(mm, s, info, cred, sp);
 }
 
 /*
@@ -245,7 +251,8 @@ static int build_image(struct address_space *mm, const void *image, size_t size,
  * `old`.
  */
 static int load(struct task *t, const void *image, size_t size, const char *name,
-                const struct exec_strings *s, struct file *file, struct address_space **old)
+                const struct exec_strings *s, struct file *file, const struct cred *cred,
+                struct address_space **old)
 {
     struct address_space *mm = mm_create();
     const char *slash = strrchr(name, '/');
@@ -255,7 +262,7 @@ static int load(struct task *t, const void *image, size_t size, const char *name
 
     if (!mm)
         return -ENOMEM;
-    rc = build_image(mm, image, size, s, &info, &sp);
+    rc = build_image(mm, image, size, s, &info, cred, &sp);
     if (rc < 0) {
         klog(KLOG_WARN, "\"%s\" cannot be loaded: error %d", name, -rc);
         mm_put(mm);
@@ -306,13 +313,14 @@ int process_load_init(struct task *t, const void *image, size_t size)
 {
     struct exec_strings s = { 0 };
     struct address_space *old = NULL;
+    struct cred root = { 0 };
     int rc = strings_add_argument(&s, "init");
 
     s.arguments_size = s.used;
     if (rc == 0)
         rc = add_boot_variables(&s);
     if (rc == 0)
-        rc = load(t, image, size, "init", &s, NULL, &old);
+        rc = load(t, image, size, "init", &s, NULL, &root, &old);
     strings_free(&s);
     return rc;
 }
@@ -341,6 +349,9 @@ static long program_open(struct vfs_path *path, struct program *p)
 
     if ((inode->mode & VFS_IFMT) != VFS_IFREG || path->mnt->mnt_flags & MS_NOEXEC)
         return -EACCES;
+    rc = vfs_permission(inode, X_OK);
+    if (rc < 0)
+        return rc;
     rc = vfs_open_path(path, O_RDONLY, &p->file);
     if (rc == 0)
         rc = vfs_read_all(inode, &p->buffer, &p->size);
@@ -436,20 +447,42 @@ static long script_replace(struct program *p, struct exec_strings *s, const char
     return program_find(interpreter, p);
 }
 
+/* Who the program acts for: whoever starts it, or with the set-user-ID or set-group-ID bit,
+ * its owner or group. What counts for a script is the program that runs it. */
+static struct cred program_cred(const struct program *p)
+{
+    const struct vfs_path *path = p->file ? &p->file->path : NULL;
+    struct cred cred;
+
+    cred_read(current_task(), &cred);
+    if (path && vfs_has_privileges(path->dentry->d_inode) &&
+        !(path->mnt->mnt_flags & MS_NOSUID) && !current_task()->no_new_privs) {
+        if (path->dentry->d_inode->mode & VFS_SET_UID)
+            cred.euid = path->dentry->d_inode->uid;
+        if (path->dentry->d_inode->mode & VFS_SET_GID)
+            cred.egid = path->dentry->d_inode->gid;
+    }
+    cred.suid = cred.euid;
+    cred.sgid = cred.egid;
+    return cred;
+}
+
 long process_exec(const char *path, u64 argv, u64 envp)
 {
     struct task *t = current_task();
     struct address_space *old = NULL;
     struct exec_strings s = { 0 };
     struct program p = { 0 };
+    struct cred cred;
     long rc = strings_from_user(&s, path, argv, envp);
 
     if (rc == 0)
         rc = program_find(path, &p);
     for (int depth = 0; rc == 0 && is_script(&p); depth++)
         rc = depth < SCRIPT_DEPTH_MAX ? script_replace(&p, &s, path) : -ELOOP;
+    cred = program_cred(&p);
     if (rc == 0)
-        rc = load(t, p.image, p.size, path, &s, p.file, &old);
+        rc = load(t, p.image, p.size, path, &s, p.file, &cred, &old);
     program_put(&p);
     strings_free(&s);
     if (rc < 0)
@@ -459,6 +492,7 @@ long process_exec(const char *path, u64 argv, u64 envp)
     write_cr3(t->mm->pgd);
     mm_put(old);
     signal_end_other_threads(t);
+    cred_write(&cred);
     fd_close_on_exec(t);
     signal_exec_reset(t);
     process_timers_exec(&t->process->timers);

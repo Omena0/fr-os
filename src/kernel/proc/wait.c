@@ -297,7 +297,7 @@ long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options)
         info.si_signo = SIGCHLD;
         info.si_code = ev.code;
         info.si_pid = (int)ev.child->pid;
-        info.si_uid = (int)ev.child->cred.uid;
+        info.si_uid = (int)ev.child->process->cred.uid;
         info.si_status = ev.status;
     }
     if (infop)

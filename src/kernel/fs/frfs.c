@@ -436,9 +436,9 @@ static int frfs_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out)
  * sets nlink and stores it. Until then, dropping the reference undoes the
  * allocation, so that is all an error path has to do.
  */
-static int frfs_alloc_inode(struct vfs_super *sb, u32 mode,
-                            struct vfs_inode **out)
+static int frfs_alloc_inode(struct vfs_inode *dir, u32 mode, struct vfs_inode **out)
 {
+    struct vfs_super *sb = dir->i_sb;
     struct frfs_volume *vol = sb->s_private;
     struct vfs_inode *in;
     u32 ino;
@@ -451,7 +451,7 @@ static int frfs_alloc_inode(struct vfs_super *sb, u32 mode,
         frfs_bitmap_free(&vol->inodes, ino);
         return -ENOMEM;
     }
-    in->mode = mode;
+    vfs_inode_init_owner(in, dir, mode);
     rc = frfs_bitmap_store(vol, &vol->inodes);
     if (rc < 0) {
         vfs_inode_put(in);
@@ -952,7 +952,7 @@ static int frfs_create(struct vfs_inode *dir, const char *name, u32 mode,
                        struct vfs_inode **out)
 {
     struct vfs_inode *in;
-    int rc = frfs_alloc_inode(dir->i_sb, VFS_IFREG | (mode & 07777), &in);
+    int rc = frfs_alloc_inode(dir, VFS_IFREG | (mode & 07777), &in);
 
     if (rc < 0)
         return rc;
@@ -967,7 +967,7 @@ static int frfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
 {
     struct frfs_volume *vol = frfs_vol(dir);
     struct vfs_inode *in;
-    int rc = frfs_alloc_inode(dir->i_sb, VFS_IFDIR | (mode & 07777), &in);
+    int rc = frfs_alloc_inode(dir, VFS_IFDIR | (mode & 07777), &in);
 
     if (rc < 0)
         return rc;
@@ -993,7 +993,7 @@ static int frfs_symlink(struct vfs_inode *dir, const char *name,
     size_t len = strlen(target);
     struct vfs_inode *in;
     ssize_t n;
-    int rc = frfs_alloc_inode(dir->i_sb, VFS_IFLNK | 0777, &in);
+    int rc = frfs_alloc_inode(dir, VFS_IFLNK | 0777, &in);
 
     if (rc < 0)
         return rc;

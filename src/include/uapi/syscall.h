@@ -101,6 +101,7 @@
 #define AT_FDCWD            -100
 #define AT_SYMLINK_NOFOLLOW 0x0100u
 #define AT_REMOVEDIR        0x0200u
+#define AT_EACCESS          0x0200u     /* for faccessat */
 #define AT_EMPTY_PATH       0x1000u
 
 /* fallocate modes. 0 reserves storage and makes the file longer if needed. */
@@ -181,6 +182,10 @@
 #define SYS_fstatfs      121u
 #define SYS_mount        122u
 #define SYS_umount2      123u
+#define SYS_umask        124u
+#define SYS_faccessat    125u
+#define SYS_fchmodat     126u
+#define SYS_fchownat     127u
 
 /* access(2) mode bits. */
 #define F_OK    0
@@ -334,6 +339,17 @@ struct iovec {
 #define SYS_init_module   257u
 #define SYS_finit_module  258u
 #define SYS_delete_module 259u
+#define SYS_getresuid    260u
+#define SYS_getresgid    261u
+#define SYS_setuid       262u
+#define SYS_setgid       263u
+#define SYS_setresuid    264u
+#define SYS_setresgid    265u
+#define SYS_getgroups    266u
+#define SYS_setgroups    267u
+#define SYS_getsid       268u
+/* How many groups a process can be in, besides the one that new files get. */
+#define NGROUPS_MAX      32
 
 /* Highest number the kernel will accept before returning -ENOSYS without
  * consulting the dispatch table. Bounds-checking this is what keeps a garbage
@@ -676,6 +692,8 @@ struct termios {
 #define AT_UID    11u
 #define AT_EUID   12u
 #define AT_GID    13u
+#define AT_EGID   14u
+#define AT_SECURE 23u    /* the program has more rights than whoever started it */
 #define AT_RANDOM 25u
 #define AT_ABI_VERSION 31u
 

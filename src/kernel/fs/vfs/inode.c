@@ -231,6 +231,8 @@ int vfs_truncate_inode(struct vfs_inode *in, u64 size)
         return -EACCES;
     vfs_lock();
     rc = in->i_ops->truncate(in, size);
+    if (rc == 0)
+        vfs_drop_privileges(in);
     vfs_unlock();
     return rc;
 }
@@ -249,15 +251,21 @@ int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len)
     return rc;
 }
 
-int vfs_setattr(const struct vfs_path *path, const struct vfs_attr *attr)
+int vfs_setattr(const struct vfs_path *path, const struct vfs_attr *request)
 {
     struct vfs_inode *in = path->dentry->d_inode;
+    struct vfs_attr copy = *request, *attr = &copy;
     int rc = vfs_may_write(path);
 
     /* A request to change nothing does not even change the ctime. */
     if (rc < 0 || !attr->valid)
         return rc;
     vfs_lock();
+    rc = vfs_may_setattr(in, attr);
+    if (rc < 0) {
+        vfs_unlock();
+        return rc;
+    }
     if (attr->valid & VFS_ATTR_MODE)
         in->mode = (in->mode & VFS_IFMT) | (attr->mode & 07777);
     if (attr->valid & VFS_ATTR_UID)
@@ -270,7 +278,7 @@ int vfs_setattr(const struct vfs_path *path, const struct vfs_attr *attr)
         in->mtime = attr->mtime;
     vfs_touch_ctime(in);
     if (in->i_ops->store)
-        rc = in->i_ops->store(in, attr->valid);
+        rc = in->i_ops->store(in, attr->valid & ~VFS_ATTR_NOW);
     vfs_unlock();
     return rc;
 }

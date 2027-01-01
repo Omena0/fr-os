@@ -4,6 +4,7 @@
 #ifndef SIGNALS_H
 #define SIGNALS_H
 
+#include <cred.h>
 #include <types.h>
 #include <process_timers.h>
 #include <sigqueue.h>
@@ -44,6 +45,9 @@ struct sig_process {
     /* Set by prctl(2), on no lock. */
     int parent_death_signal;    /* to get when the parent ends, or 0 */
     bool child_subreaper;       /* takes the orphans among its descendants */
+
+    struct cred cred;           /* only with the functions in cred.h */
+    u32 umask;                  /* permissions that new files do not get */
 };
 
 /* Give a new task its own state / drop it with the last reference to the task. */

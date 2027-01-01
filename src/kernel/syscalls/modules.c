@@ -2,6 +2,7 @@
  * modules.c - init_module(2), finit_module(2) and delete_module(2).
  */
 #include <types.h>
+#include <cred.h>
 #include <kstring.h>
 #include <module.h>
 #include <process.h>
@@ -35,6 +36,8 @@ long sc_init_module(struct syscall_regs *r)
     void *image;
     long rc;
 
+    if (!capable(CAP_SYS_MODULE))
+        return -EPERM;
     if (!size || size > MODULE_FILE_MAX)
         return -ENOEXEC;
     image = vmalloc(size);
@@ -53,6 +56,8 @@ long sc_finit_module(struct syscall_regs *r)
     size_t size = 0;
     long rc;
 
+    if (!capable(CAP_SYS_MODULE))
+        return -EPERM;
     if (arg2(r))
         return -EINVAL;
     f = fd_get(current_task(), (int)(s32)arg0(r));
@@ -76,8 +81,11 @@ long sc_finit_module(struct syscall_regs *r)
 long sc_delete_module(struct syscall_regs *r)
 {
     char name[MODULE_NAME_MAX];
-    long rc = copy_string_from_user(name, arg0(r), sizeof(name));
+    long rc;
 
+    if (!capable(CAP_SYS_MODULE))
+        return -EPERM;
+    rc = copy_string_from_user(name, arg0(r), sizeof(name));
     if (rc == -ENAMETOOLONG)
         return -ENOENT;
     if (rc < 0)

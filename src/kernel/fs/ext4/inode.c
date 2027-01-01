@@ -298,7 +298,7 @@ int ext4_new_inode(struct vfs_inode *dir, u32 mode, struct vfs_inode **out)
         ext4_free_ino(vol, ino, (mode & VFS_IFMT) == VFS_IFDIR);
         return -ENOMEM;
     }
-    in->mode = mode;
+    vfs_inode_init_owner(in, dir, mode);
     ei = ext4_i(in);
     ei->fresh = true;
     ei->crtime = in->ctime;

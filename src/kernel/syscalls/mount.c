@@ -2,6 +2,7 @@
  * mount.c - mount(2), umount2(2) and statfs(2).
  */
 #include <types.h>
+#include <cred.h>
 #include <process.h>
 #include <vfs.h>
 #include <syscall.h>
@@ -21,7 +22,7 @@ long sc_mount(struct syscall_regs *r)
     u32 flags = (u32)arg3(r);
     long rc;
 
-    if (caller()->cred.uid != 0)
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     rc = path_from_user(arg1(r), &target);
     if (rc == 0)
@@ -45,7 +46,7 @@ long sc_umount2(struct syscall_regs *r)
     char *target;
     long rc;
 
-    if (caller()->cred.uid != 0)
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     rc = path_from_user(arg0(r), &target);
     if (rc < 0)

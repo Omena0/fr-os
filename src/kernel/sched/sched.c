@@ -1669,7 +1669,7 @@ int sched_set_policy(struct task *t, u32 policy, u32 rt_priority,
      */
     if (policy == SCHED_FIFO || policy == SCHED_RR ||
         policy == SCHED_DEADLINE) {
-        if (!(t->cred.caps & CAP_SYS_NICE))
+        if (!capable(CAP_SYS_NICE))
             return -EPERM;
     }
 

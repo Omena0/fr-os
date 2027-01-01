@@ -36,5 +36,6 @@
 #define NAME_MAX 255    /* bytes in the name of a file */
 #define PATH_MAX 4096   /* bytes in a path, with the final zero */
 #define PIPE_BUF 4096   /* bytes that go into a pipe in one piece */
+#define NGROUPS_MAX 32  /* groups of a process, besides the effective one */
 
 #endif /* LIMITS_H */

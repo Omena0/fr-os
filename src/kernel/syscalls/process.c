@@ -3,6 +3,7 @@
  */
 #include <cmdline.h>
 #include <types.h>
+#include <cred.h>
 #include <kstring.h>
 #include <process.h>
 #include <syscall.h>
@@ -247,20 +248,20 @@ long sc_setsid(struct syscall_regs *r)
     return rc;
 }
 
-long sc_getuid(struct syscall_regs *r)
+long sc_getsid(struct syscall_regs *r)
 {
-    struct task *t = caller();
+    u32 pid = (u32)arg0(r);
+    struct task *t;
+    long sid;
 
-    UNUSED(r);
-    return t ? (long)t->cred.uid : 0;
-}
-
-long sc_getgid(struct syscall_regs *r)
-{
-    struct task *t = caller();
-
-    UNUSED(r);
-    return t ? (long)t->cred.gid : 0;
+    if (!pid)
+        return (long)caller()->sid;
+    t = task_find_by_pid(pid);
+    if (!t)
+        return -ESRCH;
+    sid = (long)t->sid;
+    task_put(t);
+    return sid;
 }
 
 long sc_getrlimit(struct syscall_regs *r)
@@ -291,7 +292,7 @@ long sc_setrlimit(struct syscall_regs *r)
     if (rl.rlim_cur > rl.rlim_max)
         return -EINVAL;
     /* A hard limit can only be lowered; raising it needs privilege. */
-    if (rl.rlim_max > t->rlim[resource].rlim_max)
+    if (rl.rlim_max > t->rlim[resource].rlim_max && !capable(CAP_SYS_RESOURCE))
         return -EPERM;
 
     t->rlim[resource] = rl;

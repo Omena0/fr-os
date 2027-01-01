@@ -73,6 +73,8 @@ extern int    link(const char *oldpath, const char *newpath);
 extern int    symlink(const char *target, const char *linkpath);
 extern ssize_t readlink(const char *path, char *buf, size_t bufsiz);
 extern int    access(const char *pathname, int mode);
+extern int    faccessat(int dirfd, const char *path, int mode, int flags);
+extern int    eaccess(const char *path, int mode);  /* for the effective user */
 extern unsigned int sleep(unsigned int seconds);
 extern int    usleep(useconds_t usec);
 extern int    nanosleep(const struct timespec *req, struct timespec *rem);
@@ -86,12 +88,25 @@ extern pid_t  getpgrp(void);
 extern pid_t  getpgid(pid_t pid);
 extern int    setpgid(pid_t pid, pid_t pgid);
 extern pid_t  setsid(void);
+extern pid_t  getsid(pid_t pid);
 extern pid_t  getppid(void);
 extern pid_t  gettid(void);
 extern uid_t  getuid(void);
 extern uid_t  geteuid(void);
 extern gid_t  getgid(void);
 extern gid_t  getegid(void);
+extern int    setuid(uid_t uid);
+extern int    setgid(gid_t gid);
+extern int    seteuid(uid_t uid);
+extern int    setegid(gid_t gid);
+extern int    setreuid(uid_t real, uid_t effective);
+extern int    setregid(gid_t real, gid_t effective);
+/* The third one is that which the process can go back to. */
+extern int    getresuid(uid_t *real, uid_t *effective, uid_t *saved);
+extern int    getresgid(gid_t *real, gid_t *effective, gid_t *saved);
+extern int    setresuid(uid_t real, uid_t effective, uid_t saved);
+extern int    setresgid(gid_t real, gid_t effective, gid_t saved);
+extern int    getgroups(int size, gid_t *list);     /* size 0: only how many */
 
 extern int    dup(int oldfd);
 extern int    dup2(int oldfd, int newfd);
@@ -103,6 +118,10 @@ extern pid_t  fork(void);
 extern int    execve(const char *path, char *const argv[], char *const envp[]);
 extern int    execv(const char *path, char *const argv[]);
 extern int    execvp(const char *file, char *const argv[]);
+/* The same with the arguments in the call, and NULL after them. */
+extern int    execl(const char *path, const char *first, ...);
+extern int    execlp(const char *file, const char *first, ...);
+extern int    execle(const char *path, const char *first, ...);   /* then envp */
 extern int    execvpe(const char *file, char *const argv[], char *const envp[]);
 /* waitpid, wait4 and waitid. */
 #include <sys/wait.h>
