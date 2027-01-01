@@ -86,20 +86,15 @@ static inline void list_del_init(struct list_head *entry)
     list_init(entry);
 }
 
-/* Splice an entire list in after `pos`, leaving `head` empty. */
-static inline void list_splice_init(struct list_head *head,
-                    struct list_head *pos)
+/* Move everything from the list `head` to the end of the list `dst`. */
+static inline void list_splice_init(struct list_head *head, struct list_head *dst)
 {
     if (list_empty(head))
         return;
-    struct list_head *first = head->next;
-    struct list_head *last = head->prev;
-    struct list_head *prev = pos;
-
-    first->prev = prev;
-    prev->next = first;
-    last->next = pos;
-    pos->prev = last;
+    head->next->prev = dst->prev;
+    dst->prev->next = head->next;
+    head->prev->next = dst;
+    dst->prev = head->prev;
     list_init(head);
 }
 
@@ -110,14 +105,12 @@ static inline void list_move(struct list_head *entry, struct list_head *dst)
     list_add_tail(entry, dst);
 }
 
-/* Move every entry from `src` onto the tail of `dst`. */
-static inline void list_move_all(struct list_head *src, struct list_head *dst)
-{
-    list_splice_init(src, dst);
-}
-
 #define list_entry(ptr, type, member) \
     ((type *)((char *)(ptr) - offsetof(type, member)))
+
+/* Put a list in order. Entries that are equal stay as they are. (core/list.c) */
+void list_sort(struct list_head *head,
+               bool (*before)(const struct list_head *a, const struct list_head *b));
 
 #define list_for_each(pos, head) \
     for (pos = (head)->next; pos != (head); pos = pos->next)
