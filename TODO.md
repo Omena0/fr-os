@@ -2,6 +2,18 @@
 
 Stuff that needs to be implemented in order to run real programs.
 
+## P1: Next
+
+In this order, except that the programs can be improved at any time.
+
+| Feature | What exists now | What to add | Notes |
+| :-- | :-- | :-- | :-- |
+| **A shell of its own** | Init reads and runs commands. It has a line editor, job control, and `cd` and `exit`. | `/bin/sh` as a program, and an init that only starts and restarts things. Pipelines (`echo hi \| cat`), redirection (`>`, `>>`, `<`, `2>`, `2>&1`, `&>`, here-documents), `&&`, `\|\|`, `;`, variables, command substitution, globs, functions, `if`/`for`/`while`/`case`, scripts with `#!`, and the builtins of POSIX. For typing, in the style of zsh: completion, a history in a file that can be searched, suggestions and colours. | `docs/src/userspace/shell.md`. |
+| **A shell from elsewhere** | Only our own programs, and those of frscript, were ever built for Fr OS. | Build an existing shell with Fr Libc and run it, first a small one such as `dash`, and later one such as `zsh`. Fix what that reveals. | Needs a way to build programs from outside the tree. Programs that find AVX with `cpuid` need `xsave` in the context switch. |
+| **Users and login** | Everything is UID 0. | `/etc/passwd`, `/etc/group` and `/etc/shadow`, `getpwnam` and the like, `login` with a login shell and its profile, `su`, `id`. | With the permissions of "User/group model" below. |
+| **Better programs** | The coreutils know few options, and some are not good. | Go through all of them: the options of POSIX, correct errors, the exit status, and input from a pipe. Merge or remove what is there twice. | The list of those that are missing is in P3. |
+| **Benchmarks** | Measurements by hand. | Programs that measure system calls, context switches, pipes, `fork` and `exec`, page faults, memory and files, and run on Linux as well. A script that runs them in both, with Linux in the same kind of virtual machine, and compares. | `docs/src/architecture/performance-mandate.md`. |
+
 ## P2: For more complex programs
 
 These will be needed for bigger software, but you can get a lot done without them.
@@ -54,7 +66,6 @@ Items from the spec (prompt.txt) that are not yet addressed.
 | **Kernel: Early boot diagnostics** | Serial output works. | Structured early boot log with timestamps, subsystem init status, hardware detection results. | `docs/src/kernel/early-boot.md`. |
 | **Kernel: Logging system** | `klog` with DEBUG..FATAL levels, per-subsystem tags. | The last entries in the report of a panic. Persistent log buffer (readable via `/dev/klog` or syscall), log rotation, userspace syslog daemon integration, structured logging (key-value pairs). | `docs/src/kernel/logging.md`. |
 | **Userspace: GUI program** | `triangle`, `paint`, `paint_gui`, `tetris`, `snake`, `ansi` demos exist. | A real GUI application (e.g., terminal emulator, file manager, or simple window manager) using the graphics syscalls. | Spec asks for "userspace GUI program". |
-| **Userspace: Shell** | Init has a line editor and runs programs from `PATH`; it has job control (`^C`, `^Z`, `&`, `jobs`, `fg`, `bg`), and `cd` and `exit` are builtins. | Full POSIX shell: pipelines, redirection, functions, variables, builtins (`cd`, `export`, `unset`, `read`, `wait`, `trap`, `exec`, `eval`, `source`). | `docs/src/userspace/shell.md`. |
 | **Userspace: Dynamic linker** | Static linking only. | `ld.so` for ELF shared objects, `dlopen`/`dlclose`/`dlsym`/`dladdr`, RPATH/RUNPATH, `LD_LIBRARY_PATH`, symbol versioning. | `docs/src/userspace/dynamic-linker.md`. |
 | **Userspace: Coreutils completeness** | `hello`, `paint`, `snake`, `tetris`, `triangle`, `ansi`, `uname`, `pwd`, `cp`, `ls`, `strlen`, `date`, `rm`, `uptime`, `help`, `tail`, `true`, `false`, `time`, `clear`, `whoami`, `touch`, `mkdir`, `echo`, `sleep`, `env`, `cat`, `lscpu`, `head`, `mem`, `df`, `mount`, `umount`. | Missing: `mv`, `ln`, `chmod`, `chown`, `chgrp`, `find`, `grep`, `sed`, `awk`, `tar`, `gzip`, `ps`, `top`, `kill`, `du`, `dd`, `md5sum`, `sha256sum`, `which`, `basename`, `dirname`, `readlink`, `stat`, `file`, `wc`, `sort`, `uniq`, `cut`, `tr`, `tee`, `xargs`, `nohup`, `setsid`, `timeout`, `stty`, `tput`, `reset`, `script`, `logger`, `dmesg`, `sysctl`. | Many need missing syscalls first. |
 | **C library: POSIX completeness** | Partial: stdio, malloc, string, time, signal, pthread (stub), termios, poll, dirent, syscall, unistd, stdlib, assert, ctype, getopt, libgen, audio, sound, gfx, resource, sysinfo, scanf, printf, time_fmt, malloc_fork, utf8. | Missing: `regex`, `glob`, `fnmatch`, `wordexp`, `ftw`, `nftw`, `getopt_long`, `argp`, `crypt`, `getpass`, `ttyname`, `isatty`, `ctermid`, `getlogin`, `getpwnam`/`getpwuid`/`getgrnam`/`getgrgid` (need user DB), `syslog`, `openlog`/`closelog`, `setlogmask`, `tmpfile`/`tmpnam`/`mkstemp`/`mkdtemp`, `popen`/`pclose`, `fmemopen`/`open_memstream`, `dprintf`/`vdprintf`, `asprintf`/`vasprintf`, `getline`/`getdelim`, `fopencookie`, `funopen`, `iconv`, `nl_langinfo`, `setlocale`/`localeconv`, `strftime_l`, `wcsftime`, `mbrtowc`/`wcrtomb`, `mbsrtowcs`/`wcsrtombs`, `pthread` full API, `sem_*`/`pthread_rwlock_*`/`pthread_spin_*`/`pthread_barrier_*`, `aio_*`, `mq_*`, `timer_*`, `clock_*`, `sched_*`, `cpu_*`. | `docs/src/userspace/libc.md` and `libc-threading.md`. |
