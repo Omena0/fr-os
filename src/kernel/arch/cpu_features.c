@@ -377,6 +377,7 @@ void cpu_features_init(void)
      */
     FEAT(cpu_features.basic_ecx, 27, CPU_FEATURE_AVX);
     FEAT(cpu_features.basic_ecx, 28, CPU_FEATURE_OSXSAVE);
+    FEAT(cpu_features.basic_ecx, 30, CPU_FEATURE_RDRAND);
     FEAT(cpu_features.basic_ecx, 31, CPU_FEATURE_HYPERVISOR);
 
     /* CPUID 0x80000001, ECX */

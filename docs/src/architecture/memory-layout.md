@@ -3,7 +3,7 @@
 This document describes the intended memory layout for `Fr Core`. Every address
 below is a design constant. The ones in the tables come from
 `src/include/boot.h`, `src/kernel/include/vmm.h`, `src/kernel/include/pmm.h`
-and `src/kernel/proc/process.c`.
+and `src/kernel/proc/exec.c`.
 
 ## Physical Address Space
 

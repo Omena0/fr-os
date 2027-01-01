@@ -135,8 +135,16 @@ long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tl
 long sys_thread_create(u64 start, u64 arg, u64 child_stack, u64 tls,
                u64 parent_tid, u64 child_tid, const struct fork_regs *fr);
 
-/* execve(2) over the embedded init image. */
-long sys_execve(u64 path, u64 argv, u64 envp);
+/*
+ * execve(2). `argv` and `envp` are addresses in the process. When this returns 0 the process
+ * has the new program, and process_enter_image() has to start it: there is nothing left to
+ * return to. Otherwise it returns a negative errno and nothing has changed.
+ */
+long process_exec(const char *path, u64 argv, u64 envp);
+/* Go to user mode, where the program of the current task starts. */
+__noreturn void process_enter_image(void);
+/* Give a task that has not run yet the image of init. */
+int process_load_init(struct task *t, const void *image, size_t size);
 
 /* ---------------------------------------------------------------- ELF ------- */
 
@@ -168,33 +176,6 @@ struct elf_info {
  */
 int elf_load(struct address_space *mm, const void *image, size_t size,
          uint64_t load_bias, struct elf_info *out);
-
-/*
- * Load `image` into a brand-new address space and build the initial user stack
- * (argc/argv/envp/auxv and the strings they point at) for `t`. `name` is the
- * resolved program name, and is only used to make the load log say which image
- * was loaded rather than which task asked.
- *
- * On success `t->mm` is the new address space and the task's user context is
- * primed. It does NOT enter user mode, and it does NOT write CR3: entering is
- * the caller's business, and the two callers differ.
- *
- *   - process_create_init() hands the task to the scheduler, which publishes
- *     the PML4 in context_switch() and reaches ring 3 through task_trampoline.
- *   - execve() calls exec_enter_image(), which publishes the PML4 and iretq's
- *     into the new image. execve does not return to its caller on success.
- *
- * A caller that has replaced a running process's address space and then
- * returns to that process is not calling this correctly: CR3 still names the
- * old one and every user pointer the kernel resolves afterwards goes through
- * t->mm, which is now a different address space.
- */
-int exec_load_and_run(struct task *t, const void *image, size_t size,
-              const char *name, char *const argv[], char *const envp[],
-              struct file *exe);   /* the file that it is from, or NULL */
-
-/* Set up the user-context registers for the first entry into ring 3. */
-__noreturn void process_enter_user(struct task *t, u64 entry, u64 sp);
 
 /* ------------------------------------------------- external dependencies ----- */
 

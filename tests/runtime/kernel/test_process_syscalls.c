@@ -194,6 +194,47 @@ static int test_execve_empty_env(void) {
     return TEST_PASS;
 }
 
+/* Run hello with these, and return what execve says or 0 if the program did well. */
+static long exec_hello(char *const argv[], char *const envp[]) {
+    int wstatus = 0;
+    pid_t pid = (pid_t)syscall1(SYS_fork, 0);
+
+    if (pid == 0) {
+        long rc = syscall3(SYS_execve, (long)"hello", (long)argv, (long)envp);
+
+        syscall1(SYS_exit, rc < 0 ? -rc : 255);
+    }
+    if (pid < 0 || syscall4(SYS_wait4, pid, (long)&wstatus, 0, 0) != pid || !WIFEXITED(wstatus))
+        return -EIO;
+    return -WEXITSTATUS(wstatus);
+}
+
+static int test_execve_many_arguments(void) {
+    enum { COUNT = 2000, LONG = 300000 };
+    char **argv = calloc(COUNT + 1, sizeof(*argv));
+    char *text = malloc(LONG);
+    char *envp[] = { text, NULL };
+    volatile uintptr_t bad = 8;
+
+    TEST_ASSERT(argv && text, "no memory");
+    memset(text, 'x', LONG - 1);
+    text[LONG - 1] = '\0';
+    for (int i = 0; i < COUNT; i++)
+        argv[i] = "argument";
+    argv[COUNT / 2] = text;
+    TEST_ASSERT_EQ(exec_hello(argv, envp), 0, "many and long arguments should work");
+    for (int i = 0; i < 8; i++)
+        argv[i] = text;
+    TEST_ASSERT_EQ(exec_hello(argv, envp), -E2BIG, "more than 2 MiB should be too much");
+    TEST_ASSERT_EQ(exec_hello((char *const *)bad, envp), -EFAULT, "argv is no address");
+    argv[0] = (char *)bad;
+    TEST_ASSERT_EQ(exec_hello(argv, envp), -EFAULT, "an argument is no address");
+    TEST_ASSERT_EQ(exec_hello(NULL, NULL), 0, "no arguments should work");
+    free(text);
+    free(argv);
+    return TEST_PASS;
+}
+
 static int test_execve_not_executable(void) {
     char *argv[] = { "/etc/passwd", NULL };
     char *envp[] = { NULL };
@@ -1380,6 +1421,7 @@ struct test_suite test_process_syscalls = {
         { "execve_nonexistent", test_execve_nonexistent, false },
         { "execve_not_executable", test_execve_not_executable, false },
         { "execve_empty_env", test_execve_empty_env, false },
+        { "execve_many_arguments", test_execve_many_arguments, false },
         { "getpgrp_libc", test_getpgrp_libc, false },
         { "setpgid_libc", test_setpgid_libc, false },
         { "setsid_child", test_setsid_child, false },
@@ -1438,5 +1480,5 @@ struct test_suite test_process_syscalls = {
         {"sa_restart", test_sa_restart, false},
         {"stop_during_sleep", test_stop_during_sleep, false},
     },
-    .num_cases = 75,
+    .num_cases = 76,
 };

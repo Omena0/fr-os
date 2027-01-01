@@ -31,7 +31,7 @@ Called from:
   ...
 
 Tasks:
-      1 init            sleeps   wait_for_event+0x510/0x5a0 (proc/process.c)
+      1 init            sleeps   wait_for_event+0x520/0x5b0 (proc/wait.c)
       5 insmod          running
 Memory: 4153120 of 4156408 KiB are free
 ```

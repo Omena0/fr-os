@@ -96,7 +96,7 @@
 #define CPU_FEATURE_SSE2        (1ULL << 14)  /* 1:EDX 26  XMM2                  */
 #define CPU_FEATURE_HT          (1ULL << 15)  /* 1:EDX 28  hyper-threading       */
 
-/* CPUID.1:ECX — IDs 16..23, and 57 */
+/* CPUID.1:ECX — IDs 16..23, 57 and 58 */
 #define CPU_FEATURE_SSE3        (1ULL << 16)  /* 1:ECX  0  XMM3                  */
 #define CPU_FEATURE_CX16        (1ULL << 17)  /* 1:ECX 13  CMPXCHG16B            */
 #define CPU_FEATURE_SSE4_2      (1ULL << 57)  /* 1:ECX 20  CRC32 instruction      */
@@ -132,6 +132,7 @@
  * change that makes the mask agree with these comments. */
 #define CPU_FEATURE_OSXSAVE     (1ULL << 21)  /* 1:ECX 28  (see note above)    */
 #define CPU_FEATURE_AVX         (1ULL << 22)  /* 1:ECX 27  (see note above)    */
+#define CPU_FEATURE_RDRAND      (1ULL << 58)  /* 1:ECX 30                        */
 #define CPU_FEATURE_HYPERVISOR  (1ULL << 23)  /* 1:ECX 31                        */
 
 /* CPUID.0x80000001:ECX — IDs 24..27 */
@@ -196,7 +197,7 @@
 /* CPUID.7.1:EAX — ID 56 */
 #define CPU_FEATURE_AVX_VNNI    (1ULL << 56)  /* 7:1:EAX 4                      */
 
-/* Next free feature ID: 57. cpu_features.h owns the allocation; 7 slots remain
+/* Next free feature ID: 59. cpu_features.h owns the allocation; 5 slots remain
  * of the 64. If the kernel ever needs more than that, this stops being a mask
  * and becomes a per-leaf array of the raw registers — which the struct below
  * already is, and which is where a reader should go for anything not listed. */

@@ -114,7 +114,16 @@ long sc_fork(struct syscall_regs *r)
 
 long sc_execve(struct syscall_regs *r)
 {
-    return sys_execve(arg0(r), arg1(r), arg2(r));
+    char *path;
+    long rc = path_from_user(arg0(r), &path);
+
+    if (rc < 0)
+        return rc;
+    rc = process_exec(path, arg1(r), arg2(r));
+    path_free(path);
+    if (rc < 0)
+        return rc;
+    process_enter_image();
 }
 
 long sc_wait4(struct syscall_regs *r)

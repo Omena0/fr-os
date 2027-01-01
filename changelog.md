@@ -37,6 +37,7 @@
 - Modules for PCI devices are loaded when their device is there.
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).
+- Programs can get up to 2 MiB of arguments and environment. It was an error to have more than 16 of them, or one with more than 127 characters. Running a directory is `EACCES`.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.
 - The console scrolls faster: it only draws the characters that change.

@@ -260,7 +260,7 @@ void task_save_fs_base(struct task *t)
  *
  * ret_to_user() in interrupt_entry.S is reached from two places that need it:
  *
- *   - process_enter_user(), for a process's *first* entry. FS is still whatever
+ *   - process_enter_image(), for a process's *first* entry. FS is still whatever
  *     the last process left there, so without this the process would run on a
  *     thread pointer that belongs to somebody else. It happens to be harmless
  *     for a process whose startup calls arch_prctl, and fatal for one that

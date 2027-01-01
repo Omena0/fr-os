@@ -48,7 +48,7 @@ paths under `build/obj/`.
 | Privilege levels | `arch/gdt.c` | GDT segments, TSS, ring transitions |
 | Syscall entry | `arch/syscall_entry.S` | SYSCALL entry and register frame |
 | Syscall dispatch | `syscalls/` | Dispatch table and handlers |
-| Process lifecycle | `proc/process.c` | fork/exec/wait/init, address-space setup |
+| Process lifecycle | `proc/fork.c`, `exec.c`, `wait.c`, `process.c` | New processes and threads, their programs, how they end, and init |
 | Files and descriptors | `proc/file.c` | File objects, console file, fd table |
 | Panic system | `core/panic.c` | Panic handler, diagnostic dump, halt |
 | Kernel logging | `core/klog.c` | Structured log with severity levels |
