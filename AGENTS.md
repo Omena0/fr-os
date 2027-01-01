@@ -26,9 +26,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
 
 - `prompt.txt` is the original, aspirational spec. It is not a description of
   current state. Do not edit it.
-- `TODO.md` is the working list of missing features (remove what is done, do not
-  mark it), in priority order (P0, P1,
-  P2). It is the source of truth for what to build next.
+- `TODO.md` is the working list of missing features, as nested checklists in priority order
+  (P1, P2, P3). It is the source of truth for what to build next.
 - `changelog.md` lists the changes in each version. See "Versions and releases".
 - `docs/src/` holds the design docs (published by `.github/workflows/pages.yml` with fr-docs).
   A new page needs an entry in the sidebar, in `docs/config.json`; `make docs-check` tells.
@@ -185,9 +184,9 @@ you claim a kernel change works, run it and read the output.
   `fd:`, `sys:`, `signal:`, `syscall:`, `console:`, `tests:`, `input:`. The body
   says what the change does, how it works, and what was **not** verified. The one
   exception is a release commit; see "Versions and releases".
-- **TODO.md moves with the work.** When a commit implements part of a TODO row,
-  update that row in the same commit. Remove the row when everything in it is
-  done. Do not leave finished items listed.
+- **TODO.md moves with the work.** When a commit implements part of a feature, tick
+  its box in the same commit. Remove the feature when all of it is done. Split what is large
+  into smaller boxes, and check in the code that something exists before you tick it.
 - **changelog.md moves with the work too.** A commit that changes what a user or
   a program can notice adds a bullet under `## Unreleased` in the same commit.
   Write what changed for them, not how; skip refactors, test-only and docs-only
@@ -337,7 +336,7 @@ offsets, not all of them.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
   off during disk I/O. A thread ends only on its own way back to user mode,
   so a sleeping lock could replace it.
-- Sockets: only `SYS_socket` (160) exists. Documented numbers 161-168 are not
+- Sockets: none. `SYS_socket` (160) has a number, but no handler. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
 - `setrlimit` and `getrlimit` store limits, but nothing enforces them.
 
