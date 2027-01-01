@@ -434,7 +434,8 @@ KERNEL_VERSION_DEFS := -DKERNEL_VERSION=\"$(KERNEL_VERSION)\" \
 # What reports the revision is rebuilt when HEAD moves, and nothing else is.
 # A new kernel source that uses KERNEL_GIT_REV or KERNEL_BUILD_STAMP belongs in
 # KERNEL_VERSION_OBJ; without the flags it gets the fallbacks in version.h.
-KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/syscalls/system.c.o
+KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/syscalls/system.c.o \
+                      $(OBJ)/kernel/fs/proc/system.c.o
 GIT_REV_STAMP := $(BUILD)/.git-rev.stamp
 
 $(KERNEL_VERSION_OBJ): KERNEL_CFLAGS += $(KERNEL_VERSION_DEFS)
