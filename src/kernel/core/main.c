@@ -425,6 +425,9 @@ void kmain(uint64_t bootinfo_phys)
      * with descriptors for it.
      */
     console_tty_init();
+
+    /* Before the filesystems, which give their files the time of day. */
+    ktime_init();
     block_init();
 
     /*
@@ -439,7 +442,6 @@ void kmain(uint64_t bootinfo_phys)
     mem_devices_init();
     tty_devices_init();
     vfs_mount_root();
-
 
     /*
      * The scheduler's per-CPU state, before anything can enter it.
@@ -468,12 +470,6 @@ void kmain(uint64_t bootinfo_phys)
      * task and the kernel stops being a boot sequence. Anything belonging to
      * user space that is not reachable later belongs here.
      */
-    /*
-     * The RTC is readable once port I/O is safe; note the instant now so the
-     * monotonic clock and the wall clock share an origin.
-     */
-    ktime_init();
-
     struct task *init = process_create_init();
     if (!init)
         panic("could not create the init process; there is nothing to run");

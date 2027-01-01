@@ -55,6 +55,7 @@ class Node:
         self.is_dir = is_dir
         self.ino = 0
         self.size = 0
+        self.mtime = 0
         self.blocks = []          # data block numbers, in order
         self.indirect = 0
         self.children = []        # Node, sorted by name
@@ -66,6 +67,7 @@ def scan(path, name):
     is_dir = os.path.isdir(path)
     node = Node(name, path, is_dir)
     node.size = 0 if is_dir else st.st_size
+    node.mtime = int(st.st_mtime)
     if is_dir:
         entries = sorted(os.listdir(path))
         for entry in entries:
@@ -251,7 +253,7 @@ def main():
         inode = struct.pack(
             "<HHIIQQII12II10I",
             mode, nlink, 0, 0, size, blocks512,
-            0, 0, *direct, n.indirect, *([0] * 10))
+            n.mtime, 0, *direct, n.indirect, n.mtime, n.mtime, *([0] * 8))
         off = inode_table_block * BLOCK_SIZE + (n.ino - 1) * INODE_SIZE
         image[off:off + INODE_SIZE] = inode
 

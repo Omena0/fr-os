@@ -91,7 +91,8 @@ The VFS and block interfaces above are the target. What the tree has today:
   device described in the storage-driver document, is not implemented yet.
 - **Root filesystem.** FrFS (`src/kernel/fs/frfs.c`, formatted by
   `tools/mkfs.py`): 4 KiB blocks, 128-byte inodes, 12 direct block pointers plus
-  one single-indirect block, directory entries with `rec_len`. It is mounted
+  one single-indirect block, directory entries with `rec_len`, and three times of
+  nanosecond resolution for each inode. It is mounted
   read-write from the first block device whose superblock carries the FrFS magic.
   There is no journal; writes are ordered so a kernel crash can leak space but
   not corrupt the tree, and unlinked inodes left behind are reclaimed at mount.

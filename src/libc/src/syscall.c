@@ -295,6 +295,13 @@ int sys_fchown(int fd, int uid, int gid)
     return (int)check0(__syscall3(SYS_fchown, fd, uid, gid));
 }
 
+int sys_utimensat(int dirfd, const char *path, const struct timespec *times,
+                  int flags)
+{
+    return (int)check0(__syscall4(SYS_utimensat, dirfd, (long)path, (long)times,
+                                  flags));
+}
+
 int sys_truncate(const char *path, long length)
 {
     return (int)check0(__syscall2(SYS_truncate, (long)path, length));

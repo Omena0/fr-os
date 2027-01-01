@@ -23,6 +23,7 @@
 #include <vfs.h>
 #include <klog.h>
 #include <kstring.h>
+#include <ktime.h>
 #include <sched.h>
 #include <process.h>
 #include <uapi/errno.h>
@@ -114,6 +115,7 @@ struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
         return NULL;
     in->i_sb = sb;
     in->ino = vfs_next_ino();
+    in->atime = in->mtime = in->ctime = ktime_realtime_ns();
     refcount_set(&in->i_refs, 1);
     list_init(&in->i_sb_list);
     if (sb) {
@@ -144,6 +146,63 @@ void vfs_inode_put(struct vfs_inode *in)
             in->i_ops->iput(in);     /* driver state, and storage if unlinked */
         kfree(in, sizeof(*in));
     }
+    vfs_unlock();
+}
+
+/* ------------------------------------------------------------- times ------- */
+
+void vfs_touch_ctime(struct vfs_inode *in)
+{
+    in->ctime = ktime_realtime_ns();
+}
+
+void vfs_touch(struct vfs_inode *in)
+{
+    in->mtime = in->ctime = ktime_realtime_ns();
+}
+
+/* How old the access time gets before a read updates it. */
+#define ATIME_MAX_AGE_NS (24ULL * 3600 * NSEC_PER_SEC)
+
+/*
+ * Note that the contents have been read. Storing that every time would turn each
+ * read into a write, so it is done if the last access was before the last change,
+ * which is what programs look at, or a day ago. Under vfs_lock().
+ */
+static void vfs_accessed(struct vfs_inode *in)
+{
+    u64 now = ktime_realtime_ns();
+
+    if (in->i_sb->s_flags & VFS_RDONLY)
+        return;
+    if (in->atime > in->mtime && in->atime > in->ctime &&
+        now - in->atime < ATIME_MAX_AGE_NS)
+        return;
+    in->atime = now;
+    /* The read itself has worked, and a lost access time is not worth failing it. */
+    if (in->i_ops->store)
+        in->i_ops->store(in);
+}
+
+void vfs_stat_inode(struct vfs_inode *in, struct kstat *st)
+{
+    memset(st, 0, sizeof(*st));
+    vfs_lock();
+    st->size = in->size;
+    st->blksize = in->i_sb->s_blocksize;
+    st->blocks = in->blocks;
+    st->ino = in->ino;
+    st->mode = in->mode;
+    st->nlink = in->nlink;
+    st->uid = in->uid;
+    st->gid = in->gid;
+    st->rdev = in->rdev;
+    st->atime_sec = (s64)(in->atime / NSEC_PER_SEC);
+    st->atime_nsec = in->atime % NSEC_PER_SEC;
+    st->mtime_sec = (s64)(in->mtime / NSEC_PER_SEC);
+    st->mtime_nsec = in->mtime % NSEC_PER_SEC;
+    st->ctime_sec = (s64)(in->ctime / NSEC_PER_SEC);
+    st->ctime_nsec = in->ctime % NSEC_PER_SEC;
     vfs_unlock();
 }
 
@@ -742,6 +801,8 @@ static ssize_t vfs_file_read(struct file *f, void *buf, size_t count)
         return -EISDIR;
     vfs_lock();
     n = in->i_ops->read(in, f->f_pos, buf, count);
+    if (n > 0)
+        vfs_accessed(in);
     vfs_unlock();
     if (n > 0)
         f->f_pos += (u64)n;
@@ -769,14 +830,11 @@ static ssize_t vfs_file_write(struct file *f, const void *buf, size_t count)
 static int vfs_file_stat(struct file *f, struct kstat *st)
 {
     struct vfs_inode *in = vfs_file_inode(f);
-    int rc;
 
-    if (!in || !in->i_ops->getattr)
+    if (!in)
         return -EBADF;
-    vfs_lock();
-    rc = in->i_ops->getattr(in, st);
-    vfs_unlock();
-    return rc;
+    vfs_stat_inode(in, st);
+    return 0;
 }
 
 static int vfs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
@@ -788,6 +846,8 @@ static int vfs_file_readdir(struct file *f, struct kdirent *out, size_t cap)
         return -ENOTDIR;
     vfs_lock();
     rc = in->i_ops->readdir(in, &f->f_pos, out, cap);
+    if (rc > 0)
+        vfs_accessed(in);
     vfs_unlock();
     return rc;
 }
@@ -1221,28 +1281,39 @@ int vfs_truncate_path(const char *path, u64 size)
     return rc;
 }
 
-int vfs_setattr_inode(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
+int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr)
 {
     int rc = vfs_may_write(in);
 
-    if (rc < 0)
+    /* A request to change nothing does not even change the ctime. */
+    if (rc < 0 || !attr->valid)
         return rc;
-    if (!in->i_ops->setattr)
-        return -EACCES;
     vfs_lock();
-    rc = in->i_ops->setattr(in, mode, uid, gid);
+    if (attr->valid & VFS_ATTR_MODE)
+        in->mode = (in->mode & VFS_IFMT) | (attr->mode & 07777);
+    if (attr->valid & VFS_ATTR_UID)
+        in->uid = attr->uid;
+    if (attr->valid & VFS_ATTR_GID)
+        in->gid = attr->gid;
+    if (attr->valid & VFS_ATTR_ATIME)
+        in->atime = attr->atime;
+    if (attr->valid & VFS_ATTR_MTIME)
+        in->mtime = attr->mtime;
+    vfs_touch_ctime(in);
+    if (in->i_ops->store)
+        rc = in->i_ops->store(in);
     vfs_unlock();
     return rc;
 }
 
-int vfs_setattr_path(const char *path, u32 mode, u32 uid, u32 gid)
+int vfs_setattr_path(const char *path, const struct vfs_attr *attr)
 {
     struct vfs_dentry *d = NULL;
     int rc = vfs_path_lookup(path, vfs_task_cwd_base(), &d);
 
     if (rc < 0)
         return rc;
-    rc = vfs_setattr_inode(d->d_inode, mode, uid, gid);
+    rc = vfs_setattr_inode(d->d_inode, attr);
     vfs_dentry_put(d);
     return rc;
 }

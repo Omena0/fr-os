@@ -3,6 +3,7 @@
  */
 #include <types.h>
 #include <kstring.h>
+#include <ktime.h>
 #include <process.h>
 #include <vfs.h>
 #include <syscall.h>
@@ -49,10 +50,8 @@ long sc_stat(struct syscall_regs *r)
     vfs_dentry_put(base);
     if (rc < 0)
         return rc;
-    rc = d->d_inode->i_ops->getattr(d->d_inode, &st);
+    vfs_stat_inode(d->d_inode, &st);
     vfs_dentry_put(d);
-    if (rc < 0)
-        return rc;
     if (copy_to_user(arg1(r), &st, sizeof(st)) < 0)
         return -EFAULT;
     return 0;
@@ -75,10 +74,8 @@ long sc_lstat(struct syscall_regs *r)
     vfs_dentry_put(base);
     if (rc < 0)
         return rc;
-    rc = d->d_inode->i_ops->getattr(d->d_inode, &st);
+    vfs_stat_inode(d->d_inode, &st);
     vfs_dentry_put(d);
-    if (rc < 0)
-        return rc;
     if (copy_to_user(arg1(r), &st, sizeof(st)) < 0)
         return -EFAULT;
     return 0;
@@ -111,10 +108,8 @@ long sc_fstatat(struct syscall_regs *r)
     vfs_dentry_put(base);
     if (rc < 0)
         return rc;
-    rc = d->d_inode->i_ops->getattr(d->d_inode, &st);
+    vfs_stat_inode(d->d_inode, &st);
     vfs_dentry_put(d);
-    if (rc < 0)
-        return rc;
     if (copy_to_user(arg2(r), &st, sizeof(st)) < 0)
         return -EFAULT;
     return 0;
@@ -358,69 +353,126 @@ long sc_readlink(struct syscall_regs *r)
     return rc;
 }
 
-long sc_chmod(struct syscall_regs *r)
+static long setattr_path(u64 upath, const struct vfs_attr *attr)
 {
     char path[256];
-    u32 mode = (u32)arg1(r);
 
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
+    if (copy_string_from_user(path, upath, sizeof(path)) < 0)
         return -EFAULT;
-    return vfs_setattr_path(path, mode & 07777, 0xffffffffu, 0xffffffffu);
+    return vfs_setattr_path(path, attr);
 }
 
-/* fchmod(2)/fchown(2): setattr on an open descriptor's inode. The (u32)-1
- * sentinel means "leave unchanged", matching vfs_setattr_path. */
-long sc_fchmod(struct syscall_regs *r)
+static long setattr_fd(int fd, const struct vfs_attr *attr)
 {
-    struct task *t = caller();
-    int fd = (int)(s32)arg0(r);
-    u32 mode = (u32)arg1(r);
-    struct file *f;
-    struct vfs_inode *in;
-    long rc;
+    struct file *f = fd_get(caller(), fd);
+    long rc = -EINVAL;
 
-    f = fd_get(t, fd);
     if (!f)
         return -EBADF;
-    in = vfs_file_inode(f);
-    if (!vfs_file_is_fs(f))
-        rc = -EINVAL;
-    else
-        rc = vfs_setattr_inode(in, mode & 07777, (u32)-1, (u32)-1);
+    if (vfs_file_is_fs(f))
+        rc = vfs_setattr_inode(vfs_file_inode(f), attr);
     file_put(f);
     return rc;
 }
 
+/* An id of -1 stays as it is. */
+static struct vfs_attr owner_attr(u32 uid, u32 gid)
+{
+    return (struct vfs_attr){
+        .valid = (uid != (u32)-1 ? VFS_ATTR_UID : 0) |
+                 (gid != (u32)-1 ? VFS_ATTR_GID : 0),
+        .uid = uid,
+        .gid = gid,
+    };
+}
+
+long sc_chmod(struct syscall_regs *r)
+{
+    struct vfs_attr attr = { .valid = VFS_ATTR_MODE, .mode = (u32)arg1(r) };
+
+    return setattr_path(arg0(r), &attr);
+}
+
+long sc_fchmod(struct syscall_regs *r)
+{
+    struct vfs_attr attr = { .valid = VFS_ATTR_MODE, .mode = (u32)arg1(r) };
+
+    return setattr_fd((int)(s32)arg0(r), &attr);
+}
+
 long sc_chown(struct syscall_regs *r)
 {
-    char path[256];
-    u32 uid = (u32)arg1(r);
-    u32 gid = (u32)arg2(r);
+    struct vfs_attr attr = owner_attr((u32)arg1(r), (u32)arg2(r));
 
-    if (copy_string_from_user(path, arg0(r), sizeof(path)) < 0)
-        return -EFAULT;
-    return vfs_setattr_path(path, 0xffffffffu, uid, gid);
+    return setattr_path(arg0(r), &attr);
 }
 
 long sc_fchown(struct syscall_regs *r)
 {
-    struct task *t = caller();
-    int fd = (int)(s32)arg0(r);
-    u32 uid = (u32)arg1(r);
-    u32 gid = (u32)arg2(r);
-    struct file *f;
-    struct vfs_inode *in;
+    struct vfs_attr attr = owner_attr((u32)arg1(r), (u32)arg2(r));
+
+    return setattr_fd((int)(s32)arg0(r), &attr);
+}
+
+/* Read the two times of utimensat(2) into `attr`. */
+static long times_from_user(u64 utimes, struct vfs_attr *attr)
+{
+    struct timespec ts[2] = { { 0, UTIME_NOW }, { 0, UTIME_NOW } };
+    u64 now = ktime_realtime_ns();
+    u64 *to[2] = { &attr->atime, &attr->mtime };
+    static const u32 valid[2] = { VFS_ATTR_ATIME, VFS_ATTR_MTIME };
+
+    if (utimes && copy_from_user(ts, utimes, sizeof(ts)) < 0)
+        return -EFAULT;
+    for (int i = 0; i < 2; i++) {
+        if (ts[i].tv_nsec == UTIME_OMIT)
+            continue;
+        attr->valid |= valid[i];
+        if (ts[i].tv_nsec == UTIME_NOW) {
+            *to[i] = now;
+            continue;
+        }
+        if (ts[i].tv_nsec < 0 || ts[i].tv_nsec >= (long)NSEC_PER_SEC ||
+            ts[i].tv_sec < 0 || ts[i].tv_sec > UTIME_MAX_SEC)
+            return -EINVAL;
+        *to[i] = (u64)ts[i].tv_sec * NSEC_PER_SEC + (u64)ts[i].tv_nsec;
+    }
+    return 0;
+}
+
+/* utimensat(dirfd, path, times, flags). Without a path it is about the file
+ * `dirfd` itself, which is how futimens(3) works. */
+long sc_utimensat(struct syscall_regs *r)
+{
+    int dirfd = (int)(s32)arg0(r);
+    u32 flags = (u32)arg3(r);
+    struct vfs_attr attr = { 0 };
+    struct vfs_dentry *base, *d = NULL;
+    char path[256];
     long rc;
 
-    f = fd_get(t, fd);
-    if (!f)
-        return -EBADF;
-    in = vfs_file_inode(f);
-    if (!vfs_file_is_fs(f))
-        rc = -EINVAL;
-    else
-        rc = vfs_setattr_inode(in, (u32)-1, uid, gid);
-    file_put(f);
+    if (flags & ~AT_SYMLINK_NOFOLLOW)
+        return -EINVAL;
+    rc = times_from_user(arg2(r), &attr);
+    if (rc < 0)
+        return rc;
+    if (!arg1(r))
+        return flags ? -EINVAL : setattr_fd(dirfd, &attr);
+
+    if (copy_string_from_user(path, arg1(r), sizeof(path)) < 0)
+        return -EFAULT;
+    if (path[0] == '\0')
+        return -ENOENT;
+    rc = vfs_dirfd_base(dirfd, &base);
+    if (rc < 0)
+        return rc;
+    rc = flags & AT_SYMLINK_NOFOLLOW ? vfs_path_lookup_nofollow(path, base, &d)
+                                     : vfs_path_lookup(path, base, &d);
+    vfs_dentry_put(base);
+    if (rc < 0)
+        return rc;
+    rc = vfs_setattr_inode(d->d_inode, &attr);
+    vfs_dentry_put(d);
     return rc;
 }
 

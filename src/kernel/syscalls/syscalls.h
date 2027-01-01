@@ -120,6 +120,7 @@ long sc_chmod(struct syscall_regs *r);
 long sc_fchmod(struct syscall_regs *r);
 long sc_chown(struct syscall_regs *r);
 long sc_fchown(struct syscall_regs *r);
+long sc_utimensat(struct syscall_regs *r);
 long sc_truncate(struct syscall_regs *r);
 long sc_ftruncate(struct syscall_regs *r);
 

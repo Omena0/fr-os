@@ -86,8 +86,9 @@ struct inode_ops {
     ssize_t (*write)(struct vfs_inode *in, u64 off, const void *buf,
                      size_t len);
     int (*truncate)(struct vfs_inode *in, u64 size);
-    int (*setattr)(struct vfs_inode *in, u32 mode, u32 uid, u32 gid);
-    int (*getattr)(struct vfs_inode *in, struct kstat *st);
+    /* Store the inode: the VFS has changed its mode, owner or times. NULL means
+     * there is no storage behind it. */
+    int (*store)(struct vfs_inode *in);
     int (*readdir)(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
                    size_t cap);
     int (*fsync)(struct vfs_inode *in);   /* make past writes durable */
@@ -103,7 +104,8 @@ struct vfs_inode {
     u32 gid;
     u64 size;
     u64 blocks;
-    u64 atime, mtime, ctime;
+    u64 atime, mtime, ctime;   /* ns since 1970; see vfs_touch() */
+    u32 rdev;                  /* device number, of a device */
     struct vfs_super *i_sb;
     const struct inode_ops *i_ops;
     const struct file_ops *i_fops;
@@ -111,6 +113,21 @@ struct vfs_inode {
     refcount_t i_refs;
     struct list_head i_sb_list;   /* on the superblock's inode list */
 };
+
+/* Changes to an inode's metadata. `valid` says which fields count. */
+struct vfs_attr {
+    u32 valid;
+    u32 mode;          /* permission bits */
+    u32 uid;
+    u32 gid;
+    u64 atime;
+    u64 mtime;
+};
+#define VFS_ATTR_MODE  0x01u
+#define VFS_ATTR_UID   0x02u
+#define VFS_ATTR_GID   0x04u
+#define VFS_ATTR_ATIME 0x08u
+#define VFS_ATTR_MTIME 0x10u
 
 struct vfs_dentry {
     char d_name[VFS_NAME_MAX + 1];
@@ -220,8 +237,18 @@ int vfs_fsync_inode(struct vfs_inode *in);
 void vfs_sync(void);
 int vfs_truncate_inode(struct vfs_inode *in, u64 size);
 int vfs_truncate_path(const char *path, u64 size);
-int vfs_setattr_inode(struct vfs_inode *in, u32 mode, u32 uid, u32 gid);
-int vfs_setattr_path(const char *path, u32 mode, u32 uid, u32 gid);
+int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr);
+int vfs_setattr_path(const char *path, const struct vfs_attr *attr);
+void vfs_stat_inode(struct vfs_inode *in, struct kstat *st);
+
+/*
+ * Set the times to now, in memory. A driver calls these before it stores an inode:
+ * vfs_touch() when the contents have changed, or the names in a directory, and
+ * vfs_touch_ctime() when only the inode itself has, such as its link count. The VFS
+ * takes care of reads and of vfs_setattr_inode().
+ */
+void vfs_touch(struct vfs_inode *in);
+void vfs_touch_ctime(struct vfs_inode *in);
 int vfs_read_all_path(const char *path, void **buf, size_t *size);
 int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode);
 

@@ -9,6 +9,7 @@
 
 #include <sys/types.h>
 #include <stdint.h>
+#include <uapi/syscall.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,11 +25,15 @@ struct stat {
     uint64_t st_size;
     uint64_t st_blksize;
     uint64_t st_blocks;
-    int64_t  st_atime;
-    int64_t  st_mtime;
-    int64_t  st_ctime;
+    struct timespec st_atim;    /* last read */
+    struct timespec st_mtim;    /* last change of the contents */
+    struct timespec st_ctim;    /* last change of the contents or the metadata */
     dev_t    st_rdev;       /* device number of a device: uapi/device.h */
 };
+
+#define st_atime st_atim.tv_sec
+#define st_mtime st_mtim.tv_sec
+#define st_ctime st_ctim.tv_sec
 
 #define S_IFMT   0170000
 #define S_IFDIR  0040000
@@ -53,6 +58,11 @@ int chmod(const char *path, mode_t mode);
 int chown(const char *path, uid_t owner, gid_t group);
 int fchmod(int fd, mode_t mode);
 int fchown(int fd, uid_t owner, gid_t group);
+
+/* times[0] is the access time and times[1] the modification time; NULL sets both to
+ * now. tv_nsec can be UTIME_NOW or UTIME_OMIT. */
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
+int futimens(int fd, const struct timespec times[2]);
 int mknod(const char *path, mode_t mode, dev_t dev);
 
 #ifdef __cplusplus

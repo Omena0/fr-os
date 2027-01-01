@@ -165,7 +165,7 @@ void ktime_init(void)
     pit_base_ns = sched_now_ns();
 
     if (rtc_unix_seconds(&unix_seconds)) {
-        realtime_base_ns = unix_seconds * 1000000000ull;
+        realtime_base_ns = unix_seconds * NSEC_PER_SEC;
         rtc_valid = true;
     }
 
@@ -221,8 +221,6 @@ u64 clock_to_mono(int clock, u64 ns)
     return ns > base ? ns - base : 0;
 }
 
-#define NSEC_PER_SEC 1000000000ull
-
 u64 ktime_deadline(u64 ns)
 {
     u64 now = ktime_mono_ns();
@@ -237,7 +235,7 @@ static u64 seconds_to_ns(u64 sec, u64 ns)
 
 bool timespec_to_ns(const struct timespec *ts, u64 *ns)
 {
-    if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000)
+    if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= (s64)NSEC_PER_SEC)
         return false;
     *ns = seconds_to_ns((u64)ts->tv_sec, (u64)ts->tv_nsec);
     return true;

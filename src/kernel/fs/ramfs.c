@@ -15,10 +15,12 @@
 #include <kstring.h>
 #include <sched.h>
 #include <process.h>
+#include <pmm.h>
 #include <uapi/errno.h>
 
 #define RAMFS_MAGIC   0x53464152u      /* "RAFS" */
 #define RAMFS_MAXENT  64
+#define RAMFS_MAX_SIZE ((u64)PAGE_SIZE << BUDDY_MAX_ORDER)   /* one allocation */
 
 struct ramfs_dir {
     u32 count;
@@ -166,6 +168,8 @@ static int ramfs_add_entry(struct vfs_inode *dir, const char *name,
     child->nlink++;
     if (ramfs_is_dir(child))
         dir->nlink++;                /* the child's ".." */
+    vfs_touch(dir);
+    vfs_touch_ctime(child);
     return 0;
 }
 
@@ -267,6 +271,8 @@ static void ramfs_del_entry(struct vfs_inode *dir, const char *name)
         child->nlink--;
         if (ramfs_is_dir(child))
             dir->nlink--;
+        vfs_touch(dir);
+        vfs_touch_ctime(child);
         vfs_inode_put(child);
         return;
     }
@@ -340,13 +346,15 @@ static ssize_t ramfs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
     return (ssize_t)len;
 }
 
-/* Grow the file buffer so [off, off+len) is writable; returns 0 or -ENOMEM. */
+/* Grow the file buffer so [off, off+len) is writable. */
 static int ramfs_grow(struct ramfs_file *f, u64 off, size_t len)
 {
     u64 need = off + len;
     size_t newcap;
     u8 *nd;
 
+    if (off > RAMFS_MAX_SIZE || need > RAMFS_MAX_SIZE)
+        return -EFBIG;
     if (need <= f->capacity)
         return 0;
     newcap = f->capacity ? f->capacity * 2 : 64;
@@ -369,16 +377,18 @@ static ssize_t ramfs_write(struct vfs_inode *in, u64 off, const void *buf,
                            size_t len)
 {
     struct ramfs_file *f = ramfs_file(in);
+    int rc;
 
     if (!f || (in->mode & VFS_IFMT) != VFS_IFREG)
         return -EISDIR;
-    if (ramfs_grow(f, off, len) < 0)
-        return -ENOMEM;
+    rc = ramfs_grow(f, off, len);
+    if (rc < 0)
+        return rc;
     memcpy(f->data + (size_t)off, buf, len);
     if (off + len > in->size)
         in->size = off + len;
     in->blocks = (in->size + 511) / 512;
-    in->mtime = in->ctime = 0;
+    vfs_touch(in);
     return (ssize_t)len;
 }
 
@@ -391,30 +401,17 @@ static int ramfs_truncate(struct vfs_inode *in, u64 size)
         return -EISDIR;
     oldcap = f->capacity;
     if (size > oldcap) {
-        if (ramfs_grow(f, size, 0) < 0)
-            return -ENOMEM;
+        int rc = ramfs_grow(f, size, 0);
+
+        if (rc < 0)
+            return rc;
         /* ramfs_grow already zeroed the new tail up to capacity. */
     }
     if (size < oldcap)
         memset(f->data + size, 0, oldcap - size);
     in->size = size;
     in->blocks = (size + 511) / 512;
-    return 0;
-}
-
-static int ramfs_getattr(struct vfs_inode *in, struct kstat *st)
-{
-    if (!in)
-        return -EBADF;
-    memset(st, 0, sizeof(*st));
-    st->size = in->size;
-    st->blksize = 4096;
-    st->blocks = in->blocks;
-    st->ino = in->ino;
-    st->mode = in->mode;
-    st->nlink = in->nlink;
-    st->uid = in->uid;
-    st->gid = in->gid;
+    vfs_touch(in);
     return 0;
 }
 
@@ -468,18 +465,6 @@ static int ramfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
     return 0;
 }
 
-static int ramfs_setattr(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
-{
-    /* (u32)-1 means "leave unchanged" for each field. */
-    if (uid != (u32)-1)
-        in->uid = uid;
-    if (gid != (u32)-1)
-        in->gid = gid;
-    if (mode != (u32)-1)
-        in->mode = (in->mode & VFS_IFMT) | (mode & 07777);
-    return 0;
-}
-
 static const struct inode_ops ramfs_inode_ops = {
     .lookup   = ramfs_lookup,
     .create   = ramfs_create,
@@ -493,8 +478,6 @@ static const struct inode_ops ramfs_inode_ops = {
     .read     = ramfs_read,
     .write    = ramfs_write,
     .truncate = ramfs_truncate,
-    .getattr  = ramfs_getattr,
-    .setattr  = ramfs_setattr,
     .readdir  = ramfs_readdir,
     .iput     = ramfs_iput,
 };

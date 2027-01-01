@@ -45,7 +45,7 @@ Return value: non-negative = success; negative = `-errno` (e.g., `-ENOENT = -2`)
 |---|---|---|
 | [process-syscalls.md](process-syscalls.md) | Process management | 0–17 |
 | [memory-syscalls.md](memory-syscalls.md) | Memory management | 32–38 |
-| [file-syscalls.md](file-syscalls.md) | Filesystem | 64–91 |
+| [file-syscalls.md](file-syscalls.md) | Filesystem | 64–127 |
 | [ipc-syscalls.md](ipc-syscalls.md) | IPC and signals | 128–139 |
 | [socket-syscalls.md](socket-syscalls.md) | Networking | 160–170 |
 | [scheduling-syscalls.md](scheduling-syscalls.md) | Scheduler control | 180–194 |

@@ -13,7 +13,6 @@
 - Added `TIOCSWINSZ`, which sends `SIGWINCH`, and `FIONREAD`, `TIOCSCTTY`, `TIOCNOTTY`, `tcflush`, `tcflow`, `tcdrain`, `tcgetsid`, `cfsetospeed` and its companions.
 - `isatty` looks at the descriptor. It used to say yes to 0, 1 and 2 only, whatever they were.
 - A backspace moves the cursor and no longer erases the character on the screen.
-
 - Pseudo-terminals: `/dev/ptmx` and `/dev/pts/N`, with `posix_openpt`, `openpty`, `forkpty`, `login_tty`, `ptsname`, `ttyname` and `ctermid`.
 
 ### Devices
@@ -23,6 +22,9 @@
 
 ### Files
 
+- Files have access, modification and change times with nanoseconds, and keep them on disk. Packed files have the time of their source file.
+- Added `utimensat`, `futimens`, `utimes` and `utime`. `touch` updates a file that exists.
+- Writing to a huge offset in `/tmp` fails with `EFBIG`. It used to hang the system.
 - A disk that is slow to write no longer causes input/output errors. The limit was a few seconds.
 
 ### Processes

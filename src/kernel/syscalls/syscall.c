@@ -127,6 +127,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_sync] = sc_sync,
     [SYS_epoll_pwait] = sc_epoll_pwait,
     [SYS_pselect] = sc_pselect,
+    [SYS_utimensat] = sc_utimensat,
     [SYS_pipe] = sc_pipe,
     [SYS_pipe2] = sc_pipe2,
     [SYS_futex] = sc_futex,

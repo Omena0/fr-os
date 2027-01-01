@@ -100,6 +100,12 @@
 #define AT_REMOVEDIR        0x0200u
 #define AT_EMPTY_PATH       0x1000u
 
+/* tv_nsec for utimensat: the current time, and no change. */
+#define UTIME_NOW     ((1L << 30) - 1)
+#define UTIME_OMIT    ((1L << 30) - 2)
+/* The latest time a file can have, in 2106. */
+#define UTIME_MAX_SEC 0xffffffffL
+
 /* Files. */
 #define SYS_open         64u
 #define SYS_close        65u
@@ -159,6 +165,7 @@
 #define SYS_sync         113u
 #define SYS_epoll_pwait  114u
 #define SYS_pselect      115u
+#define SYS_utimensat    116u
 
 /* access(2) mode bits. */
 #define F_OK    0

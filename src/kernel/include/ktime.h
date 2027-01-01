@@ -19,6 +19,8 @@
 #include <types.h>
 #include <uapi/syscall.h>
 
+#define NSEC_PER_SEC 1000000000ull
+
 /* Capture the RTC and the clocksource origin. Call once, after the timer is
  * running and before user space needs the time. */
 void ktime_init(void);

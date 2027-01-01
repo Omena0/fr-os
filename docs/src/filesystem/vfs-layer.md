@@ -96,10 +96,14 @@ struct inode_ops {
     int (*rmdir)(struct inode *dir, const char *name);
     int (*rename)(struct inode *old_dir, const char *old_name,
                   struct inode *new_dir, const char *new_name);
-    int (*getattr)(struct inode *inode, struct stat *stat);
-    int (*setattr)(struct inode *inode, struct iattr *attr);
+    int (*store)(struct inode *inode);  // write the metadata; NULL without storage
 };
 ```
+
+Metadata belongs to the VFS: it answers `stat` from the inode and changes the mode, the
+owner and the times there, then calls `store`. A driver calls `vfs_touch()` before it
+stores an inode whose contents it has changed, and `vfs_touch_ctime()` when only the inode
+itself has changed, for example its link count.
 
 ### `struct file_ops`
 

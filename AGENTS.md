@@ -32,8 +32,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `changelog.md` lists the changes in each version. See "Versions and releases".
 - `docs/src/` holds the design docs (published by `.github/workflows/pages.yml`).
   The spec asks for documentation under `docs/`.
-- **Known doc error:** the syscall numbers in `docs/src/syscalls/*.md` do not
-  match `src/include/uapi/syscall.h`. The header is what the kernel dispatches.
+- **Known doc error:** except in `file-syscalls.md`, the syscall numbers in
+  `docs/src/syscalls/*.md` do not match `src/include/uapi/syscall.h`. The header is what the kernel dispatches.
   Trust the header and fix the doc when you touch it.
 
 ## Repo map

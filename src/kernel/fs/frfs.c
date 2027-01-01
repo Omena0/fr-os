@@ -71,11 +71,16 @@ struct frfs_disk_inode {
     u32 gid;
     u64 size;
     u64 blocks;          /* 512-byte units, indirect block included */
-    u32 mtime;
+    u32 mtime;           /* seconds since 1970, until 2106 */
     u32 flags;
     u32 direct[FRFS_NDIRECT];
     u32 indirect;
-    u32 reserved[10];
+    u32 atime;
+    u32 ctime;
+    u32 atime_nsec;
+    u32 mtime_nsec;
+    u32 ctime_nsec;
+    u32 reserved[5];
 } __attribute__((packed));
 
 _Static_assert(sizeof(struct frfs_disk_inode) == 128, "FrFS inode is 128 bytes");
@@ -161,9 +166,10 @@ static bool frfs_is_dir(const struct vfs_inode *in)
     return (in->mode & VFS_IFMT) == VFS_IFDIR;
 }
 
-static void frfs_touch(struct vfs_inode *in)
+/* A time on the disk is in two halves. */
+static u64 frfs_time(u32 sec, u32 nsec)
 {
-    in->mtime = ktime_realtime_ns() / 1000000000ULL;
+    return sec * NSEC_PER_SEC + nsec;
 }
 
 /* ----------------------------------------------------------------- blocks -- */
@@ -347,7 +353,12 @@ static int frfs_store_inode(struct vfs_inode *in)
     di->gid = in->gid;
     di->size = in->size;
     di->blocks = in->blocks;
-    di->mtime = (u32)in->mtime;
+    di->atime = (u32)(in->atime / NSEC_PER_SEC);
+    di->atime_nsec = (u32)(in->atime % NSEC_PER_SEC);
+    di->mtime = (u32)(in->mtime / NSEC_PER_SEC);
+    di->mtime_nsec = (u32)(in->mtime % NSEC_PER_SEC);
+    di->ctime = (u32)(in->ctime / NSEC_PER_SEC);
+    di->ctime_nsec = (u32)(in->ctime % NSEC_PER_SEC);
     di->flags = fi->flags;
     memcpy(di->direct, fi->direct, sizeof(fi->direct));
     di->indirect = fi->indirect;
@@ -401,7 +412,9 @@ static int frfs_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out)
     in->gid = di->gid;
     in->size = di->size;
     in->blocks = di->blocks;
-    in->mtime = di->mtime;
+    in->atime = frfs_time(di->atime, di->atime_nsec);
+    in->mtime = frfs_time(di->mtime, di->mtime_nsec);
+    in->ctime = frfs_time(di->ctime, di->ctime_nsec);
     fi = frfs_i(in);
     fi->flags = di->flags;
     memcpy(fi->direct, di->direct, sizeof(fi->direct));
@@ -431,7 +444,6 @@ static int frfs_alloc_inode(struct vfs_super *sb, u32 mode,
         return -ENOMEM;
     }
     in->mode = mode;
-    frfs_touch(in);
     rc = frfs_bitmap_store(vol, &vol->inodes);
     if (rc < 0) {
         vfs_inode_put(in);
@@ -630,7 +642,7 @@ static ssize_t frfs_write_data(struct vfs_inode *in, u64 off, const void *buf,
 
     if (off + done > in->size && done)
         in->size = off + done;
-    frfs_touch(in);
+    vfs_touch(in);
     src = frfs_store_inode(in);
     if (src < 0)
         return src;
@@ -732,7 +744,7 @@ static int frfs_dir_add(struct vfs_inode *dir, const char *name, u32 ino,
     bool fresh;
     int rc;
 
-    frfs_touch(dir);
+    vfs_touch(dir);
     for (u32 index = 0; index < blocks; index++) {
         u8 *data;
 
@@ -790,7 +802,7 @@ static int frfs_dir_remove(struct vfs_inode *dir, const char *name)
     rc = frfs_store(frfs_vol(dir), FRFS_DIR);
     if (rc < 0)
         return rc;
-    frfs_touch(dir);
+    vfs_touch(dir);
     return frfs_store_inode(dir);
 }
 
@@ -805,7 +817,11 @@ static int frfs_dir_replace(struct vfs_inode *dir, const char *name, u32 ino,
         return rc;
     slot.de->ino = ino;
     slot.de->type = type;
-    return frfs_store(frfs_vol(dir), FRFS_DIR);
+    rc = frfs_store(frfs_vol(dir), FRFS_DIR);
+    if (rc < 0)
+        return rc;
+    vfs_touch(dir);
+    return frfs_store_inode(dir);
 }
 
 /* 1 if the directory holds only "." and "..", 0 if not, or -errno. */
@@ -863,6 +879,7 @@ static int frfs_drop_name(struct vfs_inode *dir, struct vfs_inode *in)
     } else if (in->nlink) {
         in->nlink--;
     }
+    vfs_touch_ctime(in);
     return rc < 0 ? rc : frfs_store_inode(in);
 }
 
@@ -965,6 +982,7 @@ static int frfs_link(struct vfs_inode *dir, const char *name,
     if (target->nlink >= 0xffff)
         return -EMLINK;
     target->nlink++;
+    vfs_touch_ctime(target);
     rc = frfs_store_inode(target);
     if (rc == 0)
         rc = frfs_dir_add(dir, name, target->ino, frfs_type_of(target));
@@ -1045,6 +1063,9 @@ static int frfs_rename(struct vfs_inode *odir, const char *oname,
             goto out;
     }
     rc = frfs_dir_remove(odir, oname);
+    vfs_touch_ctime(in);
+    if (rc == 0)
+        rc = frfs_store_inode(in);
     if (rc == 0)
         rc = frfs_commit(frfs_vol(odir));
 out:
@@ -1108,39 +1129,9 @@ static int frfs_truncate(struct vfs_inode *in, u64 size)
             return rc;
     }
     in->size = size;
-    frfs_touch(in);
+    vfs_touch(in);
     rc = frfs_store_inode(in);
     return rc < 0 ? rc : frfs_commit(frfs_vol(in));
-}
-
-static int frfs_setattr(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
-{
-    int rc;
-
-    if (mode != (u32)-1)
-        in->mode = (in->mode & VFS_IFMT) | (mode & 07777);
-    if (uid != (u32)-1)
-        in->uid = uid;
-    if (gid != (u32)-1)
-        in->gid = gid;
-    rc = frfs_store_inode(in);
-    return rc < 0 ? rc : frfs_commit(frfs_vol(in));
-}
-
-static int frfs_getattr(struct vfs_inode *in, struct kstat *st)
-{
-    memset(st, 0, sizeof(*st));
-    st->size = in->size;
-    st->blksize = FRFS_BLOCK_SIZE;
-    st->blocks = in->blocks;
-    st->ino = in->ino;
-    st->mode = in->mode;
-    st->nlink = in->nlink;
-    st->uid = in->uid;
-    st->gid = in->gid;
-    /* One timestamp is stored; report it for all three. */
-    st->atime_sec = st->mtime_sec = st->ctime_sec = (s64)in->mtime;
-    return 0;
 }
 
 /* The cookie is a byte offset. Entries can be folded away between two calls,
@@ -1233,8 +1224,7 @@ static const struct inode_ops frfs_inode_ops = {
     .read     = frfs_read,
     .write    = frfs_write,
     .truncate = frfs_truncate,
-    .setattr  = frfs_setattr,
-    .getattr  = frfs_getattr,
+    .store    = frfs_store_inode,
     .readdir  = frfs_readdir,
     .fsync    = frfs_fsync,
     .iput     = frfs_iput,

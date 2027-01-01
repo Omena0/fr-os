@@ -20,7 +20,6 @@ enum { DT_CHR = 2, DT_DIR = 4 };
 struct devfs_node {
     char name[32];
     struct vfs_inode *inode;
-    u32 rdev;
     devfs_open_fn open;
     void *data;
     struct list_head sibling;
@@ -74,31 +73,6 @@ static int devfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
     return 0;
 }
 
-static int devfs_getattr(struct vfs_inode *in, struct kstat *st)
-{
-    memset(st, 0, sizeof(*st));
-    st->blksize = PAGE_SIZE;
-    st->ino = in->ino;
-    st->mode = in->mode;
-    st->nlink = in->nlink;
-    st->uid = in->uid;
-    st->gid = in->gid;
-    st->rdev = node_of(in)->rdev;
-    return 0;
-}
-
-static int devfs_setattr(struct vfs_inode *in, u32 mode, u32 uid, u32 gid)
-{
-    /* (u32)-1 means "leave unchanged" for each field. */
-    if (uid != (u32)-1)
-        in->uid = uid;
-    if (gid != (u32)-1)
-        in->gid = gid;
-    if (mode != (u32)-1)
-        in->mode = (in->mode & VFS_IFMT) | (mode & 07777);
-    return 0;
-}
-
 static int devfs_open(struct vfs_inode *in, u32 flags, struct file **out)
 {
     struct devfs_node *node = node_of(in);
@@ -114,15 +88,11 @@ static void devfs_iput(struct vfs_inode *in)
 static const struct inode_ops devfs_dir_ops = {
     .lookup = devfs_lookup,
     .readdir = devfs_readdir,
-    .getattr = devfs_getattr,
-    .setattr = devfs_setattr,
     .iput = devfs_iput,
 };
 
 static const struct inode_ops devfs_device_ops = {
     .open = devfs_open,
-    .getattr = devfs_getattr,
-    .setattr = devfs_setattr,
     .iput = devfs_iput,
 };
 
@@ -170,7 +140,7 @@ struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
     node = node_create(dir ? dir : devfs_root, name, VFS_IFCHR | perm,
                        &devfs_device_ops);
     if (node) {
-        node->rdev = rdev;
+        node->inode->rdev = rdev;
         node->open = open;
         node->data = data;
     }

@@ -9,6 +9,8 @@
 #include <sys/syscall.h>
 #include <uapi/syscall.h>
 #include <errno.h>
+#include <sys/time.h>
+#include <utime.h>
 #include <string.h>
 
 extern int sys_stat(const char *path, struct kstat *st);
@@ -22,6 +24,8 @@ extern int sys_chmod(const char *path, unsigned int mode);
 extern int sys_fchmod(int fd, unsigned int mode);
 extern int sys_chown(const char *path, int uid, int gid);
 extern int sys_fchown(int fd, int uid, int gid);
+extern int sys_utimensat(int dirfd, const char *path,
+                         const struct timespec *times, int flags);
 
 static int from_kstat(const struct kstat *k, struct stat *st)
 {
@@ -34,9 +38,9 @@ static int from_kstat(const struct kstat *k, struct stat *st)
     st->st_size = k->size;
     st->st_blksize = k->blksize;
     st->st_blocks = k->blocks;
-    st->st_atime = k->atime_sec;
-    st->st_mtime = k->mtime_sec;
-    st->st_ctime = k->ctime_sec;
+    st->st_atim = (struct timespec){ k->atime_sec, (long)k->atime_nsec };
+    st->st_mtim = (struct timespec){ k->mtime_sec, (long)k->mtime_nsec };
+    st->st_ctim = (struct timespec){ k->ctime_sec, (long)k->ctime_nsec };
     st->st_rdev = (dev_t)k->rdev;
     return 0;
 }
@@ -105,4 +109,40 @@ int chown(const char *path, uid_t owner, gid_t group)
 int fchown(int fd, uid_t owner, gid_t group)
 {
     return sys_fchown(fd, owner, group);
+}
+
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)
+{
+    if (!path) {
+        errno = EFAULT;     /* the kernel would take it for futimens() */
+        return -1;
+    }
+    return sys_utimensat(dirfd, path, times, flags);
+}
+
+int futimens(int fd, const struct timespec times[2])
+{
+    return sys_utimensat(fd, NULL, times, 0);
+}
+
+int utimes(const char *path, const struct timeval times[2])
+{
+    struct timespec ts[2];
+
+    if (!times)
+        return utimensat(AT_FDCWD, path, NULL, 0);
+    for (int i = 0; i < 2; i++)
+        ts[i] = (struct timespec){ times[i].tv_sec, times[i].tv_usec * 1000L };
+    return utimensat(AT_FDCWD, path, ts, 0);
+}
+
+int utime(const char *path, const struct utimbuf *times)
+{
+    struct timespec ts[2];
+
+    if (!times)
+        return utimensat(AT_FDCWD, path, NULL, 0);
+    ts[0] = (struct timespec){ times->actime, 0 };
+    ts[1] = (struct timespec){ times->modtime, 0 };
+    return utimensat(AT_FDCWD, path, ts, 0);
 }
