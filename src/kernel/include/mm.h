@@ -56,6 +56,9 @@ struct address_space {
     virt_addr_t start_data, end_data;
     virt_addr_t start_brk, brk;
     virt_addr_t stack_top;
+    virt_addr_t arg_start, arg_end;     /* the strings that execve() was given */
+    virt_addr_t env_start, env_end;
+    struct file *exe;           /* the program, or NULL if it was not in a file */
     virt_addr_t mmap_base;      /* mmap uses addresses from here */
     virt_addr_t mmap_next;      /* and looks for a place from here on first */
 
@@ -71,6 +74,15 @@ void mm_put(struct address_space *mm);
 
 /* A copy for a new process. Pages are shared until one of the two writes to them. */
 struct address_space *mm_fork(struct address_space *mm);
+
+/* How much is mapped, in pages. */
+struct mm_usage {
+    u64 mapped;
+    u64 resident;               /* what is in memory */
+    u64 shared;                 /* of that, in shared mappings */
+    u64 code;                   /* mapped, and executable */
+};
+void mm_get_usage(struct address_space *mm, struct mm_usage *out);
 
 /* The area with `addr`, or NULL. The caller holds mm->lock. */
 struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr);
@@ -136,6 +148,7 @@ bool user_range_ok(struct address_space *mm, u64 addr, size_t len);
 long copy_from_user(void *dst, u64 src, size_t n);
 long copy_to_user(u64 dst, const void *src, size_t n);
 long copy_to_mm(struct address_space *mm, u64 dst, const void *src, size_t n);
+long copy_from_mm(struct address_space *mm, void *dst, u64 src, size_t n);
 
 /* Returns the length of the string, -EFAULT, or -ENAMETOOLONG if it has no end within
  * `max` bytes. Then `dst` has what fits. */

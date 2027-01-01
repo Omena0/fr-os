@@ -499,6 +499,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_file_data.c \
 		 tests/runtime/kernel/test_file_maps.c \
 		 tests/runtime/kernel/test_names.c \
+		 tests/runtime/kernel/test_procfs.c \
 		 tests/runtime/kernel/test_tty.c \
 		 tests/runtime/kernel/test_pty.c \
 		 tests/runtime/kernel/test_signals.c \

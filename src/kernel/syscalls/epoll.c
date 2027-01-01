@@ -285,6 +285,7 @@ static int epoll_release(struct file *f)
 }
 
 static const struct file_ops epoll_ops = {
+    .name = "eventpoll",
     .poll = epoll_poll_op,
     .release = epoll_release,
 };

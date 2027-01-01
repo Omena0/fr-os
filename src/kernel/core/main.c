@@ -16,6 +16,7 @@
  */
 
 #include <boot.h>
+#include <cmdline.h>
 #include <gdt.h>
 #include <version.h>
 
@@ -25,6 +26,7 @@
 #include <block.h>
 #include <p9_channel.h>
 #include <pci.h>
+#include <procfs.h>
 #include <vfs.h>
 #include <fw_cfg.h>
 #include <drivers/ps2kbd.h>
@@ -103,6 +105,11 @@ static void kmain_report_framebuffer(void);
  * Called from kmain.S with RDI holding the physical address of the bootinfo
  * structure stage2 filled in. Nothing else in the register file is meaningful.
  */
+const char *boot_cmdline(void)
+{
+    return boot.cmdline;
+}
+
 const char *get_init_cmdline(void)
 {
     return init_cmdline;
@@ -443,11 +450,13 @@ void kmain(uint64_t bootinfo_phys)
      * already be there, because ext4 and frfs look for a volume on them.
      * 9p has the directories that the host shares.
      */
+    vfs_init();
     vfs_init_9p();
     vfs_init_ext4();
     vfs_init_frfs();
     vfs_init_ramfs();
     vfs_init_devfs();
+    vfs_init_proc();
     mem_devices_init();
     tty_devices_init();
     block_nodes_init();

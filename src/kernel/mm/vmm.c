@@ -518,6 +518,7 @@ struct range_walk {
     phys_addr_t other;          /* where vmm_share_range() and vmm_move_range() go */
     virt_addr_t to;
     uint32_t prot;
+    u64 count;
     int error;                  /* stop, because of this */
 };
 
@@ -598,6 +599,23 @@ void vmm_protect_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end, uint
     };
 
     change_range(&walk);
+}
+
+static int count_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)
+{
+    (void)pte, (void)virt;
+    walk->count++;
+    return 0;
+}
+
+u64 vmm_count_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
+{
+    struct range_walk walk = {
+        .pgd = pgd, .start = start, .end = end, .change = count_entry,
+    };
+
+    change_range(&walk);
+    return walk.count;
 }
 
 /* The entry of `virt`, with the tables above it. NULL if there is no memory for them. */

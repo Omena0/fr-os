@@ -89,6 +89,11 @@ static int vfs_expand_link(struct vfs_inode *link, const char *rest, char **out)
     return 0;
 }
 
+static int jump(struct vfs_inode *link, struct vfs_path *out)
+{
+    return link->i_ops->follow ? link->i_ops->follow(link, out) : -EOPNOTSUPP;
+}
+
 /* Take the next component off *path. Returns its length, 0 at the end, or an error. */
 static int next_name(const char **path, char name[VFS_NAME_MAX + 1])
 {
@@ -145,8 +150,18 @@ int vfs_walk(const struct vfs_path *base, const char *path, bool follow_final,
         if ((next.dentry->d_inode->mode & VFS_IFMT) == VFS_IFLNK && (*p || follow_final)) {
             char *buf = NULL;
 
-            rc = ++hops > VFS_SYMLINK_MAX
-                 ? -ELOOP : vfs_expand_link(next.dentry->d_inode, p, &buf);
+            struct vfs_path target;
+
+            rc = ++hops > VFS_SYMLINK_MAX ? -ELOOP
+                                          : jump(next.dentry->d_inode, &target);
+            if (rc == 0) {
+                vfs_path_put(&next);
+                vfs_path_put(&cur);
+                cur = target;
+                continue;
+            }
+            if (rc == -EOPNOTSUPP)
+                rc = vfs_expand_link(next.dentry->d_inode, p, &buf);
             vfs_path_put(&next);
             if (rc < 0)
                 break;
@@ -259,12 +274,15 @@ int vfs_d_path(const struct vfs_path *path, char *buf, size_t size)
 int vfs_set_cwd(const struct vfs_path *path)
 {
     struct task *t = current_task();
-    struct vfs_path old = t->cwd;
+    struct vfs_path old;
 
     if (!vfs_is_dir(path->dentry->d_inode))
         return -ENOTDIR;
+    vfs_lock();                 /* procfs may be looking at it */
+    old = t->cwd;
     t->cwd = vfs_path_get(path);
     vfs_path_put(&old);
+    vfs_unlock();
     return 0;
 }
 

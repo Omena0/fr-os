@@ -25,6 +25,7 @@
 #include <list.h>
 #include <pagecache.h>
 #include <spinlock.h>
+#include <textbuf.h>
 #include <process.h>
 #include <vfs_path.h>
 #include <uapi/mount.h>
@@ -98,6 +99,9 @@ struct inode_ops {
     int (*link)(struct vfs_inode *dir, const char *name,
                 struct vfs_inode *target);
     ssize_t (*readlink)(struct vfs_inode *in, char *buf, size_t cap);
+    /* Optional: where a link leads, with a reference, if its text is not what counts.
+     * -EOPNOTSUPP means that it is. */
+    int (*follow)(struct vfs_inode *in, struct vfs_path *out);
     ssize_t (*read)(struct vfs_inode *in, u64 off, void *buf, size_t len);
     ssize_t (*write)(struct vfs_inode *in, u64 off, const void *buf,
                      size_t len);
@@ -243,7 +247,8 @@ struct fs_type {
 };
 #define VFS_ON_DEVICE 0x0001u   /* needs a block device */
 
-/* Called early in main(); registers a filesystem driver. */
+/* Called early in main(): set up the caches, and then register the drivers. */
+void vfs_init(void);
 void vfs_init_ext4(void);
 void vfs_init_frfs(void);
 void vfs_init_ramfs(void);
@@ -258,6 +263,9 @@ int vfs_mount(const char *source, const char *target, const char *fstype, u32 fl
               const char *data);
 int vfs_umount(const char *target, u32 flags);
 int vfs_statfs(const struct vfs_path *path, struct statfs *out);
+/* The text of /proc/mounts and /proc/filesystems. Under vfs_lock(). */
+void vfs_show_mounts(struct textbuf *out);
+void vfs_show_types(struct textbuf *out);
 
 int vfs_mount_root(void);   /* a disk at /, RAM fs at /tmp, devices at /dev */
 void vfs_mount_shares(void);    /* what 9P servers offer, each at / and its tag */

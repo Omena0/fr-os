@@ -7,6 +7,7 @@
  */
 #include <devfs.h>
 #include <panic.h>
+#include <kprintf.h>
 #include <kstring.h>
 #include <list.h>
 #include <vfs.h>
@@ -169,6 +170,34 @@ void devfs_remove(struct devfs_node *node)
     node->inode->nlink = 0;             /* the dentry cache looks at this */
     vfs_inode_put(node->inode);
     vfs_unlock();
+}
+
+static struct devfs_node *find_device(struct devfs_node *dir, u32 rdev, u32 mode)
+{
+    struct devfs_node *node;
+
+    list_for_each_entry(node, &dir->children, sibling)
+        if (node->inode->rdev == rdev && !((node->inode->mode ^ mode) & VFS_IFMT))
+            return node;
+    return NULL;
+}
+
+bool devfs_path_of(u32 rdev, u32 mode, char *buf, size_t size)
+{
+    struct devfs_node *node = find_device(devfs_root, rdev, mode), *dir;
+
+    if (node) {
+        strlcpy(buf, node->name, size);
+        return true;
+    }
+    list_for_each_entry(dir, &devfs_root->children, sibling) {
+        node = find_device(dir, rdev, mode);
+        if (node) {
+            ksnprintf(buf, size, "%s/%s", dir->name, node->name);
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------- mounting ------ */

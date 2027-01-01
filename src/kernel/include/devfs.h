@@ -29,6 +29,10 @@ struct devfs_node *devfs_add_block(const char *name, u32 perm, u32 rdev,
                                    devfs_open_fn open, void *data);
 void devfs_remove(struct devfs_node *node);
 
+/* Find the device with this number, and the type in `mode` (VFS_IFCHR or VFS_IFBLK).
+ * Its path below /dev goes to `buf`. Under vfs_lock(). */
+bool devfs_path_of(u32 rdev, u32 mode, char *buf, size_t size);
+
 /* Register the filesystem and its empty root. Before any device is added. */
 void vfs_init_devfs(void);
 

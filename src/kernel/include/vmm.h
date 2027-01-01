@@ -177,6 +177,8 @@ void vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
 void vmm_protect_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end, uint32_t prot);
 /* Map the same pages in `to`. Neither of the two can write to them afterwards, so that the
  * first write is a page fault. -ENOMEM can leave a part done. */
+/* How many pages there are. */
+u64 vmm_count_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
 int vmm_share_range(phys_addr_t to, phys_addr_t from, virt_addr_t start, virt_addr_t end);
 /* The new range has to be empty. On -ENOMEM nothing has moved. */
 int vmm_move_range(phys_addr_t pgd, virt_addr_t from, virt_addr_t to, size_t size);

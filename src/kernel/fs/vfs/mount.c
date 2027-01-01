@@ -186,13 +186,16 @@ struct vfs_path vfs_path_get(const struct vfs_path *path)
 
 void vfs_path_put(struct vfs_path *path)
 {
+    struct vfs_path old;
+
     if (!path->dentry)
         return;
     vfs_lock();
-    vfs_dentry_put(path->dentry);
-    mount_put(path->mnt);
-    vfs_unlock();
+    old = *path;
     *path = (struct vfs_path){ 0 };
+    vfs_dentry_put(old.dentry);
+    mount_put(old.mnt);
+    vfs_unlock();
 }
 
 static void mount_attach(struct vfs_mount *m, const struct vfs_path *on)
@@ -505,6 +508,50 @@ int vfs_umount(const char *target, u32 flags)
 int vfs_may_write(const struct vfs_path *path)
 {
     return ((path->mnt->mnt_sb->s_flags | path->mnt->mnt_flags) & VFS_RDONLY) ? -EROFS : 0;
+}
+
+/* Blanks separate the columns, so those in a name are written as octal numbers. */
+static void show_column(struct textbuf *out, const char *text)
+{
+    for (; *text; text++) {
+        if (*text == ' ' || *text == '\t' || *text == '\n' || *text == '\\')
+            text_printf(out, "\\%03o", (unsigned)*text);
+        else
+            text_append(out, text, 1);
+    }
+    text_append(out, " ", 1);
+}
+
+/* As in fstab(5). A mount that no path leads to is left out. */
+void vfs_show_mounts(struct textbuf *out)
+{
+    static const struct {
+        u32 flag;
+        const char *name;
+    } options[] = {
+        { MS_NOSUID, ",nosuid" }, { MS_NODEV, ",nodev" }, { MS_NOEXEC, ",noexec" },
+        { MS_SYNCHRONOUS, ",sync" }, { MS_NOATIME, ",noatime" },
+        { MS_NODIRATIME, ",nodiratime" }, { MS_RELATIME, ",relatime" },
+    };
+    char *path = kmalloc(VFS_PATH_MAX);
+    struct vfs_mount *m;
+
+    out->failed |= !path;
+    list_for_each_entry(m, &vfs_mounts, mnt_list) {
+        const struct vfs_path root = { m, m->mnt_root };
+
+        if (!path || vfs_d_path(&root, path, VFS_PATH_MAX) < 0)
+            continue;
+        show_column(out, *m->mnt_source ? m->mnt_source : "none");
+        show_column(out, path);
+        show_column(out, m->mnt_sb->s_name);
+        text_printf(out, "%s", vfs_may_write(&root) < 0 ? "ro" : "rw");
+        for (size_t i = 0; i < ARRAY_SIZE(options); i++)
+            if (m->mnt_flags & options[i].flag)
+                text_printf(out, "%s", options[i].name);
+        text_printf(out, " 0 0\n");
+    }
+    kfree(path, VFS_PATH_MAX);
 }
 
 int vfs_statfs(const struct vfs_path *path, struct statfs *out)

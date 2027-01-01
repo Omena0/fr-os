@@ -27,6 +27,7 @@ struct task;
 struct poll_table;
 
 struct file_ops {
+    const char *name;       /* for /proc/<pid>/fd, if it is neither a file nor a device */
     ssize_t (*read)(struct file *f, void *buf, size_t count);
     ssize_t (*write)(struct file *f, const void *buf, size_t count);
     long (*ioctl)(struct file *f, unsigned long request, void *arg);
@@ -76,7 +77,11 @@ void file_put(struct file *f);
  * file_put(). CLONE_FILES shares the table object, not just its file entries. */
 struct fd_table *fd_table_create(void);
 void fd_table_get(struct fd_table *table);
-void fd_table_put(struct fd_table *table);
+void fd_table_put(struct fd_table *table);      /* NULL is allowed */
+/* Give a task another table, or none, and return the one it had. */
+struct fd_table *fd_table_swap(struct task *t, struct fd_table *table);
+/* fd_get() for a task that is not the running one. */
+struct file *fd_get_of(struct task *t, int fd);
 int fd_table_inherit(struct task *child, struct task *parent, bool share);
 int fd_install(struct task *t, struct file *f, u8 fd_flags);
 /* Open a descriptor of the current task on a new file. `flags` are the file's, and
@@ -238,7 +243,8 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
  * t->mm, which is now a different address space.
  */
 int exec_load_and_run(struct task *t, const void *image, size_t size,
-              const char *name, char *const argv[], char *const envp[]);
+              const char *name, char *const argv[], char *const envp[],
+              struct file *exe);   /* the file that it is from, or NULL */
 
 /* Set up the user-context registers for the first entry into ring 3. */
 __noreturn void process_enter_user(struct task *t, u64 entry, u64 sp);

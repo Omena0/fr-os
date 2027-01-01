@@ -7,11 +7,13 @@
  *   -r  the same as -o ro
  *   -B, -M  the same as -o bind and -o move
  *
- * With -o remount, the source can be left out.
+ * With -o remount, the source can be left out. Without arguments, mount lists what is
+ * mounted.
  */
 #include "util.h"
 #include <errno.h>
 #include <getopt.h>
+#include <mntent.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
@@ -83,6 +85,23 @@ static int mount_any(const char *source, const char *target)
     return -1;
 }
 
+static int list_mounts(const char *type)
+{
+    FILE *f = setmntent(MOUNTED, "r");
+    struct mntent *m;
+
+    if (!f) {
+        cu_perror("mount", MOUNTED);
+        return 1;
+    }
+    while ((m = getmntent(f)))
+        if (!type || !strcmp(type, m->mnt_type))
+            printf("%s on %s type %s (%s)\n", m->mnt_fsname, m->mnt_dir, m->mnt_type,
+                   m->mnt_opts);
+    endmntent(f);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *type = NULL, *source, *target;
@@ -104,6 +123,8 @@ int main(int argc, char **argv)
     }
     argc -= optind;
     argv += optind;
+    if (!argc && !flags)
+        return list_mounts(type);
     if (argc != 2 && !(argc == 1 && (flags & MS_REMOUNT))) {
         fprintf(stderr, "usage: mount [-rBM] [-t type] [-o options] source directory\n");
         return 1;

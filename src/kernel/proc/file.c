@@ -126,6 +126,16 @@ void fd_table_put(struct fd_table *table)
     kfree(table, sizeof(*table));
 }
 
+struct fd_table *fd_table_swap(struct task *t, struct fd_table *table)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    struct fd_table *old = t->fdtable;
+
+    t->fdtable = table;
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return old;
+}
+
 int fd_table_inherit(struct task *child, struct task *parent, bool share)
 {
     struct fd_table *source;
@@ -137,9 +147,7 @@ int fd_table_inherit(struct task *child, struct task *parent, bool share)
     source = parent->fdtable;
     if (share) {
         fd_table_get(source);
-        replacement = child->fdtable;
-        child->fdtable = source;
-        fd_table_put(replacement);
+        fd_table_put(fd_table_swap(child, source));
         return 0;
     }
 
@@ -163,9 +171,7 @@ int fd_table_inherit(struct task *child, struct task *parent, bool share)
         spinlock_unlock_irqrestore(&source->lock, flags);
     }
 
-    struct fd_table *old = child->fdtable;
-    child->fdtable = replacement;
-    fd_table_put(old);
+    fd_table_put(fd_table_swap(child, replacement));
     return 0;
 }
 
@@ -245,6 +251,26 @@ int fd_close(struct task *t, int fd)
 
     file_put(f);
     return 0;
+}
+
+struct file *fd_get_of(struct task *t, int fd)
+{
+    struct fd_table *table;
+    struct file *f = NULL;
+    u64 flags = spinlock_irqsave(&task_all_lock);
+
+    table = t->fdtable;
+    fd_table_get(table);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    if (table && fd >= 0 && (u32)fd < TASK_MAX_FDS) {
+        flags = spinlock_irqsave(&table->lock);
+        f = table->files[fd];
+        if (f)
+            file_get(f);
+        spinlock_unlock_irqrestore(&table->lock, flags);
+    }
+    fd_table_put(table);
+    return f;
 }
 
 int fd_get_flags(struct task *t, int fd, u8 *out)

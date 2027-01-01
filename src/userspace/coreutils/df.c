@@ -1,11 +1,14 @@
 /*
- * df.c - the space on filesystems: df [-h] [-i] file...
+ * df.c - the space on filesystems: df [-h] [-i] [file...]
  *
  *   -h  sizes with a unit, and not in KiB
  *   -i  the number of files, and not the space
+ *
+ * Without a file, all filesystems that have any space.
  */
 #include "util.h"
 #include <getopt.h>
+#include <mntent.h>
 #include <stdbool.h>
 #include <sys/statfs.h>
 
@@ -48,9 +51,43 @@ static void print_row(const char *name, unsigned long long total, unsigned long 
     printf("%10s %10s %10s %5s  %s\n", text[0], text[1], text[2], share, name);
 }
 
+static int show(const char *path, bool skip_empty)
+{
+    struct statfs st;
+    unsigned long long unit;
+
+    if (statfs(path, &st) < 0) {
+        cu_perror("df", path);
+        return 1;
+    }
+    if (skip_empty && !st.f_blocks)
+        return 0;
+    unit = (unsigned long long)st.f_frsize;
+    if (count_files)
+        print_row(path, st.f_files, st.f_files - st.f_ffree, st.f_ffree);
+    else
+        print_row(path, st.f_blocks * unit,
+                  (st.f_blocks > st.f_bfree ? st.f_blocks - st.f_bfree : 0) * unit,
+                  st.f_bavail * unit);
+    return 0;
+}
+
+static int show_all(void)
+{
+    FILE *f = setmntent(MOUNTED, "r");
+    struct mntent *m;
+    int rc = 0;
+
+    if (!f)
+        return show("/", false);
+    while ((m = getmntent(f)))
+        rc |= show(m->mnt_dir, true);
+    endmntent(f);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
-    char *root[] = { "/" };
     int rc = 0, c;
 
     while ((c = getopt(argc, argv, "hi")) != -1) {
@@ -62,28 +99,12 @@ int main(int argc, char **argv)
     }
     argc -= optind;
     argv += optind;
-    if (!argc) {
-        argv = root;
-        argc = 1;
-    }
     printf("%10s %10s %10s %5s  %s\n",
            count_files ? "Files" : with_unit ? "Size" : "KiB", "Used", "Free", "Use",
            "Path");
-    for (int i = 0; i < argc; i++) {
-        struct statfs st;
-
-        if (statfs(argv[i], &st) < 0) {
-            cu_perror("df", argv[i]);
-            rc = 1;
-        } else if (count_files) {
-            print_row(argv[i], st.f_files, st.f_files - st.f_ffree, st.f_ffree);
-        } else {
-            unsigned long long unit = (unsigned long long)st.f_frsize;
-            unsigned long long used =
-                st.f_blocks > st.f_bfree ? st.f_blocks - st.f_bfree : 0;
-
-            print_row(argv[i], st.f_blocks * unit, used * unit, st.f_bavail * unit);
-        }
-    }
+    if (!argc)
+        return show_all();
+    for (int i = 0; i < argc; i++)
+        rc |= show(argv[i], false);
     return rc;
 }

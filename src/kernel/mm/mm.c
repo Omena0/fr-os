@@ -247,6 +247,8 @@ void mm_put(struct address_space *mm)
     vmm_unmap_range(mm->pgd, 0, USER_ADDRESS_MAX);
     pt_free(mm->pgd);
     vma_free_list(&mm->vma_list);
+    if (mm->exe)
+        file_put(mm->exe);
     kfree(mm, sizeof(*mm));
 }
 
@@ -287,6 +289,13 @@ struct address_space *mm_fork(struct address_space *from)
     to->start_brk = from->start_brk;
     to->brk = from->brk;
     to->stack_top = from->stack_top;
+    to->arg_start = from->arg_start;
+    to->arg_end = from->arg_end;
+    to->env_start = from->env_start;
+    to->env_end = from->env_end;
+    to->exe = from->exe;
+    if (to->exe)
+        file_get(to->exe);
     to->tls_ptr = from->tls_ptr;
     to->tls_size = from->tls_size;
     to->mmap_base = from->mmap_base;
@@ -297,6 +306,24 @@ struct address_space *mm_fork(struct address_space *from)
         return NULL;
     }
     return to;
+}
+
+void mm_get_usage(struct address_space *mm, struct mm_usage *out)
+{
+    u64 flags = spinlock_irqsave(&mm->lock);
+    struct vma *v;
+
+    *out = (struct mm_usage){ 0 };
+    list_for_each_entry(v, &mm->vma_list, list) {
+        u64 pages = (v->end - v->start) / PAGE_SIZE;
+        u64 resident = vmm_count_range(mm->pgd, v->start, v->end);
+
+        out->mapped += pages;
+        out->resident += resident;
+        out->shared += v->flags & VM_SHARED ? resident : 0;
+        out->code += v->prot & VM_EXEC ? pages : 0;
+    }
+    spinlock_unlock_irqrestore(&mm->lock, flags);
 }
 
 /* ------------------------------------------------- operations on a range ----- */

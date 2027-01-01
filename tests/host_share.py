@@ -116,7 +116,7 @@ def links(guest, share):
     os.symlink("target", f"{share}/relative")
     os.symlink("/proc/version", f"{share}/outside")
     guest.command("cat /host/relative", "\nthrough a link\n")
-    guest.command("cat /host/outside", "No such file or directory")
+    guest.command("cat /host/outside", "\nFr Core version ")
 
 
 def listings(guest, share):

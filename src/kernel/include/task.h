@@ -291,9 +291,10 @@ struct task {
     int exit_code;
     bool detached;        /* removed from every run queue for good */
     bool reaped;          /* parent has collected the exit status */
-    struct address_space *mm;
+    struct address_space *mm;     /* others use task_get_mm() */
     refcount_t refs;
     u64 clear_child_tid;
+    u64 start_ns;         /* ktime_mono_ns() when it was made */
 
     /* --- run queue membership ------------------------------------------- */
     struct list_head rq_node;
@@ -489,6 +490,11 @@ struct task *current_task(void);
  */
 struct task *task_find_by_pid(u32 pid);
 struct task *task_find_by_tid(u32 tid);
+
+/* The memory of a task that may be running, with a reference for mm_put(), or NULL. */
+struct address_space *task_get_mm(struct task *t);
+/* Give it other memory, or none, and return what it had, with the reference. */
+struct address_space *task_swap_mm(struct task *t, struct address_space *mm);
 
 /* Iterate the global task list. The callback must not sleep. */
 void task_for_each(int (*fn)(struct task *, void *), void *arg);

@@ -665,26 +665,30 @@ static int build_user_stack(struct address_space *mm, char *const argv[],
     u64 sp = ALIGN_DOWN(USER_STACK_TOP - str_area - vec_bytes, 16);
 
     /* Copy the strings to the top of the stack first, so the pointers the
-     * vector holds are known before the vector is written. */
-    u64 str_top = sp + vec_bytes + str_area;
-    u64 cursor = str_top;
+     * vector holds are known before the vector is written. They follow each
+     * other in order, which is how /proc/<pid>/cmdline and environ show them. */
+    u64 cursor = sp + vec_bytes;
+
+    mm->arg_start = cursor;
 
     for (u64 i = 0; i < argc; i++) {
         size_t n = strlen(argv[i]) + 1;
 
-        cursor -= n;
         if (copy_to_mm(mm, cursor, argv[i], n) < 0)
             return -EFAULT;
         argv_at[i] = cursor;
+        cursor += n;
     }
+    mm->arg_end = mm->env_start = cursor;
     for (u64 i = 0; i < envc; i++) {
         size_t n = strlen(envp[i]) + 1;
 
-        cursor -= n;
         if (copy_to_mm(mm, cursor, envp[i], n) < 0)
             return -EFAULT;
         envp_at[i] = cursor;
+        cursor += n;
     }
+    mm->env_end = cursor;
 
     /* AT_RANDOM points at 16 bytes of kernel-supplied entropy. It has to
      * live in the process's own address space, so it is written to the
@@ -852,7 +856,8 @@ STATIC_ASSERT(sizeof(((struct task *)0)->mm) == sizeof(void *),
           "rather than a copy that can go stale");
 
 int exec_load_and_run(struct task *t, const void *image, size_t size,
-              const char *name, char *const argv[], char *const envp[])
+              const char *name, char *const argv[], char *const envp[],
+              struct file *exe)
 {
     struct address_space *new_mm;
     struct elf_info info;
@@ -939,11 +944,10 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
      * loaded address space that way, which showed up in long-running
      * shells as a 256 KiB-per-command decay.
      */
-    if (t->mm) {
-        mm_put(t->mm);
-        t->mm = NULL;
-    }
-    t->mm = new_mm;
+    new_mm->exe = exe;
+    if (exe)
+        file_get(exe);
+    mm_put(task_swap_mm(t, new_mm));
 
     t->user_rip = info.entry;
     t->user_rsp = sp;
@@ -1269,7 +1273,7 @@ struct task *process_create_init(void)
         return NULL;
     }
 
-    if (exec_load_and_run(t, elf, elf_size, "init", argv, envp) < 0) {
+    if (exec_load_and_run(t, elf, elf_size, "init", argv, envp, NULL) < 0) {
         klog(KLOG_FATAL, "cannot load the init image");
         task_put(t);
         return NULL;
@@ -1448,6 +1452,7 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
      * image relies on when it boots without a filesystem drive.
      */
     struct vfs_path file;
+    struct file *exe = NULL;
 
     if (vfs_lookup(NULL, kpath, true, &file) == 0) {
         struct vfs_inode *in = file.dentry->d_inode;
@@ -1455,13 +1460,17 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
 
         if ((in->mode & VFS_IFMT) == VFS_IFREG) {
             rc = file.mnt->mnt_flags & MS_NOEXEC
-                 ? -EACCES : vfs_read_all(in, &fs_image, &fs_image_size);
+                 ? -EACCES : vfs_open_path(&file, O_RDONLY, &exe);
+            if (rc == 0)
+                rc = vfs_read_all(in, &fs_image, &fs_image_size);
             elf = fs_image;
             elf_size = fs_image_size;
         }
         vfs_path_put(&file);
-        if (rc < 0)
+        if (rc < 0) {
+            file_put(exe);
             return rc;
+        }
     }
 
     if (!elf) {
@@ -1491,7 +1500,8 @@ static long execve_common(struct task *t, u64 path, u64 argv, u64 envp)
     if (t->mm)
         mm_get(t->mm);
 
-    n = exec_load_and_run(t, elf, elf_size, prog, kargv, kenvp);
+    n = exec_load_and_run(t, elf, elf_size, prog, kargv, kenvp, exe);
+    file_put(exe);
 
     /*
      * exec_load_and_run() copies the segments and the initial stack into the

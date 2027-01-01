@@ -291,6 +291,7 @@ static inline bool cpu_can_use_ymm(void);
 
 struct cpu_features {
     char     vendor[13];
+    char     brand[49];          /* the name of the product, or "" */
     uint32_t max_leaf;           /* highest basic CPUID leaf */
     uint32_t max_ext_leaf;       /* highest extended CPUID leaf */
     uint32_t family, model, stepping;

@@ -10,6 +10,7 @@
 #include <cpu_features.h>
 #include <io.h>
 #include <klog.h>
+#include <kstring.h>
 
 KLOG_SUBSYSTEM("cpuid");
 
@@ -148,6 +149,8 @@ void cpu_features_init(void)
 {
     uint32_t a, b, c, d;
     uint32_t max_leaf, max_ext;
+    char brand[sizeof(cpu_features.brand)] __attribute__((aligned(4))) = "";
+    const char *name;
 
     cpuid_raw(CPUID_MAX_LEAF, 0, &max_leaf, &b, &c, &d);
     cpu_features.max_leaf = max_leaf;
@@ -209,6 +212,21 @@ void cpu_features_init(void)
     if (max_ext >= 0x80000007u) {
         cpuid_raw(0x80000007u, 0, &a, &b, &c, &d);
         cpu_features.invariant_tsc = (d >> 8) & 1;
+    }
+
+    if (max_ext >= 0x80000004u) {
+        uint32_t *words = (uint32_t *)brand;
+
+        for (uint32_t i = 0; i < 3; i++)
+            cpuid_raw(0x80000002u + i, 0, &words[4 * i], &words[4 * i + 1],
+                      &words[4 * i + 2], &words[4 * i + 3]);
+        name = brand;
+        while (*name == ' ')
+            name++;
+        strlcpy(cpu_features.brand, name, sizeof(cpu_features.brand));
+        for (size_t n = strlen(cpu_features.brand);
+             n && cpu_features.brand[n - 1] == ' '; n--)
+            cpu_features.brand[n - 1] = '\0';
     }
 
     /* Structured extended features. Leaf 7 subleaf 0 reports the maximum

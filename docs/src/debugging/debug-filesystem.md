@@ -3,47 +3,14 @@
 ## Overview
 
 The OS exposes kernel state to userspace through two pseudo-filesystems:
-- `/proc`: process and system information (POSIX-inspired).
-- `/debug`: raw kernel debugging interfaces (not for general applications).
+- `/proc`: process and system information, as on Linux.
+- `/debug`: raw kernel debugging interfaces (not for general applications). Planned.
 
 Neither filesystem stores data on disk. Their files are generated on-demand when read.
 
-## `/proc` Layout
+## `/proc`
 
-```
-/proc/
-  self/           → symlink to the current process's PID directory
-  <pid>/
-    cmdline       — command line arguments (NUL-separated)
-    status        — process status (state, memory usage, credentials)
-    maps          — virtual memory map (one VMA per line)
-    fd/           — one symlink per open file descriptor
-    stat          — single-line process statistics (scheduling)
-    mem           — process virtual memory (readable by ptrace only)
-    environ       — environment variables (NUL-separated)
-    threads/      — directory listing per-thread info
-  cpuinfo         — per-CPU information (model, frequency, flags)
-  meminfo         — system memory statistics
-  uptime          — uptime in seconds
-  version         — kernel version string
-  filesystems     — registered filesystem types
-  mounts          — currently mounted filesystems
-  interrupts      — interrupt counts per CPU
-  stat            — system-wide CPU statistics (idle, user, sys, iowait)
-  kallsyms        — kernel symbol table (address → name, requires CAP_SYS_ADMIN)
-  modules         — loaded kernel modules
-```
-
-## `/proc/<pid>/maps`
-
-Each line describes one VMA:
-```
-start-end  perms  offset  dev  inode  pathname
-7f8a000000-7f8a100000  r-xp  0000000000  08:01  12345  /lib/libc.so.1
-7f8a100000-7f8a101000  rw-p  00100000    08:01  12345  /lib/libc.so.1
-7fff800000-7fffc00000  rwxp  0000000000  00:00  0      [stack]
-ffffffffff600000-ffffffffff601000  r-xp  0000000000  00:00  0      [vdso]
-```
+See [procfs.md](../filesystem/procfs.md) for what there is. Planned: `interrupts`, `kallsyms` (the symbols of the kernel), `modules`, and `mem` for each process.
 
 ## `/debug` Layout
 
@@ -73,18 +40,11 @@ ffffffffff600000-ffffffffff601000  r-xp  0000000000  00:00  0      [vdso]
 
 ## Mounting
 
-Both are mounted during early boot by the init system:
+The kernel mounts `/proc` at boot. `/debug` will be mounted by hand:
+
 ```sh
-mount -t proc  proc  /proc
 mount -t debug debug /debug
 ```
-
-## Security
-
-- Most `/proc/<pid>/` entries: readable by the owner or root. `mem` requires `ptrace` permission.
-- `/proc/kallsyms`: kernel symbols are readable only by processes with `CAP_SYS_ADMIN`.
-- `/debug/`: requires `CAP_SYS_ADMIN` for write access to `enable` files.
-- `/debug/panic_log`: world-readable (no secret data, just backtrace).
 
 ## Related Documents
 

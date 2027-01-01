@@ -93,7 +93,7 @@ has `BLKGETSIZE64`, `BLKSSZGET`, `BLKROGET` and `BLKFLSBUF` (`uapi/blkdev.h`).
 | `/dev` | devfs, `src/kernel/fs/devfs.c`. A driver adds a node with `devfs_add()`, and opening it gives a file with the operations of the driver. Programs cannot create or remove anything there |
 | `/host` | The [directory of the host](host-share.md), if there is one |
 
-**Planned:** `/proc` and `/sys`, `pivot_root`, shared and slave mounts, a mount namespace
+**Planned:** `/sys`, `pivot_root`, shared and slave mounts, a mount namespace
 for each group of processes, and `root=` on the kernel command line.
 
 ## Tests

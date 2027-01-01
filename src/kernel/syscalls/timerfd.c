@@ -67,6 +67,7 @@ static int timerfd_release(struct file *f)
 }
 
 static const struct file_ops timerfd_ops = {
+    .name = "timerfd",
     .read = timerfd_read_op,
     .poll = timerfd_poll_op,
     .release = timerfd_release,

@@ -1,8 +1,8 @@
 #include <stdio.h>
 
 static const char *tools[] = {
-    "cat", "clear", "cp", "date", "df", "echo", "env", "false", "head", "help",
-    "lscpu", "ls", "mem", "mkdir", "mount", "pwd", "rm", "sleep", "strlen", "tail",
+    "cat", "clear", "cp", "date", "df", "echo", "env", "false", "free", "head", "help",
+    "lscpu", "ls", "mem", "mkdir", "mount", "ps", "pwd", "rm", "sleep", "strlen", "tail",
     "time", "touch", "true", "umount", "uname", "uptime", "whoami", NULL
 };
 

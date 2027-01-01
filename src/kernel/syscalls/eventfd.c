@@ -101,6 +101,7 @@ static int eventfd_release(struct file *f)
 }
 
 static const struct file_ops eventfd_ops = {
+    .name = "eventfd",
     .read = eventfd_read_op,
     .write = eventfd_write_op,
     .poll = eventfd_poll_op,

@@ -81,6 +81,7 @@ static int signalfd_release(struct file *f)
 }
 
 static const struct file_ops signalfd_ops = {
+    .name = "signalfd",
     .read = signalfd_read_op,
     .poll = signalfd_poll_op,
     .release = signalfd_release,

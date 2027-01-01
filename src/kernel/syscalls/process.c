@@ -1,6 +1,7 @@
 /*
  * process.c - processes, threads and what they are known by.
  */
+#include <cmdline.h>
 #include <types.h>
 #include <kstring.h>
 #include <process.h>
@@ -292,7 +293,6 @@ long sc_get_init_cmd(struct syscall_regs *r)
 {
     u64 buf = arg0(r);
     u64 len = arg1(r);
-    extern const char *get_init_cmdline(void);
     const char *cmdline = get_init_cmdline();
     size_t cmd_len = strlen(cmdline);
 

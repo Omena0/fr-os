@@ -17,8 +17,8 @@
 #include <list.h>
 #include <spinlock.h>
 #include <klog.h>
+#include <ktime.h>
 #include <panic.h>
-#include <kstring.h>
 #include <percpu.h>
 #include <task.h>
 #include <signals.h>
@@ -104,6 +104,7 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     t->pgid = t->pid;
     t->sid = t->pid;
     t->state = TASK_NEW;
+    t->start_ns = ktime_mono_ns();
     t->mm = mm;
     refcount_set(&t->refs, 1);
 
@@ -357,6 +358,27 @@ void task_for_each(int (*fn)(struct task *, void *), void *arg)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 
+struct address_space *task_get_mm(struct task *t)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    struct address_space *mm = t->mm;
+
+    if (mm)
+        mm_get(mm);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return mm;
+}
+
+struct address_space *task_swap_mm(struct task *t, struct address_space *mm)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    struct address_space *old = t->mm;
+
+    t->mm = mm;
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return old;
+}
+
 /* A thread of the process `p` that has not ended, or NULL. */
 static struct task *live_thread_locked(const struct sig_process *p)
 {
@@ -437,15 +459,8 @@ void task_get(struct task *t)
  */
 void task_release_resources(struct task *t)
 {
-    if (t->fdtable) {
-        fd_table_put(t->fdtable);
-        t->fdtable = NULL;
-    }
-
-    if (t->mm) {
-        mm_put(t->mm);
-        t->mm = NULL;
-    }
+    fd_table_put(fd_table_swap(t, NULL));
+    mm_put(task_swap_mm(t, NULL));
 
     if (t->fpu_state) {
         kfree((void *)((u64)t->fpu_state & ~63ULL),

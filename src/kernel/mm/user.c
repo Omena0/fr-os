@@ -98,6 +98,11 @@ long copy_to_mm(struct address_space *mm, u64 dst, const void *src, size_t n)
     return user_access(mm, dst, NULL, src, n);
 }
 
+long copy_from_mm(struct address_space *mm, void *dst, u64 src, size_t n)
+{
+    return user_access(mm, src, dst, NULL, n);
+}
+
 long user_write_range_prepare(struct address_space *mm, u64 addr, size_t len)
 {
     return user_access(mm, addr, NULL, NULL, len) < 0 ? -EFAULT : 0;

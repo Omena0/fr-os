@@ -52,6 +52,15 @@ void vfs_unlock(void)
 
 /* ---------------------------------------------------------------- drivers -- */
 
+/* For /proc/filesystems. */
+void vfs_show_types(struct textbuf *out)
+{
+    struct fs_type *fs;
+
+    list_for_each_entry(fs, &vfs_types, list)
+        text_printf(out, "%s\t%s\n", fs->flags & VFS_ON_DEVICE ? "" : "nodev", fs->name);
+}
+
 int vfs_register_type(struct fs_type *fs)
 {
     struct fs_type *p;
@@ -135,18 +144,22 @@ static int mount_first(void)
     return rc;
 }
 
+void vfs_init(void)
+{
+    vfs_d_init();
+    vfs_i_init();
+}
+
 /* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp and
- * the devices at /dev. main.c calls this when the block devices are there and the
+ * the devices at /dev and procfs at /proc. main.c calls this when the block devices are there and the
  * drivers are registered. */
 int vfs_mount_root(void)
 {
     static const struct {
         const char *type, *target;
-    } others[] = { { "ramfs", "/tmp" }, { "devfs", "/dev" } };
+    } others[] = { { "ramfs", "/tmp" }, { "devfs", "/dev" }, { "proc", "/proc" } };
     int rc;
 
-    vfs_d_init();
-    vfs_i_init();
     vfs_lock();
     rc = mount_first();
     vfs_unlock();

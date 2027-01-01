@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs), `drivers/` (`pci/`,
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`,
   `virtio/`, `block/` and single files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
@@ -322,8 +322,8 @@ offsets, not all of them.
 
 ## Current gaps (verified on this tree)
 
-- The root filesystem is ext4 on the second disk; `/tmp` is a ramfs and `/dev` a devfs
-  (`devfs.h`). What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
+- The root filesystem is ext4 on the second disk; `/tmp` is a ramfs, `/dev` a devfs
+  (`devfs.h`) and `/proc` a procfs (`procfs.h`). What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
   virtio-blk or ATA PIO, and both poll.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
   off during disk I/O. A thread ends only on its own way back to user mode,
