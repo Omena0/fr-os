@@ -56,7 +56,9 @@ static void v9fs_refresh(struct vfs_inode *in)
 int v9fs_setattr(struct vfs_inode *in, u32 which, const struct p9_attr *attr)
 {
     struct v9fs_node *node = v9fs_node(in);
-    u32 fid = attribute_fid(node);
+    /* A file that is only open for reading cannot be truncated. */
+    u32 fid = (which & P9_SET_SIZE) && node->io[V9FS_WRITE] == P9_NO_FID
+                  ? node->fid : attribute_fid(node);
     int rc = p9_setattr(v9fs_client(in), fid, which, attr);
 
     if (rc == -ENOENT && fid != node->fid)

@@ -14,6 +14,7 @@
 - `mremap` can move a mapping (`MREMAP_MAYMOVE`, `MREMAP_FIXED`), and `mmap` knows `MAP_FIXED_NOREPLACE`. The libc has `mremap`, `madvise`, `mlock` and `munlock`.
 - `mprotect` and `munmap` work on any range, also over several mappings, and report errors as Linux does. `munmap` of nothing is not an error, and `brk` returns the current end of the heap when it cannot change it.
 - Files that were read or written stay in memory as long as nobody else needs it, so reading them again is fast. The limit was 1/16 of the memory.
+- Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.
 - The console scrolls faster: it only draws the characters that change.
 - Machines with little memory can use all of it. The first 16 MiB were only for old devices, and programs ran out of memory while they were free.
