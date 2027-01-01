@@ -22,15 +22,12 @@ panic that says "Fr OS" would claim the whole system is down when only the kerne
 is, so the kernel's banner and panic path print Fr Core. `KERNEL_VERSION_STRING`
 is `FR_CORE_NAME " " KERNEL_VERSION`.
 
-## IMPORTANT — These docs describe goals, not current state
+## What these pages describe
 
-This documentation tree describes the **intended design and goals** of the
-project. Unless a page says otherwise, the features, subsystems and behaviours
-listed here are **targets the project is working toward**, not the current
-implementation. Many pages describe subsystems that do not yet exist in code.
-
-For the verified current state, see [`STATE.md`](../STATE.md) and
-[`MEGA_AUDIT.md`](../../MEGA_AUDIT.md).
+Many pages describe the **design** of something, and some of it does not exist yet. A page or a
+section that says so is about what there is. For the state of everything,
+see [TODO.md](https://github.com/Omena0/fr-os/blob/main/TODO.md), which lists what is
+missing, and the [changelog](https://github.com/Omena0/fr-os/blob/main/changelog.md).
 
 [intel-sdm]: https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html "Intel 64 and IA-32 Architectures Software Developer's Manual"
 [amd-apm]: https://www.amd.com/en/developer/architecture-programmer-manuals.html "AMD64 Architecture Programmer's Manual"
@@ -38,14 +35,6 @@ For the verified current state, see [`STATE.md`](../STATE.md) and
 [sysv-abi]: https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/abi.md "System V AMD64 ABI"
 [multiboot-spec]: https://www.gnu.org/software/grub/manual/multiboot/multiboot.html "GNU Multiboot Specification"
 [qemu-docs]: https://www.qemu.org/docs/master/ "QEMU Documentation"
-
-## Read this before you trust a page
-
-Unless a page explicitly states that a feature is implemented, treat it as a
-goal. For the verified current state, see [`STATE.md`](../STATE.md) and
-[`MEGA_AUDIT.md`](../../MEGA_AUDIT.md).
-
----
 
 ## Quick Start (QEMU)
 
@@ -67,23 +56,13 @@ See [build/qemu-setup.md](build/qemu-setup.md) for full QEMU configuration.
 Fr Core is a monolithic kernel. Target: x86-64, single core today, booted under
 QEMU with 4 GB of RAM.
 
-**Goal state** (what the docs describe):
-
-- The boot chain, a 4 GiB direct map with 2 MiB pages, a higher-half kernel
-  window, a buddy physical allocator, a SLAB allocator with per-CPU magazines,
-  `vmalloc`, VMA management, the ELF loader, GDT/TSS/IDT, a panic path, a
-  console with VGA and serial backends, a libc, and a userspace binary.
-- The scheduler's context switch and syscall return path, timers, `mmap`/`brk`,
-  signals, and init.
-- Filesystems, networking, device drivers beyond serial, ASLR, NX on the
-  kernel's own mappings, modules, security primitives.
+The chain of boot loaders, the memory management, the scheduler, signals, `mmap`, ext4 and other
+filesystems, modules and drivers for current disks, USB, sound and graphics work. Networking,
+users with permissions, and more than one processor do not yet.
 
 ---
 
 ## Documentation Index
-
-Each page below describes the **intended design** for that subsystem. Unless the
-page explicitly states that something is implemented, treat it as a goal.
 
 | Directory | Description |
 |---|---|
@@ -136,4 +115,3 @@ Hardware
 
 Every subsystem is supposed to document a **fast path**, a **degraded path** and a
 **concurrency strategy**. See [architecture/performance-mandate.md](architecture/performance-mandate.md).
-The honesty of those documents varies; see the audit.

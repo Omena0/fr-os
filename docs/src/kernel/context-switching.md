@@ -34,18 +34,10 @@ struct context {
 `fxsave`/`fxrstor`, into a per-task `fpu_state` buffer. `TS` is never set to
 trigger a #NM, and there is no FPU exception handler.
 
-The buffer is `FXSAVE`-shaped: 512 bytes covering x87 and XMM0-15. `fxsave` does
-**not** save bits 128-255 of YMM0-15, and userspace is still compiled with
-`-mavx2 -mfma -mf16c -mxsave` (`USER_CFLAGS` in `src/config.mk`). So two
-preempted userspace processes have the upper halves of their YMM registers
-silently clobbered across a switch: no fault, no diagnostic, just corrupted
-vector spills and results. The kernel itself is built GPR-only
-(`-mno-avx -mno-avx2 -mno-fma -mno-f16c`), which is why this does not bite the
-kernel.
-
-Either drop the AVX flags from `USER_CFLAGS`, or move to `xsave`/`xrstor` with an
-`XSAVE` header and a per-task XCR0. See finding #63 in
-[`../../../MEGA_AUDIT.md`](../../../MEGA_AUDIT.md).
+The buffer has the 512 bytes of `fxsave`: x87 and XMM0-15, but not the upper halves of the YMM
+registers. The kernel uses none of them, and programs are built without AVX (`USER_CFLAGS` in
+`src/config.mk`), which `tools/verify_isa.py` checks. A program from elsewhere that uses AVX would
+lose those halves when another one does too. For that, this has to use `xsave` and `xrstor`.
 
 ### Scheduling Metadata
 

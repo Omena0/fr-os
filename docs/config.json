@@ -8,294 +8,250 @@
   "src_dir": "src",
   "out_dir": "site",
   "docs_dir": ".",
-  "sidebar": [
-    [
-      "Fr OS",
-      [
-        [
-          "index",
-          "Overview"
-        ],
-        [
-          "architecture/overview",
-          "Architecture"
-        ],
-        [
-          "architecture/memory-layout",
-          "Memory Layout"
-        ],
-        [
-          "architecture/posix-compliance",
-          "POSIX Compliance"
-        ],
-        [
-          "architecture/security-model",
-          "Security Model"
-        ],
-        [
-          "architecture/performance-mandate",
-          "Performance Mandate"
-        ]
-      ]
-    ],
-    [
-      "Fr Boot",
-      [
-        [
-          "bootloader/overview",
-          "Overview"
-        ],
-        [
-          "bootloader/stage1",
-          "Stage 1"
-        ],
-        [
-          "bootloader/stage2",
-          "Stage 2"
-        ],
-        [
-          "bootloader/kernel-handoff",
-          "Kernel Handoff"
-        ],
-        [
-          "bootloader/memory-map",
-          "Memory Map"
-        ],
-        [
-          "bootloader/serial-output",
-          "Serial Output"
-        ],
-        [
-          "bootloader/build",
-          "Build"
-        ]
-      ]
-    ],
-    [
-      "Fr Core",
-      [
-        [
-          "kernel/overview",
-          "Overview"
-        ],
-        [
-          "kernel/early-boot",
-          "Early Boot"
-        ],
-        [
-          "kernel/interrupt-handling",
-          "Interrupts"
-        ],
-        [
-          "kernel/context-switching",
-          "Context Switching"
-        ],
-        [
-          "kernel/privilege-levels",
-          "Privilege Levels"
-        ],
-        [
-          "kernel/syscall-abi",
-          "Syscall ABI"
-        ],
-        [
-          "kernel/panic-system",
-          "Panic"
-        ],
-        [
-          "kernel/logging",
-          "Logging"
-        ]
-      ]
-    ],
-    [
-      "Memory",
-      [
-        [
-          "memory/overview",
-          "Overview"
-        ],
-        [
-          "memory/physical-allocator",
-          "Physical Allocator"
-        ],
-        [
-          "memory/buddy-allocator",
-          "Buddy Allocator"
-        ],
-        [
-          "memory/slab-allocator",
-          "SLAB"
-        ],
-        [
-          "memory/virtual-memory",
-          "Virtual Memory"
-        ],
-        [
-          "memory/userspace-malloc",
-          "Userspace malloc"
-        ]
-      ]
-    ],
-    [
-      "Scheduling",
-      [
-        [
-          "scheduling/overview",
-          "Overview"
-        ],
-        [
-          "scheduling/mlfq",
-          "MLFQ"
-        ],
-        [
-          "scheduling/realtime-scheduler",
-          "Realtime"
-        ],
-        [
-          "scheduling/multicore-overview",
-          "Multicore"
-        ]
-      ]
-    ],
-    [
-      "Syscalls",
-      [
-        [
-          "syscalls/overview",
-          "Overview"
-        ],
-        [
-          "syscalls/dispatch-path",
-          "Dispatch Path"
-        ],
-        [
-          "syscalls/process-syscalls",
-          "Process"
-        ],
-        [
-          "syscalls/memory-syscalls",
-          "Memory"
-        ],
-        [
-          "syscalls/file-syscalls",
-          "File"
-        ]
-      ]
-    ],
-    [
-      "Fr Libc and Fr Userland",
-      [
-        [
-          "userspace/overview",
-          "Overview"
-        ],
-        [
-          "userspace/libc",
-          "Fr Libc"
-        ],
-        [
-          "userspace/process-model",
-          "Process Model"
-        ],
-        [
-          "userspace/elf-loading",
-          "ELF Loading"
-        ],
-        [
-          "userspace/init-system",
-          "Fr Init"
-        ]
-      ]
-    ],
-    [
-      "Designed, Not Built",
-      [
-        [
-          "filesystem/overview",
-          "Filesystem"
-        ],
-        [
-          "networking/overview",
-          "Networking"
-        ],
-        [
-          "ipc/overview",
-          "IPC"
-        ],
-        [
-          "drivers/overview",
-          "Drivers"
-        ],
-        [
-          "security/overview",
-          "Security"
-        ]
-      ]
-    ],
-    [
-      "Building and Debugging",
-      [
-        [
-          "build/overview",
-          "Build Overview"
-        ],
-        [
-          "build/toolchain",
-          "Toolchain"
-        ],
-        [
-          "build/makefile-structure",
-          "Makefile"
-        ],
-        [
-          "build/qemu-setup",
-          "QEMU"
-        ],
-        [
-          "build/testing",
-          "Testing"
-        ],
-        [
-          "build/releases",
-          "Versions and Releases"
-        ],
-        [
-          "debugging/overview",
-          "Debugging"
-        ],
-        [
-          "debugging/serial-diagnostics",
-          "Serial Diagnostics"
-        ]
-      ]
-    ]
-  ],
+  "header_links": {
+    "Fr OS": "/fr-os/index.html",
+    "Boot": "/fr-os/bootloader/overview.html",
+    "Kernel": "/fr-os/kernel/overview.html",
+    "Syscalls": "/fr-os/syscalls/overview.html",
+    "Files and Devices": "/fr-os/filesystem/overview.html",
+    "Userspace": "/fr-os/userspace/overview.html"
+  },
+  "sidebar": {
+    "default": {
+      "Fr OS": {
+        "index": "Overview",
+        "architecture/overview": "Architecture",
+        "architecture/subsystem-map": "Subsystem Map",
+        "architecture/boot-sequence": "Boot Sequence",
+        "architecture/memory-layout": "Memory Layout",
+        "architecture/abi-stability": "ABI Stability",
+        "architecture/posix-compliance": "POSIX Compliance",
+        "architecture/security-model": "Security Model",
+        "architecture/performance-mandate": "Performance Mandate"
+      },
+      "Building and Running": {
+        "build/overview": "Overview",
+        "build/toolchain": "Toolchain",
+        "build/cross-compilation": "Cross-Compilation",
+        "build/makefile-structure": "Makefile",
+        "build/run-script": "run.sh",
+        "build/qemu-setup": "QEMU",
+        "build/windows": "Windows",
+        "build/testing": "Testing",
+        "build/releases": "Versions and Releases"
+      },
+      "Debugging": {
+        "debugging/overview": "Overview",
+        "debugging/serial-diagnostics": "Serial Diagnostics",
+        "debugging/debug-filesystem": "Debug Filesystem",
+        "debugging/event-logging": "Event Logging",
+        "debugging/kernel-tracing": "Kernel Tracing",
+        "debugging/observability-api": "Observability API",
+        "debugging/performance-counters": "Performance Counters",
+        "debugging/profiling": "Profiling"
+      }
+    },
+    "boot": {
+      "Fr Boot": {
+        "bootloader/overview": "Overview",
+        "bootloader/build": "Build",
+        "bootloader/memory-map": "Memory Map"
+      },
+      "Stages": {
+        "bootloader/stage1": "Stage 1",
+        "bootloader/stage2": "Stage 2",
+        "bootloader/kernel-handoff": "Kernel Handoff"
+      },
+      "More": {
+        "bootloader/serial-output": "Serial Output",
+        "bootloader/multiboot": "Multiboot"
+      }
+    },
+    "kernel": {
+      "Fr Core": {
+        "kernel/overview": "Overview",
+        "kernel/early-boot": "Early Boot",
+        "kernel/interrupt-handling": "Interrupts",
+        "kernel/context-switching": "Context Switching",
+        "kernel/privilege-levels": "Privilege Levels",
+        "kernel/module-system": "Modules",
+        "kernel/kernel-libraries": "Libraries",
+        "kernel/logging": "Logging",
+        "kernel/panic-system": "Panics"
+      },
+      "Memory": {
+        "memory/overview": "Overview",
+        "memory/physical-allocator": "Physical Allocator",
+        "memory/buddy-allocator": "Buddy Allocator",
+        "memory/slab-allocator": "SLAB Allocator",
+        "memory/per-cpu-caches": "Per-CPU Caches",
+        "memory/virtual-memory": "Virtual Memory",
+        "memory/huge-pages": "Huge Pages",
+        "memory/page-reclamation": "Page Reclamation",
+        "memory/memory-compaction": "Compaction",
+        "memory/overcommit-policy": "Overcommit",
+        "memory/numa-policies": "NUMA"
+      },
+      "Scheduling": {
+        "scheduling/overview": "Overview",
+        "scheduling/mlfq": "MLFQ",
+        "scheduling/mlfq-priority-queues": "Priority Queues",
+        "scheduling/mlfq-cpu-accounting": "CPU Accounting",
+        "scheduling/mlfq-aging": "Aging",
+        "scheduling/realtime-scheduler": "Real-Time",
+        "scheduling/deadline-scheduling": "Deadlines",
+        "scheduling/multicore-overview": "Multicore",
+        "scheduling/per-core-runqueues": "Per-CPU Run Queues",
+        "scheduling/load-balancing": "Load Balancing",
+        "scheduling/work-stealing": "Work Stealing",
+        "scheduling/cpu-affinity": "CPU Affinity"
+      },
+      "IPC": {
+        "ipc/overview": "Overview",
+        "ipc/fd-abstraction": "File Descriptors",
+        "ipc/pipes": "Pipes",
+        "ipc/signals": "Signals",
+        "ipc/waiting": "Waiting for Events",
+        "ipc/synchronization-primitives": "Synchronization",
+        "ipc/shared-memory": "Shared Memory",
+        "ipc/unix-sockets": "Unix Sockets",
+        "ipc/namespace-isolation": "Namespaces"
+      },
+      "Security": {
+        "security/overview": "Overview",
+        "security/user-group-model": "Users and Groups",
+        "security/capabilities": "Capabilities",
+        "security/syscall-filtering": "Syscall Filtering",
+        "security/namespaces": "Namespaces",
+        "security/ipc-boundaries": "IPC Boundaries",
+        "security/nx-enforcement": "NX",
+        "security/aslr": "ASLR",
+        "security/stack-canaries": "Stack Canaries",
+        "security/hardened-allocator": "Hardened Allocator"
+      }
+    },
+    "syscalls": {
+      "Interface": {
+        "syscalls/overview": "Overview",
+        "kernel/syscall-abi": "ABI",
+        "syscalls/abi-versioning": "Versioning",
+        "syscalls/dispatch-path": "Dispatch Path"
+      },
+      "System Calls": {
+        "syscalls/process-syscalls": "Process",
+        "syscalls/memory-syscalls": "Memory",
+        "syscalls/file-syscalls": "File",
+        "syscalls/ipc-syscalls": "IPC",
+        "syscalls/socket-syscalls": "Socket",
+        "syscalls/scheduling-syscalls": "Scheduling",
+        "syscalls/security-syscalls": "Security"
+      }
+    },
+    "io": {
+      "Filesystems": {
+        "filesystem/overview": "Overview",
+        "filesystem/vfs-layer": "VFS",
+        "filesystem/vfs-api": "VFS API",
+        "filesystem/mount-system": "Mounts",
+        "filesystem/dentry-cache": "Dentry Cache",
+        "filesystem/inode-cache": "Inode Cache",
+        "filesystem/page-cache": "Page Cache",
+        "filesystem/ext4-overview": "ext4",
+        "filesystem/ext4-extents": "ext4 Extents",
+        "filesystem/ext4-journaling": "ext4 Journaling",
+        "filesystem/procfs": "procfs",
+        "filesystem/host-share": "Sharing with the Host"
+      },
+      "Drivers": {
+        "drivers/overview": "Overview",
+        "drivers/kernel-drivers": "Kernel Infrastructure",
+        "drivers/pci": "PCI and Virtio",
+        "drivers/storage-driver": "Storage",
+        "drivers/usb": "USB",
+        "drivers/input-driver": "Input",
+        "drivers/display-driver": "Display",
+        "drivers/sound": "Sound",
+        "drivers/hotplug": "Hotplug"
+      },
+      "Userspace Drivers": {
+        "drivers/hybrid-architecture": "Hybrid Architecture",
+        "drivers/userspace-drivers": "Driver Model",
+        "drivers/driver-communication": "Communication",
+        "drivers/driver-isolation": "Isolation"
+      },
+      "Networking": {
+        "networking/overview": "Overview",
+        "networking/socket-api": "Socket API",
+        "networking/socket-subsystem": "Socket Subsystem",
+        "networking/ipv4-stack": "IPv4",
+        "networking/tcp-implementation": "TCP",
+        "networking/raw-sockets": "Raw Sockets",
+        "networking/device-handling": "Devices",
+        "networking/buffering-strategy": "Buffering",
+        "networking/performance": "Performance"
+      }
+    },
+    "userspace": {
+      "Userspace": {
+        "userspace/overview": "Overview",
+        "userspace/process-model": "Process Model",
+        "userspace/elf-loading": "ELF Loading",
+        "userspace/dynamic-linker": "Dynamic Linker"
+      },
+      "Fr Init and Shell": {
+        "userspace/init-system": "Fr Init",
+        "userspace/shell": "Shell"
+      },
+      "Fr Libc": {
+        "userspace/libc": "Overview",
+        "userspace/libc-threading": "Threads",
+        "userspace/locale": "Locale"
+      },
+      "Memory": {
+        "memory/userspace-malloc": "malloc"
+      },
+      "Graphics": {
+        "userspace/graphics": "Drawing",
+        "userspace/gui-architecture": "GUI Architecture"
+      }
+    }
+  },
   "build": {
     "workers": 16,
     "minify_html": true,
     "optimize_html": true,
     "zstd_level": 22,
-    "search_index_filename": "search_index.zst",
     "git_meta_filename": "git_meta.zst"
   },
   "versioning": {
-    "commit_message_pattern": "^\\s*([0-9]+[A-Za-z])\\s*[-:\u2014\u2013]\\s*(.+)",
+    "commit_message_pattern": "^\\s*([0-9]+[A-Za-z])\\s*[-:—–]\\s*(.+)",
     "live_label": "Live"
   },
   "source_files": {
-    "patterns": [
-      "docs/src/**/*",
-      "src/**/*"
-    ],
-    "ignore_dirs": []
+    "default": {
+      "patterns": [
+        "docs/src/**/*",
+        "src/**/*"
+      ],
+      "ignore": []
+    }
   },
   "features": {
     "backlinks": true,
     "related": true,
     "auto_link": true,
     "versioning": true,
-    "search": true,
+    "search": {
+      "enabled": true,
+      "include": {
+        "pages": true,
+        "titles": true,
+        "headings": true,
+        "content": true,
+        "symbols": true,
+        "files": true
+      }
+    },
     "code_references": true,
     "link_preview": true,
     "code_highlighting": true,

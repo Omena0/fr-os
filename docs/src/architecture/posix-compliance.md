@@ -88,4 +88,4 @@ The OS targets broad POSIX.1-2017 (IEEE Std 1003.1-2017)[^posix-2017][^ieee-posi
 - [syscalls/overview.md](../syscalls/overview.md)
 - [ipc/overview.md](../ipc/overview.md)
 - [networking/socket-api.md](../networking/socket-api.md)
-- [userspace/libc-overview.md](../userspace/libc-overview.md)
+- [userspace/libc.md](../userspace/libc.md)

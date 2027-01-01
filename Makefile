@@ -728,8 +728,13 @@ test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
 release-test:
 	@python3 tests/release_test.py
 
+# Every page of the documentation is in a sidebar, and links go somewhere.
+.PHONY: docs-check
+docs-check:
+	@python3 tests/docs_check.py
+
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test docs-check verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -854,6 +859,7 @@ help:
 	@echo "make clean      remove build/"
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"
+	@echo "make docs-check               check the sidebars and links of docs/"
 	@echo "make release-test             test the release tooling, version and changelog"
 	@echo "make frscript-smoke           build frscript's fr-os hello and boot it (needs FRSCRIPT_DIR)"
 	@echo "make gfx-sound-smoke          verify graphics movement in QEMU screenshots"

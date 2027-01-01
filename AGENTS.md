@@ -30,7 +30,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
   mark it), in priority order (P0, P1,
   P2). It is the source of truth for what to build next.
 - `changelog.md` lists the changes in each version. See "Versions and releases".
-- `docs/src/` holds the design docs (published by `.github/workflows/pages.yml`).
+- `docs/src/` holds the design docs (published by `.github/workflows/pages.yml` with fr-docs).
+  A new page needs an entry in the sidebar, in `docs/config.json`; `make docs-check` tells.
   The spec asks for documentation under `docs/`.
 - **Known doc error:** except in `file-syscalls.md`, the syscall numbers in
   `docs/src/syscalls/*.md` do not match `src/include/uapi/syscall.h`. The header is what the kernel dispatches.
@@ -101,7 +102,7 @@ fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
 file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
-`make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
+`make check` runs, in order: `release-test`, `docs-check`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
 `mount-disks`, `machine-smoke`, `display-smoke`, `input-smoke`, `usb-disks`, `partitions`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 

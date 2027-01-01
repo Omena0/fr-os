@@ -74,7 +74,6 @@ and no overcommit manager. The documents that describe them —
 - [physical-allocator.md](physical-allocator.md)
 - [buddy-allocator.md](buddy-allocator.md)
 - [virtual-memory.md](virtual-memory.md)
-- [kmalloc.md](kmalloc.md)
 - [userspace-malloc.md](userspace-malloc.md)
 - [per-cpu-caches.md](per-cpu-caches.md)
 - [numa-policies.md](numa-policies.md)

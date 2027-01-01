@@ -68,11 +68,11 @@ A process in a different IPC namespace cannot access SHM objects from another na
 
 ## Userspace Driver Shared Memory
 
-The hybrid driver model uses shared memory as the primary communication channel between the kernel driver core and userspace driver processes. The kernel allocates a shared memory region and maps it into the userspace driver's address space. Command queues and response queues are implemented as ring buffers within this region. See [drivers/userspace-driver-abi.md](../drivers/userspace-driver-abi.md).
+The hybrid driver model uses shared memory as the primary communication channel between the kernel driver core and userspace driver processes. The kernel allocates a shared memory region and maps it into the userspace driver's address space. Command queues and response queues are implemented as ring buffers within this region. See [drivers/driver-communication.md](../drivers/driver-communication.md).
 
 ## Related Documents
 
 - [synchronization-primitives.md](synchronization-primitives.md)
 - [namespace-isolation.md](namespace-isolation.md)
-- [drivers/userspace-driver-abi.md](../drivers/userspace-driver-abi.md)
+- [drivers/driver-communication.md](../drivers/driver-communication.md)
 - [memory/virtual-memory.md](../memory/virtual-memory.md)

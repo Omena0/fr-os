@@ -30,7 +30,7 @@ In 64-bit mode, segment base/limit values are ignored (flat model). GDT entries 
 The table above is normative, not illustrative. Two of its rows look redundant and are not:
 
 - **Index 3 is a 32-bit descriptor that is never used to execute user code *on the SYSRET path*.** It exists because `SYSRET` derives CS and SS arithmetically from `STAR`, and the arithmetic only lands on the right pair if the ring-3 code base sits at index 3. See "Selector Arithmetic" below.
-  **It is used on the SYSCALL path, and that is a live bug.** `SYSCALL` loads CS from `STAR[47:32] + 16`, which with `KERNEL_CODE_SELECTOR == 0x08` is `0x18` — index 3, a 32-bit descriptor — and loading a non-long code segment while `EFER.LMA = 1` raises `#GP`. Linux uses the same `STAR` value only because its index 3 is a 64-bit DPL-3 descriptor. Ours is not. See finding #58 in [`../../../MEGA_AUDIT.md`](../../../MEGA_AUDIT.md).
+  `SYSCALL` does no such arithmetic for CS: it takes `STAR[47:32]`, which is index 1, and SS is the one after it.
 - **Index 5 is the user code descriptor `SYSRET` and `IRETQ` actually execute.** `SYSRET` adds 16 to the `STAR` base, landing on index 5, which is 64-bit. `IRETQ`, which does no arithmetic and takes its selectors from the stack, is given index 5 explicitly.
 
 ### Selector Arithmetic
@@ -53,7 +53,7 @@ Both computed selectors carry RPL 3, because the additions do not disturb bits 0
 
 ### Descriptor Encodings
 
-Descriptors are built by `GDT_ENTRY(access, flags, base, limit)` in `src/include/gdt.h`, which packs the raw bit fields so the bootloader and the kernel cannot disagree about an encoding. **The access byte and the flags/granularity byte are separate arguments**, and conflating them is the defect that 0.15 in [`../../../MEGA_AUDIT.md`](../../../MEGA_AUDIT.md) records: folding the flags nibble into the access byte left every kernel code segment with `L=0`, and each CS load `#GP`ed. The flags are passed in the `GDT_FLAG_*` positions of byte 6 — `GDT_FLAG_GRANULARITY` is the `G` bit (3), `GDT_FLAG_DB` the `B/DB` bit (2), `GDT_FLAG_64BIT`/`GDT_FLAG_LONG_MODE` the `L` bit (1). Two forms exist:
+Descriptors are built by `GDT_ENTRY(access, flags, base, limit)` in `src/include/gdt.h`, which packs the raw bit fields so the bootloader and the kernel cannot disagree about an encoding. **The access byte and the flags/granularity byte are separate arguments**. Folding the flags nibble into the access byte once left every kernel code segment with `L=0`, and each CS load `#GP`ed. The flags are passed in the `GDT_FLAG_*` positions of byte 6 — `GDT_FLAG_GRANULARITY` is the `G` bit (3), `GDT_FLAG_DB` the `B/DB` bit (2), `GDT_FLAG_64BIT`/`GDT_FLAG_LONG_MODE` the `L` bit (1). Two forms exist:
 
 - **Code/data segments** are one 8-byte entry; the macro already accounts for the base being split across the low 24 bits and the high byte of the last qword.
 - **The TSS is a system descriptor spanning two GDT slots.** In long mode the TSS base is 64 bits, which does not fit in the 24-bit base field, so the high 32 bits live in the second slot. There is no single 16-byte-producing macro: `GDT_TSS_DESC64_LOW(base, limit)` and `GDT_TSS_DESC64_HIGH(base)` build the two halves separately (`gdt.c:175` and `gdt.c:177`) and each is written as one 8-byte store, which is also how they appear in the GDT. `_LOW` carries `base[31:0]`; `_HIGH` carries **`base[63:32]` and nothing else**. Both mistakes here have been made in this tree: byte 7 built as an eight-bit `(base >> 24) & 0xFF` instead of four bits of `base[31:28]`, which double-counts `base[27:24]` and made the reconstructed TSS base non-canonical (0.16); and a `_HIGH` that also carried `base[24:55]`. The round-trip `_Static_assert`s at the bottom of `gdt.h` decode the encoders back into their fields, so a wrong shift is a build failure now — and that is the only reason the second of those was caught in seconds rather than days.
@@ -196,15 +196,7 @@ SDM's 64-bit gate-descriptor table, Linux's `arch/x86/include/asm/desc_defs.h`
 splits the handler address across three fields and is correct — there is nothing
 for a gate to truncate.
 
-That last point is worth stating as a warning, because the opposite belief is
-already in this tree's history. The claim that "the low three bits of the type
-field are the gate's size, `0b1110` is the 32-bit gate, and a 32-bit gate enters
-a handler linked at `0xffffffff800108c7` at `0x000108c7`" is false, and it was
-used as the stated reason to change the constant to `0x8F`. Nothing was fixed; a
-correct interrupt gate became a trap gate. The reasoning survives in commit
-`ed8b3cf`, in the comment at `idt.c:52-68` (which states that `0x8F` "clears IF on
-entry", the one thing a trap gate does not do) and in `STATE.md` §2 and §9. See
-correction **A1.10** in [`../../../MEGA_AUDIT.md`](../../../MEGA_AUDIT.md).
+`0b1110` and `0b1111` are both 64-bit gates in long mode. They only differ in what happens to IF.
 
 **Why the interrupt gate matters.** An interrupt gate clears IF on entry; a trap
 gate does not. The entry stub in `interrupt_entry.S` has no `cli` and no `sti` —
