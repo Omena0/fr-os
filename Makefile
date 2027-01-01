@@ -43,9 +43,10 @@ KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
 # The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
 # MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
 # the kernel instead.
-MODULES := ata frfs sb16
+MODULES := ata frfs hda sb16
 MODULE_SRC_ata := src/kernel/drivers/block/ata.c
 MODULE_SRC_frfs := src/kernel/fs/frfs.c
+MODULE_SRC_hda := $(sort $(wildcard src/kernel/drivers/sound/hda/*.c))
 MODULE_SRC_sb16 := src/kernel/drivers/sound/sb16.c
 BUILTIN ?=
 MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
@@ -576,6 +577,8 @@ test-harnesses: $(INIT_ELF) $(HELLO_ELF)
 	@sh tests/tls_harness.sh build/init.elf build/hello.elf
 	@echo "== Context switch harness =="
 	@sh tests/run_context_harness.sh
+	@echo "== Sound codecs =="
+	@python3 tests/hda_codec.py
 	@echo "== Schedule resume check =="
 	@python3 tests/check_schedule_resume.py build/kernel.elf || true
 

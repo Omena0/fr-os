@@ -11,6 +11,7 @@
  * walk the free lists, not the page array.
  */
 
+#include <export.h>
 #include <pmm.h>
 #include <boot.h>
 #include <klog.h>
@@ -89,6 +90,7 @@ phys_addr_t page_to_phys(const struct page *page)
 {
     return (phys_addr_t)(page - page_array) << PAGE_SHIFT;
 }
+EXPORT_SYMBOL(page_to_phys);
 
 /* ------------------------------------------------------------- zones ------- */
 
@@ -581,6 +583,7 @@ struct page *pmm_alloc_pages(unsigned order, unsigned flags)
     __atomic_fetch_add(&pmm_stats.failed, 1, __ATOMIC_RELAXED);
     return NULL;
 }
+EXPORT_SYMBOL(pmm_alloc_pages);
 
 void pmm_free_pages(struct page *page, unsigned order)
 {
@@ -625,6 +628,7 @@ void pmm_free_pages(struct page *page, unsigned order)
     __atomic_fetch_add(&pmm_stats.frees, 1, __ATOMIC_RELAXED);
     pmm_free_page_count += (1UL << order);
 }
+EXPORT_SYMBOL(pmm_free_pages);
 
 /*
  * Take a physical range out of circulation.

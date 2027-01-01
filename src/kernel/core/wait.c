@@ -46,6 +46,7 @@ void wait_spin_us(u64 us)
     while ((s64)(rdtsc() - deadline) < 0)
         io_wait();
 }
+EXPORT_SYMBOL(wait_spin_us);
 
 bool wait_poll(wait_pred_fn pred, void *ctx, u64 timeout_us)
 {
@@ -59,6 +60,7 @@ bool wait_poll(wait_pred_fn pred, void *ctx, u64 timeout_us)
         io_wait();
     }
 }
+EXPORT_SYMBOL(wait_poll);
 
 bool wait_poll_sleep(wait_pred_fn pred, void *ctx, u64 timeout_us)
 {

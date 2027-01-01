@@ -5,6 +5,7 @@ usage: sound_smoke.py [os.img]   (FS_IMAGE is the root filesystem)
 """
 import array
 import os
+import re
 import shutil
 import sys
 
@@ -12,8 +13,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
 from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
 
-# The name for run.sh, and the module that drives it (None if it is built in).
-CARDS = (("sb16", "sb16"),)
+# What to call it, the module that drives it, how /proc/interrupts shows it, words for the
+# kernel, and settings of run.sh.
+# The HDA card interrupts with messages, and with a line when it has or may use no others.
+CARDS = (
+    ("hda", "hda", "PCI-MSI", (), {"AUDIO_CARD": "hda"}),
+    ("hda-line", "hda", "IO-APIC", (),
+     {"AUDIO_CARD": "hda", "HDA_OPTIONS": "msi=off"}),
+    ("hda-pic", "hda", "XT-PIC", ("noapic",), {"AUDIO_CARD": "hda"}),
+    ("sb16", "sb16", "IO-APIC", (), {"AUDIO_CARD": "sb16"}),
+)
 # Hertz, and the rate that the program writes at. 10000 is one that no card has.
 TONES = ((440, 22050), (1000, 44100), (300, 10000))
 LENGTH = 0.5
@@ -40,22 +49,24 @@ def longest_tone(path):
     return ups * rate / max(length, 1), length / rate
 
 
-def check(image, scratch, card, module):
+def check(image, scratch, card, module, interrupt, words, settings):
     for hertz, rate in TONES:
         wav = os.path.join(scratch, f"{card}-{hertz}.wav")
         disk = os.path.join(scratch, "fs.img")
         shutil.copyfile(os.environ["FS_IMAGE"], disk)
-        guest = Guest(image, scratch, AUDIO="1", AUDIO_CARD=card, FS_IMAGE=disk,
-                      AUDIO_BACKEND=f"wav,path={wav}")
+        guest = Guest(image, scratch, *words, AUDIO="1", FS_IMAGE=disk,
+                      AUDIO_BACKEND=f"wav,path={wav}", **settings)
         try:
             guest.connect()
             guest.expect("EOF to stop")
             guest.expect("\n" + PROMPT)
-            if module:
-                guest.command(f"rmmod {module}")
-                guest.command("beep", "No such device")
-                guest.command(f"insmod {module}")
+            guest.command(f"rmmod {module}")
+            guest.command("beep", "No such device")
+            guest.command(f"insmod {module}")
             guest.command(f"beep -f {hertz} -l {int(LENGTH * 1000)} -r {rate}")
+            text = guest.command("cat /proc/interrupts")
+            if not re.search(rf"[1-9]\d* +{interrupt} +{module}\b", text):
+                raise Failure(f"{card}: no interrupts through the {interrupt}:\n{text}")
         finally:
             guest.close()
         heard, length = longest_tone(wav)
@@ -76,8 +87,8 @@ def main(argv):
     scratch = os.path.join(boot.scratch_dir(boot.ROOT), f"sound-{os.getpid()}")
     os.makedirs(scratch)
     try:
-        for card, module in CARDS:
-            check(image, scratch, card, module)
+        for card in CARDS:
+            check(image, scratch, *card)
     except (Failure, OSError) as exc:
         print(f"sound: FAIL -- {exc}", flush=True)
         return boot.EXIT_FAIL

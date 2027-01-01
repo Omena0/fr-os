@@ -54,6 +54,8 @@ with shell-style quoting.
 | `FORCE_TCG` | unset | Any value pins `-cpu max` (TCG) instead of KVM |
 | `HEADLESS` | unset | Any value forces `-display none` |
 | `AUDIO` | `1` | `0` omits the sound card and its module |
+| `AUDIO_CARD` | `hda` | The sound card: `hda` or `sb16` |
+| `HDA_OPTIONS` | unset | More for QEMU's `intel-hda`, for example `msi=off` |
 | `AUDIO_BACKEND` | `pa` | QEMU `-audiodev` backend (`pa`, `alsa`, `sdl`, `none`, ...) |
 | `RUN_CMD` | unset | Startup command passed as `init=` |
 | `BOOT_SMOKE_SERIAL_SOCKET` | unset | Put serial on a unix socket instead of stdio (used by `boot_smoke.py`) |
@@ -84,7 +86,7 @@ SIGKILL is deliberately never used here: QEMU's chardev writes are
 asynchronous, and killing it loses the tail of the serial log, which reads
 as a hang at the last printed line rather than as a failure.
 
-`qemu-system-x86_64` receives the image drives, optional SB16, serial
+`qemu-system-x86_64` receives the image drives, an optional sound card, serial
 chardev, `-debugcon`, `-device VGA`, the display option, and (when kernel
 arguments are present) `-fw_cfg name=opt/fr-os/cmdline,string=...`. Additional
 QEMU arguments are not accepted as positionals; everything goes to the kernel.

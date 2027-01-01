@@ -12,6 +12,7 @@
  * cannot come first because it places its bitmaps through phys_to_virt(), and
  * that does not resolve until the direct map exists.
  */
+#include <export.h>
 #include <vmm.h>
 
 #include <console.h>
@@ -752,6 +753,7 @@ void mmio_unmap(volatile void *addr, size_t size)
     for (virt_addr_t at = base; at < virt + size; at += PAGE_SIZE)
         vmm_unmap_page(kernel_pgd, at);
 }
+EXPORT_SYMBOL(mmio_unmap);
 
 /* ------------------------------------------------- interrupt stack --------- */
 

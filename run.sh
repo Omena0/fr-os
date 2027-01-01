@@ -18,9 +18,11 @@ RUN_TIMEOUT="${RUN_TIMEOUT:-}"
 RUN_CMD="${RUN_CMD:-}"
 AUDIO="${AUDIO:-1}"
 AUDIO_BACKEND="${AUDIO_BACKEND:-pa}"
+AUDIO_CARD="${AUDIO_CARD:-hda}"
 FORCE_TCG="${FORCE_TCG:-}"
 CPU="${CPU:-}"
 HEADLESS="${HEADLESS:-}"
+HDA_OPTIONS="${HDA_OPTIONS:-}"
 BOOT_SMOKE_SERIAL_SOCKET="${BOOT_SMOKE_SERIAL_SOCKET:-}"
 
 note() {
@@ -67,8 +69,13 @@ for disk in "${disks[@]}"; do
 done
 
 if [ "$AUDIO" = 1 ]; then
-    qemu_args+=(-audiodev "${AUDIO_BACKEND},id=snd0"
-               -device sb16,iobase=0x220,irq=5,dma=1,audiodev=snd0)
+    qemu_args+=(-audiodev "${AUDIO_BACKEND},id=snd0")
+    case "$AUDIO_CARD" in
+        hda) qemu_args+=(-device "intel-hda${HDA_OPTIONS:+,$HDA_OPTIONS}"
+                         -device hda-output,audiodev=snd0) ;;
+        sb16) qemu_args+=(-device sb16,iobase=0x220,irq=5,dma=1,audiodev=snd0) ;;
+        *) echo "run.sh: AUDIO_CARD has to be hda or sb16" >&2; exit 2 ;;
+    esac
 fi
 
 if [ -n "$FORCE_TCG" ]; then
@@ -111,7 +118,7 @@ fi
 
 # Drivers for old hardware are modules, which the kernel loads when it is told to.
 modules=()
-if [ "$AUDIO" = 1 ]; then
+if [ "$AUDIO" = 1 ] && [ "$AUDIO_CARD" = sb16 ]; then
     modules+=(sb16)
 fi
 if [ "$FS_BUS" = ide ]; then
