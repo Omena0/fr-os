@@ -159,7 +159,7 @@ static int volume_open(struct ext4_volume *vol, struct vfs_super *sb,
     vol->hash_version = MIN(s->def_hash_version, EXT4_HASH_TEA);
     if (s->flags & EXT4_FLAG_UNSIGNED_HASH)
         vol->hash_version += EXT4_HASH_UNSIGNED;
-    vol->extra_isize = (u16)MIN(MAX(s->want_extra_isize, s->min_extra_isize),
+    vol->extra_isize = (u16)MIN((u32)MAX(s->want_extra_isize, s->min_extra_isize),
                                 vol->inode_size - EXT4_OLD_INODE_SIZE);
     if (!vol->extra_isize && vol->inode_size > EXT4_OLD_INODE_SIZE)
         vol->extra_isize = sizeof(struct ext4_disk_inode) - EXT4_OLD_INODE_SIZE;

@@ -47,11 +47,18 @@ typedef size_t   ksize_t;
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
+/* These evaluate each argument once. */
 #ifndef MIN
-#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MIN(a, b) __extension__({ \
+    __auto_type min_a_ = (a);     \
+    __auto_type min_b_ = (b);     \
+    min_a_ < min_b_ ? min_a_ : min_b_; })
 #endif
 #ifndef MAX
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define MAX(a, b) __extension__({ \
+    __auto_type max_a_ = (a);     \
+    __auto_type max_b_ = (b);     \
+    max_a_ > max_b_ ? max_a_ : max_b_; })
 #endif
 
 #define UNUSED(x) ((void)(x))

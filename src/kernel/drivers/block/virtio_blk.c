@@ -228,7 +228,7 @@ static int blk_setup(struct virtio_blk *blk, struct pci_device *pci)
         return -ENOMEM;
     blk->control = phys_to_virt(page_to_phys(blk->control_page));
 
-    blk->max_segments = MIN(MAX_SEGMENTS, virtqueue_size(blk->vq) - 2u);
+    blk->max_segments = MIN((unsigned)MAX_SEGMENTS, virtqueue_size(blk->vq) - 2u);
     if (blk->vdev.features & VIRTIO_BLK_F_SEG_MAX)
         blk->max_segments = MAX(2u, MIN(blk->max_segments, config->seg_max));
 
