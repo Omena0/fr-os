@@ -466,9 +466,7 @@ static void exception_handler(struct interrupt_frame *f){
     if (f->vector == VECTOR_PAGE_FAULT) {
         /* CR2, not RIP: CR2 holds the address that was being accessed,
          * which is what the VMM has to look up. */
-        long r = vmm_handle_page_fault(current_mm(),
-                           (virt_addr_t)read_cr2(),
-                           f->error_code);
+        long r = mm_handle_fault(current_mm(), read_cr2(), f->error_code);
         if (r == 0)
             return;
         /*

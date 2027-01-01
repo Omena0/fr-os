@@ -22,6 +22,7 @@
 #include <panic.h>
 #include <percpu.h>
 #include <types.h>
+#include <uapi/errno.h>
 
 KLOG_SUBSYSTEM("vmm");
 
@@ -176,20 +177,14 @@ void vmm_tlb_flush_entry(phys_addr_t pgd, virt_addr_t virt)
  * table, only the rest of the address, so descending would read a physical
  * address as a pointer. The leaf PTE, when there is one, is returned through
  * `leaf` and is always indexed by PT_ENTRY_OF regardless of the level asked
- * for.
- *
- * `leaf` is only valid until the next call. It points into the direct map, and
- * the caller is expected to read the entry immediately — which is the whole
- * point of the walk being four dependent loads rather than eight.
+ * for. It points into the direct map, and stays valid as long as the table does.
  */
 static phys_addr_t walk(phys_addr_t pgd, virt_addr_t virt, unsigned level,
             uint64_t **leaf)
 {
-    static const unsigned pml4_idx_at[5] = { 0, 0, 0, 0, 0 };
     phys_addr_t table = pgd;
     uint64_t *entries;
 
-    (void)pml4_idx_at;
     if (leaf)
         *leaf = NULL;
 
@@ -216,57 +211,6 @@ static phys_addr_t walk(phys_addr_t pgd, virt_addr_t virt, unsigned level,
         *leaf = &entries[PT_ENTRY_OF(virt)];
     }
     return table;
-}
-
-/* Debug: walk 4-level page table and dump all PTEs/PDEs */
-void vmm_debug_walk(phys_addr_t pgd, virt_addr_t virt)
-{
-    uint64_t *pml4 = phys_to_virt(pgd);
-    unsigned pml4_idx = PML4_ENTRY_OF(virt);
-    uint64_t pml4e = pml4[pml4_idx];
-
-    klog(KLOG_DEBUG, "vmm: debug walk va=%lx pml4e=%lx ", (unsigned long)virt, (unsigned long)pml4e);
-
-    if (!(pml4e & PTE_PRESENT)) {
-        klog(KLOG_DEBUG, "pml4 not present\n");
-        return;
-    }
-
-    phys_addr_t pdpt = pml4e & PTE_ADDR_MASK;
-    uint64_t *pdpt_entries = phys_to_virt(pdpt);
-    unsigned pdpt_idx = PDPT_ENTRY_OF(virt);
-    uint64_t pdpte = pdpt_entries[pdpt_idx];
-
-    klog(KLOG_DEBUG, "pdpte=%lx ", (unsigned long)pdpte);
-
-    if (!(pdpte & PTE_PRESENT)) {
-        klog(KLOG_DEBUG, "pdpt not present\n");
-        return;
-    }
-
-    phys_addr_t pd = pdpte & PTE_ADDR_MASK;
-    uint64_t *pd_entries = phys_to_virt(pd);
-    unsigned pd_idx = PD_ENTRY_OF(virt);
-    uint64_t pde = pd_entries[pd_idx];
-
-    klog(KLOG_DEBUG, "pde=%lx ", (unsigned long)pde);
-
-    if (!(pde & PTE_PRESENT)) {
-        klog(KLOG_DEBUG, "pd not present\n");
-        return;
-    }
-
-    if (pde & PTE_PS) {
-        klog(KLOG_DEBUG, "large page, phys=%lx\n", (unsigned long)(pde & PTE_ADDR_MASK));
-        return;
-    }
-
-    phys_addr_t pt = pde & PTE_ADDR_MASK;
-    uint64_t *pt_entries = phys_to_virt(pt);
-    unsigned pt_idx = PT_ENTRY_OF(virt);
-    uint64_t pte = pt_entries[pt_idx];
-
-    klog(KLOG_DEBUG, "pte=%lx pa=%lx\n", (unsigned long)pte, (unsigned long)(pte & PTE_ADDR_MASK));
 }
 
 /* ------------------------------------------------- bootstrap mapping ------- */
@@ -454,51 +398,23 @@ void vmm_switch_to_kernel_pgd(void)
 
 /* ------------------------------------------------- page tables -------------- */
 
-phys_addr_t pt_alloc_zeroed(unsigned count)
+phys_addr_t pt_alloc(void)
 {
-    phys_addr_t first = 0;
+    struct page *page = pmm_alloc_page(GFP_ZERO);
 
-    for (unsigned i = 0; i < count; i++) {
-        struct page *p = pmm_alloc_page(0);
-
-        if (!p)
-            return first;
-        if (!first)
-            first = page_to_phys(p);
-        memset(phys_to_virt(page_to_phys(p)), 0, PAGE_SIZE);
-    }
-    return first;
+    return page ? page_to_phys(page) : 0;
 }
 
-void pt_free(phys_addr_t pgd, unsigned count)
+void pt_free(phys_addr_t table)
 {
-    for (unsigned i = 0; i < count; i++)
-        pmm_free_pages(phys_to_page(pgd + (phys_addr_t)i * PAGE_SIZE), 0);
+    pmm_free_pages(phys_to_page(table), 0);
 }
 
-/* Build the PD and PT that `virt` needs but does not have yet. */
 /*
- * Create whatever intermediate tables an address needs, top down.
- *
- * This used to build a PD and a PT and nothing else, and bailed with -1 if the
- * PDPT was absent. Nothing else in the tree ever created a PDPT or a PML4 entry,
- * so:
- *
- *   - vmalloc() mapped at VMALLOC_AREA = 0xFFFFC00000000000, which is PML4
- *     index **384**. Nothing installed PML4[384] in the kernel PML4, so every
- *     single vmalloc returned NULL. That silently took out vma_alloc() (every
- *     mm_add_vma), kstack_alloc(), and every kmalloc() larger than 4096 --
- *     and it did so by returning failure, not by faulting, so nothing looked
- *     broken until something needed one of them.
- *
- *   - a user address space has PML4[256] and PML4[511] and nothing else, so
- *     PML4[0..255] are zero. Every user address failed the walk, demand paging
- *     returned -ENOMEM, and execve failed at the first write to user memory.
- *
- * The fix is to walk down from the PML4 creating whatever is missing at each
- * level. Supervisor-only, always: a user process must not be able to reach the
- * tables that describe it. User *access* to the pages those tables map is a
- * separate matter, decided per-PTE below.
+ * Create the tables above the page table entry of an address, as far as they are
+ * missing. For the address of a process each of them needs PTE_USER: without it in one of
+ * them, the processor refuses the access whatever the last entry says. Who can reach the
+ * tables themselves is another matter.
  */
 static int build_missing_tables(phys_addr_t pgd, virt_addr_t virt, bool user)
 {
@@ -507,38 +423,11 @@ static int build_missing_tables(phys_addr_t pgd, virt_addr_t virt, bool user)
     uint64_t want = PTE_PRESENT | PTE_WRITE | (user ? PTE_USER : 0);
     phys_addr_t table = pgd;
 
-    /*
-     * Walk down from the PML4, creating whatever is missing.
-     *
-     * `user` has to reach every level, not just the leaf. A clear U/S in
-     * *any* upper-level entry overrides the U/S in the PTE and makes the whole
-     * translation supervisor-only, so a leaf marked PTE_USER underneath
-     * supervisor-only tables is still unreachable from ring 3 -- and the only
-     * symptom is a #PF on the first user fetch, with error code bit 0 set,
-     * which is indistinguishable from a page that is genuinely not present.
-     *
-     * So an entry that already exists also gets promoted, not just created.
-     * Without that, a supervisor-only table built for an early mapping keeps
-     * its U/S clear and every user mapping placed under it is dead on arrival,
-     * and the mapping that discovers it has no way to tell why.
-     *
-     * The old code also left U/S clear here on purpose, on the theory that a
-     * user process must not be able to reach the tables that describe it. That
-     * is not what U/S on an upper-level entry does. It does not gate access to
-     * the tables -- those live in kernel memory, behind the kernel window, and
-     * their own mapping is what protects them. It gates the *translation*.
-     *
-     * The loop covers three entries -- PML4, PDPT, PD -- and no more. There
-     * are three intermediate tables above the leaf; a fourth level here would
-     * point a page-table entry at another page table, and it did: the boot
-     * triple-faulted in sched_init before this stopped. The leaf PTE is the
-     * caller's to write.
-     */
     for (int level = 0; level < 3; level++) {
         uint64_t *slot = &((uint64_t *)phys_to_virt(table))[idx[level]];
 
         if (!(*slot & PTE_PRESENT)) {
-            phys_addr_t fresh = pt_alloc_zeroed(1);
+            phys_addr_t fresh = pt_alloc();
 
             if (!fresh)
                 return -1;
@@ -553,6 +442,22 @@ static int build_missing_tables(phys_addr_t pgd, virt_addr_t virt, bool user)
         tlb_flush_entry(pgd, virt);
 
     return 0;
+}
+
+/* An entry of the last level that has a page, even if it cannot be used. */
+#define PTE_HAS_PAGE (PTE_PRESENT | PTE_PROTNONE)
+
+static uint64_t prot_bits(uint32_t prot)
+{
+    /* There is no way to forbid reading only. A page that cannot be used at all keeps its
+     * place in the entry, for when that changes. */
+    if (!(prot & (VM_READ | VM_WRITE | VM_EXEC)))
+        return PTE_PROTNONE;
+    return PTE_PRESENT |
+           ((prot & VM_WRITE) ? PTE_WRITE : 0) |
+           ((prot & VM_USER) ? PTE_USER : 0) |
+           ((prot & VM_NOCACHE) ? PTE_PCD | PTE_PWT : 0) |
+           ((prot & VM_EXEC) ? 0 : PTE_NX);
 }
 
 int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
@@ -573,16 +478,11 @@ int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
             return -1;
     }
 
-    if (*pte & (PTE_PRESENT | PTE_PROTNONE))
+    if (*pte & PTE_HAS_PAGE)
         return -1;  /* remapping an occupied PTE is a caller bug, not a
                  * thing to paper over by overwriting */
 
-    *pte = (phys & PTE_ADDR_MASK) | PTE_PRESENT |
-           ((prot & VM_WRITE) ? PTE_WRITE : 0) |
-           ((prot & VM_USER) ? PTE_USER : 0) |
-           ((prot & VM_NOCACHE) ? PTE_PCD | PTE_PWT : 0) |
-           ((prot & VM_EXEC) ? 0 : PTE_NX);
-
+    *pte = (phys & PTE_ADDR_MASK) | prot_bits(prot);
     tlb_flush_entry(pgd, virt);
     return 0;
 }
@@ -594,7 +494,7 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt)
     phys_addr_t phys;
 
     if (!table || !pte ||
-        !(*pte & (PTE_PRESENT | PTE_PROTNONE)))
+        !(*pte & PTE_HAS_PAGE))
         return 0;
     phys = *pte & PTE_ADDR_MASK;
     *pte = 0;
@@ -602,137 +502,180 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt)
     return phys;
 }
 
+/* ---------------------------------------------------- ranges of a process --- */
+
 /*
- * Remove all leaf mappings intersecting [start, end). This walks only page
- * tables that actually exist, so a huge sparse mmap/munmap range does not turn
- * into billions of failed four-level lookups while interrupts are disabled.
- *
- * Returns true when the table has become empty and its parent may free it.
- * Large-page leaves are deliberately retained: user VMAs currently use 4 KiB
- * pages, and splitting a hardware large page requires a separate demotion path.
+ * Call `change` for every page in [start, end), with its entry and its address. Tables
+ * that do not exist are skipped as a whole, so the time depends on what is mapped and not
+ * on how large the range is. `level` is that of `table`, which begins at `base`. With
+ * `prune`, tables that are empty afterwards are freed. Returns whether `table` is.
  */
-static bool unmap_table_range(phys_addr_t pgd, phys_addr_t table_phys,
-                              unsigned level, virt_addr_t base,
-                              virt_addr_t start, virt_addr_t end)
+struct range_walk {
+    virt_addr_t start, end;
+    bool prune;
+    int (*change)(struct range_walk *walk, uint64_t *pte, virt_addr_t virt);
+    phys_addr_t pgd;            /* whose tables these are */
+    phys_addr_t other;          /* where vmm_share_range() and vmm_move_range() go */
+    virt_addr_t to;
+    uint32_t prot;
+    int error;                  /* stop, because of this */
+};
+
+static bool walk_range(struct range_walk *walk, phys_addr_t table, unsigned level,
+                       virt_addr_t base)
 {
-    uint64_t *entries = phys_to_virt(table_phys);
-    u64 span = 1ULL << (12 + 9 * (level - 1));
-    bool empty = true;
+    uint64_t *entries = phys_to_virt(table);
+    unsigned shift = PAGE_SHIFT + 9 * (level - 1);
+    virt_addr_t last = MIN(walk->end - 1, base + ((1ULL << (shift + 9)) - 1));
+    unsigned first = walk->start > base ? (unsigned)((walk->start - base) >> shift) : 0;
 
-    for (unsigned i = 0; i < 512; i++) {
-        u64 entry = entries[i];
-        virt_addr_t entry_start = base + (u64)i * span;
-        virt_addr_t entry_end = entry_start + span;
-
-        if (!entry)
-            continue;
-        if (entry_end <= start || entry_start >= end) {
-            empty = false;
-            continue;
-        }
+    for (unsigned i = first; i <= (last - base) >> shift && !walk->error; i++) {
+        virt_addr_t virt = base + ((virt_addr_t)i << shift);
 
         if (level == 1) {
-            if (entry & (PTE_PRESENT | PTE_PROTNONE)) {
-                entries[i] = 0;
-                tlb_flush_entry(pgd, entry_start);
-                pmm_free_pages(phys_to_page(entry & PTE_ADDR_MASK), 0);
-            } else {
-                empty = false;
-            }
-            continue;
-        }
+            if (entries[i] & PTE_HAS_PAGE)
+                walk->error = walk->change(walk, &entries[i], virt);
+        } else if (entries[i] & PTE_PRESENT) {
+            phys_addr_t below = entries[i] & PTE_ADDR_MASK;
 
-        if (!(entry & PTE_PRESENT) || (entry & PTE_PS)) {
-            /* No current user mapping path creates large-page leaves. Do not
-             * reinterpret their physical address as a child page table. */
-            empty = false;
-            continue;
-        }
-
-        {
-            phys_addr_t child = entry & PTE_ADDR_MASK;
-            bool child_empty = unmap_table_range(pgd, child, level - 1,
-                                                  entry_start, start, end);
-            if (child_empty) {
+            if (walk_range(walk, below, level - 1, virt)) {
                 entries[i] = 0;
-                pmm_free_pages(phys_to_page(child), 0);
-            } else {
-                empty = false;
+                pt_free(below);
             }
         }
     }
-
-    return empty;
+    if (!walk->prune)
+        return false;
+    for (unsigned i = 0; i < 512; i++)
+        if (entries[i])
+            return false;
+    return true;
 }
 
-int vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
+static int change_range(struct range_walk *walk)
 {
-    if (!pgd || end <= start ||
-        !IS_ALIGNED(start, PAGE_SIZE) || !IS_ALIGNED(end, PAGE_SIZE))
-        return -EINVAL;
+    if (walk->start < walk->end)
+        walk_range(walk, walk->pgd, 4, 0);
+    return walk->error;
+}
 
-    (void)unmap_table_range(pgd, pgd, 4, 0, start, end);
+static int unmap_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)
+{
+    struct page *page = phys_to_page(*pte & PTE_ADDR_MASK);
+
+    *pte = 0;
+    tlb_flush_entry(walk->pgd, virt);
+    page_put(page);
     return 0;
 }
 
-int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot)
+void vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
+{
+    struct range_walk walk = {
+        .pgd = pgd, .start = start, .end = end, .prune = true, .change = unmap_entry,
+    };
+
+    change_range(&walk);
+}
+
+static int protect_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)
+{
+    phys_addr_t frame = *pte & PTE_ADDR_MASK;
+    uint64_t bits = prot_bits(walk->prot);
+
+    /* Others have this page too. The first write gets a copy, see fault.c. */
+    if (page_is_shared(phys_to_page(frame)))
+        bits &= ~PTE_WRITE;
+    *pte = frame | bits | (*pte & (PTE_ACCESSED | PTE_DIRTY));
+    tlb_flush_entry(walk->pgd, virt);
+    return 0;
+}
+
+void vmm_protect_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end, uint32_t prot)
+{
+    struct range_walk walk = {
+        .pgd = pgd, .start = start, .end = end, .prot = prot, .change = protect_entry,
+    };
+
+    change_range(&walk);
+}
+
+/* The entry of `virt`, with the tables above it. NULL if there is no memory for them. */
+static uint64_t *entry_for(phys_addr_t pgd, virt_addr_t virt)
 {
     uint64_t *pte = NULL;
-    phys_addr_t table = walk(pgd, virt, 1, &pte);
-    uint64_t old, entry;
-    phys_addr_t phys;
 
-    if (!table || !pte)
-        return 0;
-    old = *pte;
-    if (!(old & (PTE_PRESENT | PTE_PROTNONE)))
-        return 0;
+    if (!walk(pgd, virt, 1, &pte) && build_missing_tables(pgd, virt, true) == 0)
+        walk(pgd, virt, 1, &pte);
+    return pte;
+}
 
-    phys = old & PTE_ADDR_MASK;
-    if (!(prot & (VM_READ | VM_WRITE | VM_EXEC))) {
-        /*
-         * x86 has no read-disable bit. A non-present entry prevents all
-         * accesses; PTE_PROTNONE retains the physical frame so later mprotect
-         * can restore access without losing the page contents.
-         */
-        entry = phys | PTE_PROTNONE;
-    } else {
-        entry = phys | PTE_PRESENT |
-                ((prot & VM_WRITE) ? PTE_WRITE : 0) |
-                ((prot & VM_USER) ? PTE_USER : 0) |
-                ((prot & VM_EXEC) ? 0 : PTE_NX) |
-                (old & (PTE_ACCESSED | PTE_DIRTY));
+static int share_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)
+{
+    uint64_t *copy = entry_for(walk->other, virt);
+
+    if (!copy)
+        return -ENOMEM;
+    if (*pte & PTE_WRITE) {
+        *pte &= ~PTE_WRITE;
+        tlb_flush_entry(walk->pgd, virt);
     }
-
-    *pte = entry;
-    tlb_flush_entry(pgd, virt);
+    page_get(phys_to_page(*pte & PTE_ADDR_MASK));
+    *copy = *pte;
     return 0;
 }
 
-int vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys,
-            uint64_t **leaf)
+int vmm_share_range(phys_addr_t to, phys_addr_t from, virt_addr_t start, virt_addr_t end)
+{
+    struct range_walk walk = {
+        .pgd = from, .other = to, .start = start, .end = end, .change = share_entry,
+    };
+
+    return change_range(&walk);
+}
+
+static int move_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)
+{
+    uint64_t *moved = entry_for(walk->pgd, walk->to + (virt - walk->start));
+
+    if (!moved)
+        return -ENOMEM;
+    *moved = *pte;
+    *pte = 0;
+    tlb_flush_entry(walk->pgd, virt);
+    return 0;
+}
+
+int vmm_move_range(phys_addr_t pgd, virt_addr_t from, virt_addr_t to, size_t size)
+{
+    struct range_walk walk = {
+        .pgd = pgd, .start = from, .end = from + size, .to = to, .change = move_entry,
+    };
+    struct range_walk back = {
+        .pgd = pgd, .start = to, .end = to + size, .to = from, .change = move_entry,
+    };
+    int rc = change_range(&walk);
+
+    /* The tables for the way back are still there. */
+    if (rc < 0)
+        change_range(&back);
+    return rc;
+}
+
+/* ------------------------------------------------------------ translation ---- */
+
+bool vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys, uint64_t **leaf)
 {
     uint64_t *pte = NULL;
-    phys_addr_t table = walk(pgd, virt, 1, &pte);
 
+    walk(pgd, virt, 1, &pte);
     if (leaf)
         *leaf = pte;
-    if (!table || !pte || !(*pte & PTE_PRESENT)) {
-        if (phys)
-            *phys = 0;
-        return 0;
-    }
+    if (!pte || !(*pte & PTE_PRESENT))
+        return false;
     if (phys)
-        *phys = (*pte) & PTE_ADDR_MASK;
-    return 1;
-}
-
-phys_addr_t vmm_translate(phys_addr_t pgd, virt_addr_t virt, uint64_t **leaf)
-{
-    phys_addr_t phys = 0;
-
-    vmm_lookup_page(pgd, virt, &phys, leaf);
-    return phys;
+        *phys = *pte & PTE_ADDR_MASK;
+    return true;
 }
 
 phys_addr_t kernel_ptr_to_phys(const void *ptr)

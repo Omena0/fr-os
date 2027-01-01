@@ -581,6 +581,33 @@ int sys_mprotect(void *addr, size_t len, int prot)
     return (int)check0(__syscall3(SYS_mprotect, (long)addr, (long)len, prot));
 }
 
+void *sys_mremap(void *addr, size_t old_len, size_t new_len, int flags, void *to)
+{
+    long ret = __syscall5(SYS_mremap, (long)addr, (long)old_len, (long)new_len, flags,
+                          (long)to);
+
+    if (ret < 0) {
+        __errno = (int)-ret;
+        return MAP_FAILED;
+    }
+    return (void *)ret;
+}
+
+int sys_madvise(void *addr, size_t len, int advice)
+{
+    return (int)check0(__syscall3(SYS_madvise, (long)addr, (long)len, advice));
+}
+
+int sys_mlock(const void *addr, size_t len)
+{
+    return (int)check0(__syscall2(SYS_mlock, (long)addr, (long)len));
+}
+
+int sys_munlock(const void *addr, size_t len)
+{
+    return (int)check0(__syscall2(SYS_munlock, (long)addr, (long)len));
+}
+
 pid_t sys_getpid(void)
 {
     return (pid_t)__syscall0(SYS_getpid);

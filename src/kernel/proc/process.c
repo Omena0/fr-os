@@ -1,22 +1,7 @@
 /*
- * process.c — the process lifecycle: user-pointer access, exit/wait,
- * fork/clone, exec/ELF entry, init creation, and fatal-fault termination.
- * File objects and the descriptor table live in proc/file.c.
- *
- * Two things live here that a reader might not expect.
- *
- * First, the user-pointer access path. Nothing in this kernel dereferences an
- * address a user process supplied without going through user_range_ok() and a
- * page-by-page vmm_translate(). A pointer is data, and treating it as data is
- * the difference between a kernel that survives a hostile program and one that
- * does not. The page walk also materialises a page that is mapped but not
- * present, because "the user wrote to a byte in a page it has not touched yet"
- * is ordinary behaviour, not an attack.
- *
- * Second, fork is an eager page-table copy rather than copy-on-write. See
- * sys_fork() for the reasoning; the short version is that a real COW
- * implementation needs a write-fault hook in a file this subsystem does not
- * own, and a slower correct fork beats a fast one that corrupts memory.
+ * process.c - the life of a process: fork and clone, exec, exit and wait, the first
+ * process, and what happens when one crashes. Open files and descriptors are in file.c, and
+ * the memory of a process is in mm/.
  */
 #include <stdbool.h>
 #include <io.h>
@@ -42,14 +27,6 @@
 #include <console.h>
 
 KLOG_SUBSYSTEM("process");
-
-/*
- * The user half of the address space. Anything at or above this is either
- * kernel, non-canonical, or the direct map, and none of it is reachable from
- * ring 3, so an address here is a necessary (not sufficient) condition for a
- * user pointer to be plausible.
- */
-#define USER_ADDRESS_MAX 0x0000800000000000ULL
 
 /* User RFLAGS for a fresh process: IF set, bit 1 reserved, the rest clear. */
 #define USER_DEFAULT_RFLAGS 0x202ULL
@@ -115,344 +92,6 @@ static int setup_console_fds(struct task *t)
             return -EMFILE;
     }
     return 0;
-}
-
-/* -------------------------------------------------------- user memory ------- */
-
-u64 user_range_end(u64 addr, size_t len)
-{
-    if (len == 0)
-        return addr;
-    if (len > USER_ADDRESS_MAX - addr)
-        return USER_ADDRESS_MAX;
-    return addr + len;
-}
-
-bool user_range_ok(struct address_space *mm, u64 addr, size_t len)
-{
-    if (!mm)
-        return false;
-    if (len == 0)
-        return true;
-    /*
-     * Two conditions in one comparison: `addr` must be below the user
-     * boundary, and the whole range must fit under it. A length that
-     * overflows u64 also fails the second test, so there is no separate
-     * wrap check and no way for addr+len to wrap onto a valid-looking
-     * address.
-     */
-    if (addr >= USER_ADDRESS_MAX)
-        return false;
-    if (len > USER_ADDRESS_MAX - addr)
-        return false;
-    return true;
-}
-
-/*
- * Resolve one user page to a kernel pointer, faulting it in if it is mapped but
- * not present. Returns NULL if the page belongs to no VMA.
- *
- * `write` selects the fault error code: a copy out of user space only needs the
- * page readable, while a copy in needs it writable. Getting this wrong would
- * let a read fault pre-fault a page the process has no write permission on,
- * which is a smaller hole but still a hole.
- */
-static void *user_page(struct address_space *mm, virt_addr_t vaddr, bool write)
-{
-    /*
-     * Bound-check before translating, not after.
-     *
-     * A process PML4 carries the direct map at PML4[256], so the four-level
-     * walk happily resolves a *user* address such as 0x800000001000: PML4 index
-     * 256 lands in the direct map and the translation succeeds, returning
-     * physical 0x1000. phys_to_virt() then hands the caller a kernel pointer
-     * to a frame the process does not own, and every user-supplied address
-     * that reaches here without a prior range check is a read or write of
-     * arbitrary kernel-reachable memory.
-     *
-     * `vmm_translate` cannot do this check itself: it is also used to walk
-     * kernel addresses, which are of course far above USER_ADDRESS_MAX. The
-     * user half has to be policed where the user half is known, which is here.
-     *
-     * The callers that validate ranges already did, so this is a second line
-     * of defence -- but it is the one that does not depend on every future
-     * caller remembering. Both routes that reach user_page() with an
-     * ELF-controlled or syscall-controlled address rely on some other check
-     * today, and a check that depends on every caller being careful is not
-     * a check.
-     */
-    if (vaddr >= USER_ADDRESS_MAX)
-        return NULL;
-
-    phys_addr_t phys = 0;
-
-    /*
-     * vmm_lookup_page(), not vmm_translate(). The latter returns 0 for "not
-     * translated", which is indistinguishable from a legitimate mapping of
-     * physical frame 0 -- and a caller testing it for non-zero is reading a
-     * *physical address* as a *presence flag*. Frame 0 is not mapped today, so
-     * the two have not yet collided, but this is a user-supplied address and
-     * the cost of being wrong is reading a kernel frame.
-     */
-    if (!vmm_lookup_page(mm->pgd, vaddr, &phys, NULL)) {
-        uint64_t error = PTE_PRESENT | PTE_USER;
-
-        if (write)
-            error |= PTE_WRITE;
-
-        /* `mm`, not the current address space: this runs from the ELF loader
-         * during execve, where the image is being built in a new address space
-         * while the CPU is still on the old PML4. */
-        if (vmm_handle_page_fault(mm, vaddr, error) != 0)
-            return NULL;
-
-        if (!vmm_lookup_page(mm->pgd, vaddr, &phys, NULL))
-            return NULL;
-    }
-
-    return phys_to_virt(phys);
-}
-
-/*
- * The one copy primitive. `to_user` selects the direction; everything else —
- * range validation, page-by-page translation, the fault-in — is shared, so
- * there is no second path that could forget a check.
- */
-static long user_copy(struct address_space *mm, void *kbuf, u64 user,
-              const void *kother, size_t n, bool to_user)
-{
-    if (!user_range_ok(mm, user, n))
-        return -EFAULT;
-    if (n == 0)
-        return 0;
-
-    size_t done = 0;
-
-    while (done < n) {
-        u64 cur = user + done;
-        virt_addr_t vaddr = (virt_addr_t)ALIGN_DOWN(cur, PAGE_SIZE);
-        size_t off = (size_t)(cur & (PAGE_SIZE - 1));
-        size_t chunk = PAGE_SIZE - off;
-
-        if (chunk > n - done)
-            chunk = n - done;
-
-        u8 *page = user_page(mm, vaddr, to_user);
-
-        if (!page) {
-            /*
-             * A page that will not fault in is an error in *both*
-             * directions, and reading used to be treated differently:
-             * this branch memset the destination and carried on, so
-             * copy_from_user() returned the requested byte count and
-             * the caller had no way to tell that not one of those bytes
-             * came from the process.
-             *
-             * The stated reason -- "an untouched byte of an anonymous
-             * mapping reads as zero" -- does not apply here, because
-             * user_page() above has already *asked* for the page: it
-             * called vmm_handle_page_fault() with a read error code, and
-             * that call is what makes an untouched anonymous page
-             * readable. It returns non-zero for exactly two reasons --
-             * the address belongs to no VMA, or the VMA's prot denies
-             * the access -- and neither of them means zero. Linux's
-             * copy_from_user() reports EFAULT for both.
-             *
-             * What the zero-fill cost is the whole reason this is
-             * changed rather than merely documented. It made a
-             * *wrong address space* silent instead of loud:
-             *
-             *     copy_from_user dst=.. src=40d580 n=34 | t->mm->pgd=bdc56000
-             *     tty_write       buf=..  count=34       | 34 zero bytes
-             *
-             * src 0x40d580 was the calling process's own stdio buffer,
-             * which does not exist in the address space execve had just
-             * installed. user_range_ok() only checks that the address
-             * is below USER_ADDRESS_MAX, so it passed; the page was not
-             * there; and the zeros were written to the console as if the
-             * process had asked for them. 250 bytes of it, which is
-             * where the NUL run in the log came from. A fabricated read
-             * is the one error in this file that produces no evidence,
-             * so it is made a fault.
-             */
-            return -EFAULT;
-        }
-
-        /*
-         * Direction matters, and both halves are wrong without it.
-         *
-         *   to_user   : kbuf is the kernel *source*, the page is the user
-         *               destination  ->  page <- kbuf
-         *   !to_user  : kbuf is the kernel *destination*, the page is the
-         *               user source  ->  kbuf <- page
-         *
-         * The !to_user branch used `memcpy(page + off, kother + done)`,
-         * which copies *into* the user page from kother and never touches
-         * the kernel destination at all. copy_from_user passes kother =
-         * NULL, so every byte came from address `done` -- 0, 1, 2, ... --
-         * and the caller's buffer was left holding whatever was already in
-         * it. A read() that "succeeded" would return uninitialised stack.
-         *
-         * The kernel destination being untouched is why this never showed up
-         * as a fault: nothing is ever read from an unmapped address except
-         * the first byte or two, and the write target is always valid.
-         */
-        if (to_user)
-            memcpy((u8 *)page + off, (const u8 *)kbuf + done, chunk);
-        else
-            memcpy((u8 *)kbuf + done, page + off, chunk);
-        done += chunk;
-    }
-
-    /*
-     * The loop's postcondition, checked rather than assumed. Every path out
-     * of it is either `return -EFAULT` or `done += chunk`, so this cannot
-     * fire -- which is the point. copy_from_user()'s return value is a
-     * *count*, and a count is indistinguishable from "this many bytes were
-     * really transferred" unless it is guaranteed to be one or the other.
-     * Callers in another file (file_read, file_write) add the count to a
-     * total and hand it to userspace, so a short copy here would be a
-     * syscall that reports having read data it never read.
-     */
-    if (done != n)
-        return -EFAULT;
-    return (long)done;
-}
-
-long copy_from_user(void *dst, u64 src, size_t n)
-{
-    struct task *t = current_task();
-
-    if (!t || !t->mm)
-        return -EFAULT;
-    return user_copy(t->mm, dst, src, NULL, n, false);
-}
-
-long copy_to_user(u64 dst, const void *src, size_t n)
-{
-    struct task *t = current_task();
-
-    if (!t || !t->mm)
-        return -EFAULT;
-    return user_copy(t->mm, (void *)src, dst, src, n, true);
-}
-
-/* Validate and fault in a writable user range before an operation that may
- * block. Reading from a console before discovering an invalid destination
- * would otherwise sleep forever instead of returning EFAULT. */
-long user_write_range_prepare(struct address_space *mm, u64 addr, size_t len)
-{
-    size_t done = 0;
-
-    if (!user_range_ok(mm, addr, len))
-        return -EFAULT;
-    while (done < len) {
-        virt_addr_t page_addr = ALIGN_DOWN(addr + done, PAGE_SIZE);
-        size_t offset = (size_t)((addr + done) & (PAGE_SIZE - 1));
-        size_t chunk = PAGE_SIZE - offset;
-
-        if (chunk > len - done)
-            chunk = len - done;
-        if (!user_page(mm, page_addr, true))
-            return -EFAULT;
-        done += chunk;
-    }
-    return 0;
-}
-
-/* Returns the length of the string, -EFAULT, or -ENAMETOOLONG if it has no end within
- * `max` bytes. Then `dst` has what fits. */
-long copy_string_from_user(char *dst, u64 src, size_t max)
-{
-    struct task *t = current_task();
-    const char *page = NULL;
-
-    if (!t || !t->mm || !max)
-        return -EFAULT;
-    for (size_t i = 0; i < max; i++) {
-        size_t off = (size_t)((src + i) & (PAGE_SIZE - 1));
-
-        if (src >= USER_ADDRESS_MAX || i >= USER_ADDRESS_MAX - src)
-            return -EFAULT;
-        if (!page || !off)
-            page = (const char *)user_page(t->mm, src + i - off, false);
-        if (!page)
-            return -EFAULT;
-        dst[i] = page[off];
-        if (!dst[i])
-            return (long)i;
-    }
-    dst[max - 1] = '\0';
-    return -ENAMETOOLONG;
-}
-
-long user_map_zero_page(struct address_space *mm, virt_addr_t addr, uint32_t prot)
-{
-    struct page *p = pmm_alloc_page(GFP_KERNEL);
-
-    if (!p)
-        return -ENOMEM;
-
-    phys_addr_t phys = page_to_phys(p);
-
-    /* Zeroed here rather than trusting GFP_ZERO: the loader and the stack
-     * builder both write a whole page and then partially overwrite it, and a
-     * page that leaked the previous tenant's data is a real information
-     * leak even if nothing reads the tail today. */
-    memset(phys_to_virt(phys), 0, PAGE_SIZE);
-
-    int r = vmm_map_page(mm->pgd, addr, phys, prot | VM_USER);
-
-    if (r < 0) {
-        pmm_free_pages(p, 0);
-        return r;
-    }
-    return 0;
-}
-
-long user_memory_write(struct address_space *mm, virt_addr_t addr,
-               const void *src, size_t len, uint32_t prot)
-{
-    size_t done = 0;
-
-    /*
-     * The whole range must be in the user half before a single byte moves.
-     *
-     * This is called from the ELF loader with a `p_vaddr` straight out of the
-     * image, so the address is exactly as trustworthy as the file. Without
-     * this, a segment with a p_vaddr of 0x800000000000 reaches user_page(),
-     * lands on PML4[256], and is written through a direct-map pointer.
-     *
-     * Checking the whole range up front rather than per page is deliberate:
-     * a partial write that faults halfway leaves the process with some of an
-     * image mapped and some not, which is worse than refusing.
-     */
-    if (!user_range_ok(mm, addr, len))
-        return -EFAULT;
-
-    while (done < len) {
-        virt_addr_t vaddr = (virt_addr_t)ALIGN_DOWN(addr + done, PAGE_SIZE);
-        size_t off = (size_t)((addr + done) & (PAGE_SIZE - 1));
-        size_t chunk = PAGE_SIZE - off;
-
-        if (chunk > len - done)
-            chunk = len - done;
-
-        u8 *page = user_page(mm, vaddr, true);
-
-        if (!page) {
-            long r = user_map_zero_page(mm, vaddr, prot);
-
-            if (r < 0)
-                return r;
-            page = user_page(mm, vaddr, true);
-            if (!page)
-                return -EFAULT;
-        }
-        memcpy(page + off, (const u8 *)src + done, chunk);
-        done += chunk;
-    }
-    return (long)done;
 }
 
 /* ----------------------------------------------------------------- exit ----- */
@@ -780,108 +419,6 @@ long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options)
 /* ---------------------------------------------------------------- fork ------ */
 
 /*
- * Page-table cloning, used by fork.
- *
- * Trade-off, stated plainly: this copies every writable user page immediately
- * rather than marking it read-only and copying on the first write fault. The
- * eager version needs no cooperation from the page-fault path, which is owned
- * by the VMM subsystem and has no notion of which pages are shared, so it is
- * correct on its own. The cost is that a fork of a 2 GiB process copies 2 GiB
- * of page tables and page contents at the moment of the call, where COW would
- * have copied only the tables.
- *
- * The change that would fix it is small and localised: mark the PTEs
- * read-only in both address spaces and have a hook at the top of the #PF
- * handler do the copy when the write bit is clear. That hook is a single
- * function this file would export; it is deliberately absent rather than
- * present-and-wrong, because a COW marker that no fault handler honours
- * corrupts memory silently.
- */
-static phys_addr_t clone_table(phys_addr_t src, unsigned level)
-{
-    struct page *np = pmm_alloc_page(GFP_KERNEL | GFP_ZERO);
-
-    if (!np)
-        return 0;
-
-    phys_addr_t nphys = page_to_phys(np);
-    u64 *dst = (u64 *)phys_to_virt(nphys);
-    u64 *src_tbl = (u64 *)phys_to_virt(src);
-    klog_emit(KLOG_DEBUG, "process",
-          "clone_table: level=%u src=%p dst=%p",
-          level, (void *)(intptr_t)src, (void *)(intptr_t)nphys);
-
-    for (unsigned i = 0; i < 512; i++) {
-        u64 e = src_tbl[i];
-
-        if (!(e & PTE_PRESENT))
-            continue;
-
-        u64 child;
-
-        if (level == 1 && !(e & PTE_PS)) {
-            /* Leaf: a fresh frame with the same contents. */
-            struct page *cp = pmm_alloc_page(GFP_KERNEL);
-
-            if (!cp)
-                return 0;
-            child = page_to_phys(cp);
-            memcpy(phys_to_virt(child), phys_to_virt(e & PTE_ADDR_MASK),
-                   PAGE_SIZE);
-        } else if (level == 3 && (e & PTE_PS)) {
-            /* 1 GiB leaf: cannot be copied eagerly (order 18 exceeds
-             * BUDDY_MAX_ORDER), so share the page. */
-            child = e & PTE_ADDR_MASK;
-        } else if (level == 2 && (e & PTE_PS)) {
-            /* 2 MiB leaf: share the page instead of copying 2 MiB. */
-            child = e & PTE_ADDR_MASK;
-        } else {
-            child = clone_table(e & PTE_ADDR_MASK, level - 1);
-            if (!child)
-                return 0;
-        }
-
-        /*
-         * The copied entry keeps the parent's protection bits, with
-         * PTE_USER forced on: every entry below the PML4's upper half
-         * is a user mapping by construction, and losing the bit here
-         * would make the child fault on its own text.
-         */
-        dst[i] = (e & ~(PTE_ADDR_MASK | PTE_PRESENT)) | child |
-             PTE_PRESENT | PTE_USER;
-    }
-    return nphys;
-}
-
-static int clone_vmas(struct address_space *dst, struct address_space *src)
-{
-    /*
-     * Refused rather than handled. mm_add_vma() takes dst->lock while this
-     * holds src->lock, which is a self-deadlock when the two are the same
-     * object -- and spinlocks in this kernel are not recursive. Fork always
-     * builds a fresh address space today, so this is unreachable, but a
-     * future in-place reuse would hang the machine with interrupts off rather
-     * than fail, and a hang is much more expensive to diagnose than an error.
-     */
-    if (dst == src)
-        return -EINVAL;
-
-    u64 flags = spinlock_irqsave(&src->lock);
-    struct list_head *pos;
-    int r = 0;
-
-    list_for_each(pos, &src->vma_list) {
-        struct vma *v = list_entry(pos, struct vma, list);
-
-        r = mm_add_vma(dst, v->start, v->end, v->prot, v->flags);
-        if (r < 0)
-            break;
-    }
-    spinlock_unlock_irqrestore(&src->lock, flags);
-    return r;
-}
-
-/*
  * The child's entry point. It does not run the parent's code path from the top;
  * it iretq's straight back to the user's syscall return site with RAX = 0.
  */
@@ -908,126 +445,6 @@ static __noreturn void fork_child_start(void *arg)
     ret_to_user_regs(&t->user_fork_regs);
     __builtin_unreachable();
 }
-
-long sys_fork(const struct fork_regs *fr)
-{
-    struct task *me = current_task();
-    struct address_space *child_mm;
-    struct address_space *parent_mm;
-    struct task *child;
-
-    klog_emit(KLOG_DEBUG, "process", "sys_fork: called, current pid=%u", (int)me->pid);
-
-    if (!me || !me->mm)
-        return -EFAULT;
-
-    parent_mm = me->mm;
-    child_mm = mm_create();
-    if (!child_mm)
-        return -ENOMEM;
-
-    /* Copy the user half of the page tables. The upper half is already
-     * correct: mm_create() seeded it with the kernel's own mappings. */
-    {
-        u64 *src = (u64 *)phys_to_virt(parent_mm->pgd);
-        u64 *dst = (u64 *)phys_to_virt(child_mm->pgd);
-
-        for (unsigned i = 0; i < 256; i++) {
-            if (!(src[i] & PTE_PRESENT))
-                continue;
-            phys_addr_t p = clone_table(src[i] & PTE_ADDR_MASK, 3);
-
-            if (!p) {
-                mm_put(child_mm);
-                return -ENOMEM;
-            }
-            dst[i] = (src[i] & ~(PTE_ADDR_MASK | PTE_PRESENT)) | p |
-                 PTE_PRESENT | PTE_USER;
-        }
-    }
-
-    if (clone_vmas(child_mm, parent_mm) < 0) {
-        mm_put(child_mm);
-        return -ENOMEM;
-    }
-
-    /* The bookkeeping fields the VMA list does not carry. */
-    child_mm->start_brk = parent_mm->start_brk;
-    child_mm->brk = parent_mm->brk;
-    child_mm->stack_top = parent_mm->stack_top;
-    child_mm->mmap_base = parent_mm->mmap_base;
-    child_mm->mmap_next = parent_mm->mmap_next;
-    child_mm->start_code = parent_mm->start_code;
-    child_mm->end_code = parent_mm->end_code;
-    child_mm->start_data = parent_mm->start_data;
-    child_mm->end_data = parent_mm->end_data;
-    child_mm->tls_ptr = parent_mm->tls_ptr;
-    child_mm->tls_size = parent_mm->tls_size;
-
-    child = task_alloc(me->comm, child_mm);
-    if (!child) {
-        mm_put(child_mm);
-        return -ENOMEM;
-    }
-
-    /*
-     * task_alloc() takes its own reference on the address space, so the
-     * mm_create() reference is spent here. Skipping this left the child's
-     * mm at refcount 2, and exit drops only one: every fork leaked the whole
-     * copied address space (page tables and all eagerly copied frames), which
-     * is why long-running shells that fork per command exhausted memory.
-     */
-    mm_put(child_mm);
-
-    if (fd_table_inherit(child, me, false) < 0) {
-        task_put(child);
-        return -ENOMEM;
-    }
-
-    task_inherit(child, me);
-    child->ppid = me->tgid;
-    child->pgid = me->pgid;
-    child->sid = me->sid;
-    child->parent = me;
-
-    /* Resume where the parent was suspended. */
-    child->user_fork_regs = *fr;
-    child->user_rip = child->user_fork_regs.rip;
-    child->user_rsp = child->user_fork_regs.rsp;
-    child->user_rflags = child->user_fork_regs.rflags;
-    /*
-     * The user RFLAGS the parent's SYSCALL frame carries has IF clear:
-     * SFMASK clears it on entry, and nothing re-sets it. A forked child
-     * resumes through ret_to_user(), which does not run the user's
-     * instructions first, so the bit stays clear and the child enters
-     * ring 3 with interrupts off. The timer cannot fire, nothing can
-     * preempt it, and the child never returns from its own syscall --
-     * the parent blocks in wait4 forever.
-     *
-     * The bit is restored by iretq on every normal return to user space,
-     * which is why the parent is fine: it runs its own instructions,
-     * hits its own SYSCALL, and the entry path re-clears IF from the
-     * RFLAGS the CPU itself loads. The child has no such trip.
-     */
-    child->user_rflags |= (1ULL << 9);
-    child->thread_fn = fork_child_start;
-    child->thread_arg = child;
-
-    signal_inherit(child, me, false, false);
-    u64 flags = spinlock_irqsave(&task_all_lock);
-
-    list_add_tail(&child->sibling, &me->children);
-    /* Take a reference for the parent's children list. */
-    refcount_inc(&child->refs);
-    spinlock_unlock_irqrestore(&task_all_lock, flags);
-
-    /* The child does not run until the parent blocks or is preempted, so
-     * the parent's return value is not yet at risk. */
-    sched_add(child);
-    return (long)child->pid;
-}
-
-/* ----------------------------------------------------------------- clone ----- */
 
 static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid,
                        u64 tls, u64 caller_rip, u64 caller_rsp,
@@ -1062,38 +479,9 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
         return -EFAULT;
 
     if (do_copy) {
-        new_mm = mm_create();
+        new_mm = mm_fork(me->mm);
         if (!new_mm)
             return -ENOMEM;
-
-        u64 *src = (u64 *)phys_to_virt(me->mm->pgd);
-        u64 *dst = (u64 *)phys_to_virt(new_mm->pgd);
-        for (unsigned i = 0; i < 256; i++) {
-            if (!(src[i] & PTE_PRESENT))
-                continue;
-            phys_addr_t p = clone_table(src[i] & PTE_ADDR_MASK, 3);
-            if (!p) {
-                mm_put(new_mm);
-                return -ENOMEM;
-            }
-            dst[i] = (src[i] & ~(PTE_ADDR_MASK | PTE_PRESENT)) | p |
-                     PTE_PRESENT | PTE_USER;
-        }
-        if (clone_vmas(new_mm, me->mm) < 0) {
-            mm_put(new_mm);
-            return -ENOMEM;
-        }
-        new_mm->start_brk = me->mm->start_brk;
-        new_mm->brk = me->mm->brk;
-        new_mm->stack_top = me->mm->stack_top;
-        new_mm->mmap_base = me->mm->mmap_base;
-        new_mm->mmap_next = me->mm->mmap_next;
-        new_mm->start_code = me->mm->start_code;
-        new_mm->end_code = me->mm->end_code;
-        new_mm->start_data = me->mm->start_data;
-        new_mm->end_data = me->mm->end_data;
-        new_mm->tls_ptr = me->mm->tls_ptr;
-        new_mm->tls_size = me->mm->tls_size;
     } else {
         new_mm = me->mm;
     }
@@ -1117,9 +505,8 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
     if (start) {
         u64 return_address = 0;
         user_stack = ALIGN_DOWN(child_stack, 16) - sizeof(u64);
-        if (user_memory_write(new_mm, user_stack, &return_address,
-                              sizeof(return_address),
-                              VM_READ | VM_WRITE | VM_USER) < 0) {
+        if (copy_to_mm(new_mm, user_stack, &return_address,
+                       sizeof(return_address)) < 0) {
             task_put(child);
             return -EFAULT;
         }
@@ -1153,8 +540,7 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
 
     if (flags & CLONE_CHILD_SETTID) {
         u32 tid = child->tid;
-        if (user_memory_write(new_mm, child_tid, &tid, sizeof(tid),
-                              VM_READ | VM_WRITE | VM_USER) < 0) {
+        if (copy_to_mm(new_mm, child_tid, &tid, sizeof(tid)) < 0) {
             task_put(child);
             return -EFAULT;
         }
@@ -1175,6 +561,11 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
     spinlock_unlock_irqrestore(&task_all_lock, child_flags);
     sched_add(child);
     return (long)child->tid;
+}
+
+long sys_fork(const struct fork_regs *fr)
+{
+    return clone_task(0, 0, 0, 0, 0, fr->rip, fr->rsp, fr->rflags, fr, 0, 0);
 }
 
 long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tls,
@@ -1282,8 +673,7 @@ static int build_user_stack(struct address_space *mm, char *const argv[],
         size_t n = strlen(argv[i]) + 1;
 
         cursor -= n;
-        if (user_memory_write(mm, (virt_addr_t)cursor, argv[i], n,
-                      VM_READ | VM_WRITE) < 0)
+        if (copy_to_mm(mm, cursor, argv[i], n) < 0)
             return -EFAULT;
         argv_at[i] = cursor;
     }
@@ -1291,8 +681,7 @@ static int build_user_stack(struct address_space *mm, char *const argv[],
         size_t n = strlen(envp[i]) + 1;
 
         cursor -= n;
-        if (user_memory_write(mm, (virt_addr_t)cursor, envp[i], n,
-                      VM_READ | VM_WRITE) < 0)
+        if (copy_to_mm(mm, cursor, envp[i], n) < 0)
             return -EFAULT;
         envp_at[i] = cursor;
     }
@@ -1303,20 +692,17 @@ static int build_user_stack(struct address_space *mm, char *const argv[],
     u64 random_addr = ALIGN_DOWN(sp - 16, 16);
     u64 random_val = tsc_read() ^ ((u64)(uintptr_t)mm << 12);
 
-    if (user_memory_write(mm, (virt_addr_t)random_addr, &random_val,
-                  sizeof(random_val), VM_READ | VM_WRITE) < 0)
+    if (copy_to_mm(mm, random_addr, &random_val, sizeof(random_val)) < 0)
         return -EFAULT;
 
     u64 p = sp;
     int rc = 0;
 
-#define STACK_PUT(word)                                                     \
-    do {                                                               \
-        if (rc == 0 &&                                            \
-            user_memory_write(mm, (virt_addr_t)p, &(word), 8,      \
-                      VM_READ | VM_WRITE) < 0)            \
-            rc = -EFAULT;                                    \
-        p += 8;                                                   \
+#define STACK_PUT(word)                                             \
+    do {                                                            \
+        if (rc == 0 && copy_to_mm(mm, p, &(word), 8) < 0)           \
+            rc = -EFAULT;                                           \
+        p += 8;                                                     \
     } while (0)
 
     STACK_PUT(argc);
@@ -1358,14 +744,12 @@ static int build_user_stack(struct address_space *mm, char *const argv[],
             u32 key = aux[i].key;
             u64 val = aux[i].val;
 
-            if (user_memory_write(mm, (virt_addr_t)p, &key, 4,
-                          VM_READ | VM_WRITE) < 0) {
+            if (copy_to_mm(mm, p, &key, 4) < 0) {
                 rc = -EFAULT;
                 break;
             }
             p += 8;
-            if (user_memory_write(mm, (virt_addr_t)p, &val, 8,
-                          VM_READ | VM_WRITE) < 0) {
+            if (copy_to_mm(mm, p, &val, 8) < 0) {
                 rc = -EFAULT;
                 break;
             }
@@ -1499,16 +883,9 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
         return r;
     }
 
-    /*
-     * The stack is one VMA covering the whole region, with nothing mapped
-     * inside it. The pages the initial frame occupies are faulted in by
-     * user_memory_write below, and the rest of the stack is populated
-     * lazily by the fault handler, which is both cheaper and what makes a
-     * large stack cost nothing until it is used.
-     */
-    r = mm_add_vma(new_mm, (virt_addr_t)USER_STACK_BASE,
-               (virt_addr_t)USER_STACK_TOP,
-               VM_READ | VM_WRITE | VM_USER, VM_ANON);
+    /* All of the stack is promised, and a page of it is there once it is used. */
+    r = (int)MIN(mm_map(new_mm, USER_STACK_BASE, USER_STACK_SIZE, VM_READ | VM_WRITE,
+                        VM_NOREPLACE), 0);
     if (r < 0) {
         klog(KLOG_ERROR, "exec: stack VMA failed: %d", r);
         mm_put(new_mm);

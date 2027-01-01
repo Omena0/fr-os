@@ -168,10 +168,10 @@ CPU exceptions are handled according to their type[^intel-sdm-interrupts]:
 | Breakpoint (#BP) | Trap | Deliver to process or kernel debugger |
 | Invalid opcode (#UD) | Fault | Send SIGILL to process |
 
-The #PF case delegates to `vmm_handle_page_fault(addr, error_code)`, which is where the VMM distinguishes a genuine bug from demand paging and from a stack growth. The exception layer classifies and reports; it does not decide what is recoverable, because that decision needs the page tables.
+The #PF case delegates to `mm_handle_fault(mm, addr, error_code)`, which distinguishes a genuine bug from demand paging and from copy-on-write. The exception layer classifies and reports; it does not decide what is recoverable, because that decision needs the areas of the process.
 
 The exception layer classifies and reports; it does not decide what is
-recoverable, because that decision needs the page tables.
+recoverable, because that decision needs the areas of the process.
 
 A ring-3 exception that cannot be resumed is raised as a signal through
 `process_terminate_from_fault()`, which the exception layer calls through a weak

@@ -1,73 +1,44 @@
 # Memory Syscalls
 
-## Syscall Table: Memory Management (Numbers 32–38)
+The numbers are in `src/include/uapi/syscall.h` and the constants in `src/include/uapi/mman.h`. Both have the values that the kernel uses. How it works is in [virtual-memory.md](../memory/virtual-memory.md).
 
-| Number | Name | Signature | Description |
-|---|---|---|---|
-| 32 | `sys_mmap` | `void *sys_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)` | Map memory or file into address space |
-| 33 | `sys_munmap` | `int sys_munmap(void *addr, size_t len)` | Remove mapping |
-| 34 | `sys_mprotect` | `int sys_mprotect(void *addr, size_t len, int prot)` | Change protection flags on a mapping |
-| 35 | `sys_mremap` | `void *sys_mremap(void *old_addr, size_t old_size, size_t new_size, int flags)` | Resize or move a mapping |
-| 36 | `sys_madvise` | `int sys_madvise(void *addr, size_t len, int advice)` | Hint to the kernel about intended memory use |
-| 37 | `sys_brk` | `void *sys_brk(void *new_brk)` | Extend or shrink the heap (data segment) |
-| 38 | `sys_mlock` | `int sys_mlock(void *addr, size_t len)` | Lock pages in memory (prevent swap) |
+| Number | Call | What it does |
+|---|---|---|
+| 32 | `mmap(addr, len, prot, flags, fd, offset)` | Map memory |
+| 33 | `munmap(addr, len)` | Remove what is mapped in a range. Nothing there is no error |
+| 34 | `mprotect(addr, len, prot)` | Change what is allowed in a range |
+| 35 | `brk(end)` | Move the end of the heap. Returns where it is after that |
+| 36 | `madvise(addr, len, advice)` | Say how a range will be used |
+| 38 | `mremap(addr, old_len, new_len, flags, new_addr)` | Change the length of a mapping, or move it |
+| 39 | `mlock(addr, len)` | Keep a range in memory |
+| 40 | `munlock(addr, len)` | The opposite |
 
-## `sys_mmap` Flags
+Addresses have to be at the start of a page, except for `mlock` and `munlock`. Lengths are rounded up to whole pages.
 
-| `flags` | Description |
+## `mmap`
+
+| `flags` | Meaning |
 |---|---|
-| `MAP_PRIVATE` | Copy-on-write; changes not visible to other mappings |
-| `MAP_SHARED` | Changes visible to other processes mapping the same object |
-| `MAP_ANONYMOUS` | Not backed by a file (ignore `fd`) |
-| `MAP_FIXED` | Map at exactly `addr` (fail if cannot) |
-| `MAP_HUGETLB` | Use 2 MB huge pages |
-| `MAP_GROWSDOWN` | For stack mappings (auto-expand downward) |
-| `MAP_POPULATE` | Pre-fault pages (load immediately) |
+| `MAP_PRIVATE`, `MAP_SHARED` | Not both. They are the same for now, see below |
+| `MAP_ANONYMOUS` | Memory with zeroes. Required, because files cannot be mapped yet |
+| `MAP_FIXED` | Exactly at `addr`, instead of what is there |
+| `MAP_FIXED_NOREPLACE` | Exactly at `addr`, or `EEXIST` if something is there |
 
-## `sys_mmap` Protection Flags (`prot`)
+`MAP_STACK`, `MAP_GROWSDOWN`, `MAP_POPULATE` and `MAP_HUGETLB` have no effect. A child gets a copy of `MAP_SHARED` memory and does not share it.
 
-| `prot` | Page table bits |
-|---|---|
-| `PROT_NONE` | No access (P=0) |
-| `PROT_READ` | Read only (U/S=user, W=0) |
-| `PROT_WRITE` | Read+write (U/S=user, W=1) |
-| `PROT_EXEC` | Read+execute (NX=0) |
+`prot` is `PROT_NONE` or a combination of `PROT_READ`, `PROT_WRITE` and `PROT_EXEC`. `PROT_WRITE` with `PROT_EXEC` is `EINVAL`: a program that generates code writes it first, and then makes it executable with `mprotect`. The processor cannot forbid reading only, so every page that can be used can be read.
 
-## `sys_madvise` Advice Values
+## `mremap`
 
-| Advice | Effect |
-|---|---|
-| `MADV_NORMAL` | Default behavior |
-| `MADV_SEQUENTIAL` | Enable aggressive read-ahead |
-| `MADV_RANDOM` | Disable read-ahead |
-| `MADV_WILLNEED` | Pre-fault the region now |
-| `MADV_DONTNEED` | Kernel may evict these pages |
-| `MADV_FREE` | Pages can be reclaimed but will be zeroed on next access |
-| `MADV_HUGEPAGE` | Enable transparent huge pages for this region |
-| `MADV_NOHUGEPAGE` | Disable THP for this region |
+A mapping grows where it is, if there is room. Otherwise it needs `MREMAP_MAYMOVE`, or the result is `ENOMEM`. `MREMAP_FIXED` moves it to `new_addr` and replaces what is there. Pages are moved and not copied. The old range has to be one area with the same protection (`EFAULT`).
 
-## `sys_brk` Implementation
+## `madvise`
 
-1. If `new_brk == 0`: return current `brk` (heap end).
-2. If `new_brk > current_brk` (expand): round up to page boundary. Check against `RLIMIT_DATA` and overcommit policy. Map anonymous pages from current `brk` to `new_brk` (`PROT_READ | PROT_WRITE | MAP_ANONYMOUS | MAP_PRIVATE`).
-3. If `new_brk < current_brk` (shrink): unmap pages from `new_brk` to old `brk`.
-4. Update `current->mm->brk`. Return new `brk`.
+`MADV_DONTNEED` frees the pages, and the next access finds zeroes. `MADV_NORMAL`, `MADV_RANDOM`, `MADV_SEQUENTIAL` and `MADV_WILLNEED` are accepted and change nothing. Everything else is `EINVAL`.
 
-## `sys_mlock` Requirements
+## `mlock`
 
-Locking pages in memory (`mlock`) prevents them from being swapped out:
-- Required by real-time processes, cryptographic key storage, and DMA buffers.
-- Requires `CAP_IPC_LOCK` or a non-zero `RLIMIT_MEMLOCK` allowance.
-- System-wide locked page limit: enforced to prevent DoS (one process locking all physical memory).
-
-## Argument Validation
-
-All memory syscall arguments are validated:
-- `addr`: must be page-aligned (or rounded down for mmap).
-- `len`: must be > 0 and < a reasonable maximum (e.g., `SIZE_MAX / 2`).
-- `prot`: only known bits may be set.
-- `flags`: only known bits may be set; incompatible combinations rejected (`MAP_SHARED | MAP_PRIVATE`).
-- `fd + offset`: for file-backed mappings, `fd` must be a valid open file with appropriate permissions.
+Memory of a process is never written to a disk to make room, so there is nothing to lock. The calls only check that the range is mapped (`ENOMEM`).
 
 ## Related Documents
 

@@ -2,57 +2,29 @@
 
 ## Overview
 
-The Virtual Memory Manager (VMM) manages per-process virtual address spaces. It maps virtual pages to physical frames, handles page faults, and provides the `mmap`/`munmap`/`mprotect` syscall interface[^intel-sdm-vol3a][^amd-apm-vol2].
+The virtual memory manager gives each process its address space, handles page faults, and provides `mmap`, `munmap`, `mprotect`, `mremap`, `madvise` and `brk`[^intel-sdm-vol3a][^amd-apm-vol2].
 
-## Virtual Memory Areas (VMAs)
+| File | Subject |
+|---|---|
+| `src/kernel/mm/mm.c` | Address spaces, and the areas inside them |
+| `src/kernel/mm/fault.c` | Page faults |
+| `src/kernel/mm/user.c` | How the kernel reads and writes the memory of a process |
+| `src/kernel/mm/vmm.c` | Page tables |
+| `src/kernel/mm/vmalloc.c` | Kernel memory with its own addresses, and kernel stacks |
 
-Each process has a set of Virtual Memory Areas (VMAs) describing the layout of its address space. A VMA is a contiguous range of virtual pages with uniform properties:
+`src/kernel/include/mm.h` describes the first three, and `vmm.h` the others.
 
-```c
-struct vma {
-    uintptr_t   start;         // start virtual address (page-aligned)
-    uintptr_t   end;           // end virtual address (exclusive, page-aligned)
-    uint32_t    prot;          // PROT_READ | PROT_WRITE | PROT_EXEC
-    uint32_t    flags;         // MAP_PRIVATE | MAP_SHARED | MAP_ANONYMOUS
-    struct file *file;         // backing file (NULL for anonymous)
-    off_t        offset;       // offset into backing file
-    struct list_head list;     // linked list of VMAs
-    struct rb_node rb_node;    // red-black tree node (for fast lookup by address)
-};
-```
+## Areas
 
-VMAs are stored in a list ordered by ascending start address, which makes
-`mm_find_vma` a binary search. Lookup is by ascending start address, and the
-page-fault path needs "the VMA containing this address".
+An address space (`struct address_space`) is a list of areas and a tree of page tables. Threads share it. An area (`struct vma`) is a range of addresses with the same protection. It says what the process may do there; the page tables only say what is there now.
 
-## Address Space Structure
+- Areas are in order of their address and never overlap.
+- Neighbours that are alike are joined into one.
+- An operation on a range first splits the areas at both ends of it. After that it deals with whole areas only, so a range can begin and end anywhere, and go over several areas.
 
-```c
-struct address_space {
-    phys_addr_t        pgd;            // physical address of PML4
-    spinlock_t         lock;
-    struct list_head   vma_list;       // VMAs ordered by ascending start
-    uint64_t           vma_count;
+A lookup goes through the list, so its time depends on the number of areas. Programs have a few dozen at most. If this ever shows in a profile, a tree can go behind `mm_find_vma()` and `vma_at_or_after()` without a change anywhere else.
 
-    virt_addr_t start_code, end_code;
-    virt_addr_t start_data, end_data;
-    virt_addr_t start_brk, brk;        // current heap break
-    virt_addr_t stack_top;
-
-    virt_addr_t mmap_base, mmap_next;  // randomised mmap base (ASLR policy)
-    volatile s32 refcount;             // threads sharing it hold references
-};
-```
-
-One `struct address_space` per process. Threads within the same process share it.
-
-VMAs are a **sorted list, not a red-black tree**. A first implementation of this
-document specified an `rb_root` alongside the list; the struct in
-`src/kernel/include/vmm.h` has no tree, and `mm_find_vma()` binary-searches the
-sorted list instead. The list is kept sorted on insert, so lookup is O(log n) with
-no extra allocation and no second index to keep consistent — which is the whole
-reason to have picked one over the other. If lookup ever shows up in a profile,
-adding the tree is a change to `mm_find_vma` alone.
+`mm->lock` covers the list and the page tables. Page faults need it too, so interrupts are off while it is held, and nothing sleeps under it.
 
 ## Boot Order
 
@@ -80,46 +52,31 @@ would make physical 1–16 MiB writable through the kernel window, and a stray
 store would corrupt a buddy block the allocator believes is free. The direct map
 uses 1 GiB or 2 MiB pages, where no such hazard exists.
 
-## Design Scope
+## Mapping
 
-The target virtual memory design includes:
+`mm_map()` only adds an area. It does not get any memory. Without `MAP_FIXED` the address is a hint: it is used if the range is free. Otherwise the search starts after the last range that was given out, and starts again from `mmap_base` when it gets to the stack.
 
-- **Recursive page-table map.** The kernel uses a kernel window at PML4[511] for page table access. The recursive-map layout (PML4[510] pointing to the PML4 itself) is documented in `vmm.h` and its helpers compile.
-- **File-backed VMAs.** A VMA with a non-NULL `file` reads from the page cache on fault.
-- **Copy-on-write.** A shared page is tracked; a write to one produces a private copy.
-- **TLB shootdown.** An IPI propagates page-table changes to all CPUs; `vmm_map_page` and `vmm_unmap_page` invalidate TLBs remotely as well as locally.
-- **`vfree` reclamation.** It marks a block free and returns both the mapping and the physical frames to the allocator.
+`MAP_FIXED` replaces what is in the range. `MAP_FIXED_NOREPLACE` fails with `EEXIST` instead. Nothing can be writable and executable at the same time.
 
-## `mmap` Implementation
+Files cannot be mapped yet, and memory of `MAP_SHARED` is not shared with a child. Both need the page cache.
 
-`sys_mmap(addr, len, prot, flags, fd, offset)`:
+## Page Faults
 
-1. Select a virtual address (use `addr` if `MAP_FIXED`, else find a free region from `aslr_base_mmap`).
-2. Validate range does not conflict with existing VMAs.
-3. Allocate a `struct vma` and insert into tree and list.
-4. For `MAP_ANONYMOUS`: pages are not allocated yet — demand-paged on first access.
-5. File-backed: pages are allocated from the page cache on fault.
-6. COW: a write to a shared page allocates a private copy.
-6. Return the virtual address.
+A page fault (`#PF`, vector 14)[^intel-sdm-interrupts] goes to `mm_handle_fault()`, which looks at the area first:
 
-Pages are not physically allocated until the process accesses them (demand paging via page fault handler).
+1. There is none, or it does not allow the access: the process gets `SIGSEGV`.
+2. No page is there: map a page of zeroes.
+3. It is a write, and the page is write-protected although the area is writable: the page is shared. Make a copy, or use the page itself if nobody else has it any more.
 
-## Page Fault Handling
+The kernel copies from and to a process with `copy_from_user()` and `copy_to_user()`. They go through the page tables and call `mm_handle_fault()` for what is missing. A system call therefore works with a page that was never touched or is shared, just as the program would.
 
-On a page fault (`#PF`, vector 14)[^intel-sdm-interrupts]:
+## Fork
 
-1. Get fault address from CR2.
-2. Look up the VMA for the fault address (binary search over the sorted list).
-3. If no VMA: return failure, and the caller delivers SIGSEGV.
-4. If VMA found and anonymous: allocate a physical page (`pmm_alloc_page`), zero
-   it, insert the page table entry, and return to retry the instruction. A write
-   to a VMA without `VM_WRITE` fails rather than silently being granted write.
-   File-backed and COW faults are handled by the page-cache and COW paths above.
+`mm_fork()` copies the areas and the page tables, but not the pages. Both processes get them without write permission, and each page counts its users (`page_get()`, `page_put()`). The first write to a page makes the copy, so `fork` and then `execve` copies only what was written between them.
 
 ## TLB Shootdown
 
-*Not implemented. See "Not Yet Implemented" above; this is the plan for when a
-second CPU exists.*
+*Not implemented. This is the plan for when a second CPU exists.*
 
 When a page table entry is modified (unmapped, permission changed), all CPUs that may have the old entry in their TLB must be notified. This is done via TLB shootdown IPIs[^intel-sdm-vol3a][^amd-apm-vol2]:
 
@@ -131,13 +88,9 @@ When a page table entry is modified (unmapped, permission changed), all CPUs tha
 
 Shootdown is batched: multiple address invalidations are collected and sent in a single IPI when possible.
 
-## `brk` System Call
+## `brk`
 
-`sys_brk(new_brk)`: Extend or shrink the process heap.
-
-- Extending: create a new anonymous VMA from the old `brk` to `new_brk` (or extend the existing heap VMA).
-- Shrinking: remove the excess VMA range and unmap the pages.
-- Returns the new `brk` value on success.
+`brk(new)` moves the end of the heap, rounded up to a page. The heap is an ordinary area. As in Linux, the result is the end of the heap after the call, so a program sees that it failed when that is not what it asked for. It fails if something else is mapped in the way.
 
 ## Related Documents
 

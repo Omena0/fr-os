@@ -88,6 +88,10 @@ extern void *sys_mmap(void *addr, size_t length, int prot, int flags, int fd,
               off_t offset);
 extern int sys_munmap(void *addr, size_t length);
 extern int sys_mprotect(void *addr, size_t len, int prot);
+extern void *sys_mremap(void *addr, size_t old_len, size_t new_len, int flags, void *to);
+extern int sys_madvise(void *addr, size_t len, int advice);
+extern int sys_mlock(const void *addr, size_t len);
+extern int sys_munlock(const void *addr, size_t len);
 
 extern void sys_exit_group(int status) __attribute__((noreturn));
 
@@ -489,6 +493,35 @@ int munmap(void *addr, size_t length)
 int mprotect(void *addr, size_t len, int prot)
 {
     return sys_mprotect(addr, len, prot);
+}
+
+void *mremap(void *addr, size_t old_len, size_t new_len, int flags, ...)
+{
+    void *to = NULL;
+
+    if (flags & MREMAP_FIXED) {
+        va_list ap;
+
+        va_start(ap, flags);
+        to = va_arg(ap, void *);
+        va_end(ap);
+    }
+    return sys_mremap(addr, old_len, new_len, flags, to);
+}
+
+int madvise(void *addr, size_t len, int advice)
+{
+    return sys_madvise(addr, len, advice);
+}
+
+int mlock(const void *addr, size_t len)
+{
+    return sys_mlock(addr, len);
+}
+
+int munlock(const void *addr, size_t len)
+{
+    return sys_munlock(addr, len);
 }
 
 int ioctl(int fd, unsigned long request, ...)

@@ -49,71 +49,38 @@ Virtual Address Range                          Usage
 0x0000_0000_0000_0000                         NULL guard page (unmapped)
 0x0000_0000_0001_0000 – 0x0000_7FFF_FFFF_FFFF   User address space (128 TB)
   0x0000_0000_0001_0000                       ELF load base (load_bias = 0)
-  0x0000_0001_0000_0000                       brk heap base (MM_BRK_BASE)
-  0x0000_0002_0000_0000                       mmap region base (MM_MMAP_BASE)
-  0x0000_0007_FFF7_FF00_0000                  mmap region limit
-  0x0000_0007_FFFF_FF00_0000                  Initial user stack top
+  0x0000_1000_0000_0000                       Heap without a program (BRK_BASE)
+  0x0000_2000_0000_0000                       mmap from here (MMAP_BASE)
+  0x0000_7FFF_FF7F_F000                       to here (MMAP_END)
+  0x0000_7FFF_FFFF_F000                       End of the stack (STACK_TOP)
 ──────── canonical hole ───────────────────────────────────────────────────────
 0xFFFF_8000_0000_0000 – 0xFFFF_FFFF_FFFF_FFFF   Kernel address space (128 TB)
-  0xFFFF_8000_0000_0000                       Direct map, 0 – 4 GiB
-  0xFFFF_8000_0400_0000                       (direct map ends here)
+  0xFFFF_8000_0000_0000                       Direct map, all of the memory
   0xFFFF_C000_0000_0000                       vmalloc area
   0xFFFFFFFF_8000_0000                       Kernel window, +16 MiB
   0xFFFFFFFF_8019_1300                       Per-CPU data
   0xFFFFFFFF_801C_8000                       Kernel stack top (32 KiB)
 ```
 
-The user half is bounded above by `USER_ADDRESS_MAX` (`0x0000800000000000`). The
-stack occupies the top 8 MiB of it (`USER_STACK_SIZE`); `mmap` allocates upwards
-from `MM_MMAP_BASE` and stops at the stack base. There is no free-space search
-over already-mapped holes: `mm_find_free()` starts above everything handed out
-so far, so a fragmented address space runs out rather than filling gaps.
+The user half ends at `USER_ADDRESS_MAX` (`0x0000800000000000`). The stack has the top
+8 MiB of it. The loader puts the heap behind the program. `mmap` looks for a free range
+from `MMAP_BASE` up to the stack, and uses the gaps that `munmap` leaves. See
+[virtual-memory.md](../memory/virtual-memory.md).
 
-### The direct map is 4 GiB, not 64 TB
+### The direct map
 
-`PHYS_DIRECT_MAP` is `0xFFFF800000000000` and `phys_to_virt(p)` is
-`PHYS_DIRECT_MAP + p`, so the mapping is an identity map over whatever the
-direct-map constructor chose to cover. That constructor uses
-`DIRECT_MAP_BYTES = (4ULL << 30)` (`src/kernel/mm/vmm.c`) — **4 GiB**. The boot log
-says the extent on every run, and which of two page sizes it used:
+`PHYS_DIRECT_MAP` is `0xFFFF800000000000`, and `phys_to_virt(p)` is `PHYS_DIRECT_MAP + p`.
+The map has all of the memory of the machine, rounded up to 1 GiB, and at least 4 GiB, so
+that device registers below 4 GiB are in it.
+
+It has pages of 1 GiB[^intel-sdm-vol3a][^amd-apm-vol2]. A processor without them gets pages
+of 2 MiB, and then the map ends at 4 GiB and memory above that is not used, with a warning
+in the boot log: the page directories for more do not fit in the pool that the kernel has
+before there is an allocator. The boot log says which it is:
 
 ```
-vmm: direct map 0-4 GiB, 1 GiB pages      <- CPUID.0x80000001 EDX bit 26 set
-vmm: direct map 0-4 GiB, 2 MiB pages      <- bit 26 clear
+vmm: direct map 0-4 GiB, 1 GiB pages
 ```
-
-`map_direct_map()` picks between them at `src/kernel/vmm.c:221`: 1 GiB pages as
-PDPT entries with `PS=1` when `cpu_features.has_1gb_pages` is set, and 2 MiB
-pages through a PD otherwise[^intel-sdm-vol3a][^amd-apm-vol2]. The 2 MiB path is the fallback and the 4 KiB path
-is deliberately not used at all — a 4 GiB machine mapped with 4 KiB pages needs
-2048 page-table pages and 2048 TLB entries, so almost every access to ordinary
-memory would be a page walk; with 2 MiB pages it needs four and four, and with
-1 GiB pages one.
-
-`ZONE_HIGH` exists and is populated on a machine with more than 4 GiB of RAM, and
-the PMM will hand out frames above 4 GiB as a fallback from `ZONE_NORMAL`. Those
-frames are *not* reachable through the direct map: anything that dereferences
-`phys_to_virt()` of one — `GFP_ZERO`'s memset, `pt_alloc_zeroed`, `slab_new`,
-`clone_table` — faults. On a 4 GiB reference machine the zone is empty and this
-is latent.
-
-This was audit finding **#35**, a three-way disagreement between this document,
-`vmm.c` and `pmm.h`. **The code is authoritative and the documents were both
-wrong**: `DIRECT_MAP_BYTES` in `src/kernel/mm/vmm.c` decides, and the header text
-in `src/kernel/include/pmm.h` describing `ZONE_HIGH` as "reachable through the
-direct map" has been corrected to say the opposite. Both corrections are landed
-(2026-10-02). The hazard itself is unchanged: a ZONE_HIGH allocation is still
-permitted, still handed out, and still faults in every consumer that touches it.
-
-One thing did survive that resolution and was corrected later the same day: this
-page also stated the page size, and it was wrong independently of the extent. The
-extent was a three-way disagreement; the page size was this page alone against the
-code. Resolving a disagreement by choosing the authoritative side and marking the
-item done does not re-derive the other two sides — it only settles the question
-that was asked. The 4 KiB/2 MiB/1 GiB choice was a separate question that nobody
-had asked yet, and it took until `has_1gb_pages` was finally assigned
-(`cpu_features.c:218`) before anyone could notice that the 1 GiB path had never
-run.
 
 ### The kernel window
 

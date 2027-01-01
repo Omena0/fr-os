@@ -2,295 +2,150 @@
  * memory.c - the address space of a process.
  */
 #include <types.h>
+#include <mm.h>
 #include <process.h>
 #include <syscall.h>
 #include <uapi/mman.h>
 #include "syscalls.h"
 
+/* The most that one brk() adds. */
+#define BRK_STEP_MAX (512ULL << 20)
+
+_Static_assert(PROT_READ == VM_READ && PROT_WRITE == VM_WRITE && PROT_EXEC == VM_EXEC,
+               "the kernel uses the protection of mmap(2) as it is");
+
+/* Nothing can be written and run at the same time. A program that makes code changes the
+ * protection in between. */
+static bool prot_valid(u64 prot)
+{
+    return !(prot & ~(u64)(PROT_READ | PROT_WRITE | PROT_EXEC)) &&
+           (prot & (PROT_WRITE | PROT_EXEC)) != (PROT_WRITE | PROT_EXEC);
+}
+
+/* Where a range of `len` bytes ends, in whole pages. False if it is not a range. */
+static bool range_end(u64 addr, u64 len, u64 *end)
+{
+    if (!len || (addr & (PAGE_SIZE - 1)) || addr > USER_ADDRESS_MAX ||
+        len > USER_ADDRESS_MAX - addr)
+        return false;
+    *end = ALIGN_UP(addr + len, PAGE_SIZE);
+    return true;
+}
+
+/* As for Linux, the answer is the break there is now, also if it could not change. */
 long sc_brk(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 want = arg0(r);
-    u64 flags;
+    u64 want = arg0(r), flags;
     long result;
 
     if (!mm)
         return -ENOMEM;
-
     flags = spinlock_irqsave(&mm->brk_lock);
-    if (want == 0) {
-        result = (long)mm->brk;
-        goto out;
+    if (want >= mm->start_brk && want < USER_ADDRESS_MAX) {
+        want = ALIGN_UP(want, PAGE_SIZE);
+        if (want < mm->brk && mm_unmap(mm, want, mm->brk) == 0)
+            mm->brk = want;
+        else if (want > mm->brk && want - mm->brk <= BRK_STEP_MAX &&
+                 mm_map(mm, mm->brk, want - mm->brk, VM_READ | VM_WRITE, VM_NOREPLACE) >= 0)
+            mm->brk = want;
     }
-    if (want > ~(u64)0 - (PAGE_SIZE - 1)) {
-        result = (long)mm->brk;
-        goto out;
-    }
-
-    want = ALIGN_UP(want, PAGE_SIZE);
-    if (want < mm->start_brk) {
-        result = (long)mm->brk;
-        goto out;
-    }
-
-    if (want < mm->brk) {
-        int rc = mm_remove_vma(mm, (virt_addr_t)want,
-                               (virt_addr_t)mm->brk);
-        if (rc < 0) {
-            result = (long)mm->brk;
-            goto out;
-        }
-        mm->brk = want;
-        result = (long)mm->brk;
-        goto out;
-    }
-
-    if (want - mm->brk > (512ULL << 20)) {
-        result = -ENOMEM;
-        goto out;
-    }
-
-    {
-        int rc = mm_add_vma(mm, (virt_addr_t)mm->brk, (virt_addr_t)want,
-                            VM_READ | VM_WRITE | VM_USER, VM_ANON);
-        if (rc < 0) {
-            result = rc;
-            goto out;
-        }
-    }
-
-    mm->brk = want;
     result = (long)mm->brk;
-
-out:
     spinlock_unlock_irqrestore(&mm->brk_lock, flags);
     return result;
 }
 
+/* mmap(addr, len, prot, flags, fd, offset) */
 long sc_mmap(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    /* mmap(addr, len, prot, flags, fd, offset) */
-    u64 addr = arg0(r);
-    u64 len = arg1(r);
-    u64 prot = arg2(r);
-    u64 flags = arg3(r);
-    virt_addr_t vaddr;
-    uint32_t vmprot = VM_USER;
-    int rc;
+    u64 prot = arg2(r), flags = arg3(r);
+    u32 how = flags & MAP_FIXED_NOREPLACE ? VM_NOREPLACE : flags & MAP_FIXED ? VM_FIXED : 0;
 
     if (!mm)
         return -ENOMEM;
-    if (len == 0 || len > (1ULL << 40))
-        return -EINVAL;
-    if (prot & ~(u64)(PROT_READ | PROT_WRITE | PROT_EXEC))
-        return -EINVAL;
-    /* W^X enforcement: reject simultaneous write + execute.
-     * JITs must use mprotect to toggle between writable and executable. */
-    if ((prot & PROT_WRITE) && (prot & PROT_EXEC))
+    if (!arg1(r) || !prot_valid(prot))
         return -EINVAL;
     if ((flags & MAP_SHARED) && (flags & MAP_PRIVATE))
         return -EINVAL;
-    /* No file descriptor, so only an anonymous mapping is meaningful. A
-     * file-backed one would need a filesystem and an offset convention
-     * that does not exist yet. */
     if (!(flags & MAP_ANONYMOUS))
         return -ENOSYS;
-    UNUSED(arg4(r));
-
-    len = ALIGN_UP(len, PAGE_SIZE);
-
-    if (prot & PROT_READ)
-        vmprot |= VM_READ;
-    if (prot & PROT_WRITE)
-        vmprot |= VM_WRITE;
-    if (prot & PROT_EXEC)
-        vmprot |= VM_EXEC;
-
-    if (flags & MAP_FIXED) {
-        if (addr & (PAGE_SIZE - 1))
-            return -EINVAL;
-        if (addr + len < addr)
-            return -EINVAL;
-        vaddr = (virt_addr_t)addr;
-        /* MAP_FIXED replaces whatever is there, which is the whole
-         * point and also the whole danger. */
-        rc = mm_remove_vma(mm, vaddr, vaddr + len);
-        if (rc < 0)
-            return rc;
-    } else {
-        vaddr = mm_find_free(mm, len, PAGE_SIZE);
-        if (!vaddr)
-            return -ENOMEM;
-    }
-
-    rc = mm_add_vma(mm, vaddr, vaddr + len, vmprot, VM_ANON);
-    if (rc < 0)
-        return rc;
-    {
-        u64 flags = spinlock_irqsave(&mm->lock);
-        if (vaddr + len > mm->mmap_next)
-            mm->mmap_next = vaddr + len;
-        spinlock_unlock_irqrestore(&mm->lock, flags);
-    }
-    return (long)vaddr;
+    return mm_map(mm, arg0(r), arg1(r), (u32)prot, how);
 }
 
+/* A range where nothing is mapped is no mistake. */
 long sc_munmap(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 addr = arg0(r);
-    u64 len = arg1(r);
     u64 end;
 
-    if (!mm)
+    if (!mm || !range_end(arg0(r), arg1(r), &end))
         return -EINVAL;
-    if (len == 0 || (addr & (PAGE_SIZE - 1)) ||
-        len > ~(u64)0 - (PAGE_SIZE - 1))
-        return -EINVAL;
-    len = ALIGN_UP(len, PAGE_SIZE);
-    if (addr + len < addr)
-        return -EINVAL;
-    end = addr + len;
-    {
-        u64 flags = spinlock_irqsave(&mm->lock);
-        bool valid = mm_find_vma(mm, (virt_addr_t)addr) != NULL;
-        spinlock_unlock_irqrestore(&mm->lock, flags);
-        if (!valid)
-            return -EINVAL;
-    }
-    return mm_remove_vma(mm, (virt_addr_t)addr, (virt_addr_t)end);
+    return mm_unmap(mm, arg0(r), end);
 }
 
 long sc_mprotect(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 addr = arg0(r);
-    u64 len = arg1(r);
-    u64 prot = arg2(r);
-    uint32_t vmprot = VM_USER;
+    u64 end;
 
-    if (!mm)
+    if (!mm || !prot_valid(arg2(r)) || (arg0(r) & (PAGE_SIZE - 1)))
         return -EINVAL;
-    if (len == 0 || (addr & (PAGE_SIZE - 1)))
-        return -EINVAL;
-    if (prot & ~(u64)(PROT_READ | PROT_WRITE | PROT_EXEC))
-        return -EINVAL;
-    if ((prot & PROT_WRITE) && (prot & PROT_EXEC))
-        return -EINVAL;
-    if (len > ~(u64)0 - (PAGE_SIZE - 1))
-        return -EINVAL;
-    len = ALIGN_UP(len, PAGE_SIZE);
-    if (addr + len < addr)
-        return -EINVAL;
-
-    if (prot & PROT_READ)
-        vmprot |= VM_READ;
-    if (prot & PROT_WRITE)
-        vmprot |= VM_WRITE;
-    if (prot & PROT_EXEC)
-        vmprot |= VM_EXEC;
-
-    return mm_protect_vma(mm, (virt_addr_t)addr,
-                          (virt_addr_t)(addr + len), vmprot);
+    if (!arg1(r))
+        return 0;
+    if (!range_end(arg0(r), arg1(r), &end))
+        return -ENOMEM;
+    return mm_protect(mm, arg0(r), end, (u32)arg2(r));
 }
 
+/* mremap(old_address, old_size, new_size, flags, new_address) */
 long sc_mremap(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 old_addr = arg0(r);
-    u64 old_size = arg1(r);
-    u64 new_size = arg2(r);
-    u64 flags = arg3(r);
-    int rc;
+    u64 flags = arg3(r), to = flags & MREMAP_FIXED ? arg4(r) : 0;
+    u64 old_end, new_end;
 
-    if (!mm)
-        return -EFAULT;
-    if (!old_size || !new_size || (old_addr & (PAGE_SIZE - 1)) ||
-        old_addr + old_size < old_addr)
+    if (!mm || (flags & ~(u64)(MREMAP_MAYMOVE | MREMAP_FIXED)) ||
+        ((flags & MREMAP_FIXED) && (!(flags & MREMAP_MAYMOVE) || !to)))
         return -EINVAL;
-    if (flags & ~(u64)0x0FU)
+    if (!range_end(arg0(r), arg1(r), &old_end) || !range_end(to, arg2(r), &new_end))
         return -EINVAL;
-
-    old_size = ALIGN_UP(old_size, PAGE_SIZE);
-    new_size = ALIGN_UP(new_size, PAGE_SIZE);
-    if (old_addr + old_size < old_addr || old_addr + new_size < old_addr)
-        return -EINVAL;
-
-    u64 irqflags = spinlock_irqsave(&mm->lock);
-    struct vma *v = mm_find_vma(mm, (virt_addr_t)old_addr);
-    bool valid = v && old_addr >= v->start && old_addr + old_size <= v->end;
-    u32 prot = valid ? v->prot : 0;
-    u32 vflags = valid ? v->flags : 0;
-    spinlock_unlock_irqrestore(&mm->lock, irqflags);
-    if (!valid)
-        return -EINVAL;
-
-    /* Keep the mapping in place. Shrinking drops only the tail; growing adds
-     * an adjacent anonymous range, preserving all existing mapped pages. */
-    if (new_size < old_size) {
-        rc = mm_remove_vma(mm, (virt_addr_t)(old_addr + new_size),
-                           (virt_addr_t)(old_addr + old_size));
-        return rc < 0 ? rc : (long)old_addr;
-    }
-    if (new_size > old_size) {
-        rc = mm_add_vma(mm, (virt_addr_t)(old_addr + old_size),
-                        (virt_addr_t)(old_addr + new_size), prot, vflags);
-        if (rc < 0)
-            return rc;
-    }
-    return (long)old_addr;
+    return mm_remap(mm, arg0(r), old_end - arg0(r), new_end - to, flags & MREMAP_MAYMOVE,
+                    to);
 }
 
+/* Pages of a process never leave the memory, so there is nothing to lock. */
 long sc_mlock(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 addr = arg0(r);
-    u64 len = arg1(r);
+    u64 start = ALIGN_DOWN(arg0(r), PAGE_SIZE), end;
 
-    if (!mm)
-        return -EFAULT;
-    if (!len || !user_range_ok(mm, addr, len))
+    if (!mm || !range_end(start, arg1(r) + (arg0(r) - start), &end))
         return -EINVAL;
-    u64 irqflags = spinlock_irqsave(&mm->lock);
-    struct vma *v = mm_find_vma(mm, (virt_addr_t)addr);
-    bool valid = v && addr + len >= addr && addr + len <= v->end;
-    spinlock_unlock_irqrestore(&mm->lock, irqflags);
-    if (!valid)
-        return -EINVAL;
-    /* mlock is a no-op in this kernel; accept valid user ranges. */
-    return 0;
+    return mm_is_mapped(mm, start, end) ? 0 : -ENOMEM;
+}
+
+long sc_munlock(struct syscall_regs *r)
+{
+    return sc_mlock(r);
 }
 
 long sc_madvise(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    virt_addr_t addr = arg0(r);
-    u64 len = arg1(r);
-    u64 advice = arg2(r);
-    virt_addr_t end;
+    u64 end;
 
-    if (!mm)
+    if (!mm || !range_end(arg0(r), arg1(r), &end))
         return -EINVAL;
-    if (advice != MADV_NORMAL && advice != MADV_DONTNEED)
+    switch (arg2(r)) {
+    case MADV_NORMAL:
+    case MADV_RANDOM:
+    case MADV_SEQUENTIAL:
+    case MADV_WILLNEED:
+        return mm_is_mapped(mm, arg0(r), end) ? 0 : -ENOMEM;
+    case MADV_DONTNEED:
+        return mm_discard(mm, arg0(r), end);
+    default:
         return -EINVAL;
-    if (!len || (addr & (PAGE_SIZE - 1)) ||
-        len > ~(u64)0 - (PAGE_SIZE - 1))
-        return -EINVAL;
-
-    len = ALIGN_UP(len, PAGE_SIZE);
-    if (addr + len < addr)
-        return -EINVAL;
-    end = addr + len;
-
-    if (advice == MADV_DONTNEED)
-        return mm_discard_pages(mm, addr, end);
-
-    {
-        u64 flags = spinlock_irqsave(&mm->lock);
-        struct vma *v = mm_find_vma(mm, addr);
-        bool valid = v && end <= v->end;
-        spinlock_unlock_irqrestore(&mm->lock, flags);
-        return valid ? 0 : -EINVAL;
     }
 }

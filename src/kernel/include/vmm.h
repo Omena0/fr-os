@@ -25,6 +25,7 @@
 #define VMM_H
 
 #include <boot.h>
+#include <mm.h>
 #include <types.h>
 #include <spinlock.h>
 #include <pmm.h>
@@ -43,95 +44,12 @@
 #define PTE_ADDR_MASK   0x000FFFFFFFFFF000ULL
 #define PTE_PROTNONE    (1ULL << 9) /* software marker for retained inaccessible pages */
 
-/* Address-space protection flags, matching the userspace PROT_* values. */
-#define VM_READ    0x1
-#define VM_WRITE   0x2
-#define VM_EXEC    0x4
-#define VM_USER    0x8
-#define VM_NOCACHE 0x10     /* device memory: every access reaches the device */
-
-/* Mapping flags. */
-#define VM_FIXED   0x0100   /* must land at exactly `addr` */
-#define VM_ANON    0x0200   /* zero-filled, no backing file */
-#define VM_ZERO    0x0400   /* zero the existing contents */
-#define VM_HUGE    0x0800   /* use 2 MiB pages where possible */
-
 /* Kernel virtual memory layout, matching src/kernel/link.ld and boot.h. */
 #define VMM_KERNEL_BASE    PHYS_DIRECT_MAP
 #define VMM_VMALLOC_BASE   VMALLOC_AREA
 #define VMM_VMALLOC_END    0xFFFFC00100000000ULL
 #define VMM_MMIO_BASE      0xFFFFC00100000000ULL   /* see mmio_map() */
 #define VMM_MMIO_END       0xFFFFC01100000000ULL
-
-/*
- * A virtual memory area. VMAs describe ranges with uniform properties; a
- * process address space is a set of them.
- *
- * The list is kept sorted by ascending start address, and mm_find_vma() walks it
- * in order and stops at the first VMA whose end is above the address. That is
- * O(n) in the number of VMAs, not the O(log n) an earlier draft of this comment
- * claimed -- a linked list has no random access, so a binary search is not
- * available without a second index to keep in step. In practice a process has
- * tens of VMAs, and the walk is pointer-chasing over memory the caller is
- * already holding under mm->lock, so it measures far better than the count
- * suggests. If this ever shows up in a profile, the fix is an ordered array or
- * an rbtree in struct address_space, and a change to mm_find_vma alone.
- */
-struct vma {
-    virt_addr_t start;          /* page aligned, inclusive */
-    virt_addr_t end;            /* page aligned, exclusive */
-    uint32_t prot;              /* VM_READ | VM_WRITE | VM_EXEC | VM_USER */
-    uint32_t flags;             /* VM_ANON, VM_FIXED, ... */
-    phys_addr_t phys_base;      /* for file-backed or pre-mapped regions */
-    void *file;                 /* backing file, or NULL */
-    uint64_t file_offset;          /* offset into the backing file */
-    struct list_head list;
-} __packed;
-
-/*
- * A process address space.
- *
- * `pgd` is the physical address of the PML4.
- */
-struct address_space {
-    phys_addr_t pgd;
-    spinlock_t lock;
-    spinlock_t brk_lock;       /* serializes concurrent brk() calls */
-    struct list_head vma_list;
-    uint64_t vma_count;
-
-    virt_addr_t start_code, end_code;
-    virt_addr_t start_data, end_data;
-    virt_addr_t start_brk, brk;
-    virt_addr_t stack_top;
-
-    /*
-     * The initial thread pointer, from the image's PT_TLS: `tls_ptr` is the
-     * value the calling task must have in MSR_FS_BASE, and `tls_ptr -
-     * tls_size` is the first byte of the block it addresses. Zero means the
-     * image has no PT_TLS, which is a fact about the image rather than a
-     * missing value, so a caller can tell "no thread-local storage" from
-     * "a TLS block at address 0" — the latter is not representable, since
-     * the loader rejects any p_vaddr that would put it there.
-     *
-     * It lives on the address space rather than on the task because the ELF
-     * loader is handed an mm and a task, and only the mm belongs to the
-     * image: a task that execs gets a new address space and with it a new
-     * TLS block, and nothing copies this field across the exec. It also
-     * means the block needs no separate lifetime -- it is an ordinary VMA in
-     * this same list, so mm_put() frees it with everything else.
-     */
-    virt_addr_t tls_ptr;
-    virt_addr_t tls_size;
-
-    /* Randomised mmap region base, per ASLR policy. */
-    virt_addr_t mmap_base;
-    virt_addr_t mmap_next;
-
-    /* Refcount on the address space: threads sharing it (CLONE_VM) hold
-     * references so the last one to exit frees the page tables. */
-    volatile s32 refcount;
-};
 
 /*
  * Initialise the kernel's own address space: build a PML4, map the direct map, map the
@@ -241,85 +159,34 @@ void kstack_free(void *stack);
 
 /* ---------------------------------------------------------- page tables --- */
 
-/* Allocate `count` contiguous page-table pages and zero them. */
-phys_addr_t pt_alloc_zeroed(unsigned count);
-void pt_free(phys_addr_t pgd, unsigned count);
+/* An empty page table, or 0. */
+phys_addr_t pt_alloc(void);
+void pt_free(phys_addr_t table);
 
-static inline uint64_t *pt_virt(phys_addr_t pgd)
-{
-    return (uint64_t *)(uintptr_t)(PHYS_DIRECT_MAP + pgd);
-}
+/* Map one page that is not mapped yet. Returns -1 if it is, or without memory. */
+int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys, uint32_t prot);
 
-/* Map one 4 KiB page in `pgd`'s address space. */
-int vmm_map_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t phys,
-         uint32_t prot);
-
-/* Unmap one page. Returns the physical frame that was mapped, or 0. */
+/* Returns the frame that was mapped, or 0. */
 phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt);
-int vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
-int vmm_protect_page(phys_addr_t pgd, virt_addr_t virt, uint32_t prot);
 
 /*
- * Translate a virtual address through a PML4. Returns the physical address of
- * the frame and, through `leaf`, a pointer to the leaf PTE so the caller can
- * inspect or modify the flags.
- *
- * CAUTION: 0 means "not translated", and it is indistinguishable from a
- * legitimate mapping of physical frame 0. Nothing in this kernel maps frame 0
- * today, so the two have not yet collided -- but the answer is a sentinel, not
- * a value, and every caller that treats it as one is relying on that remaining
- * true. `vmm_lookup_page()` says what it means; prefer it for new code and
- * migrate callers when convenient.
+ * The pages of a process in a range. Each mapping counts as one user of the page
+ * (page_get()). The caller holds the lock of the address space.
  */
-phys_addr_t vmm_translate(phys_addr_t pgd, virt_addr_t virt, uint64_t **leaf);
+void vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
+void vmm_protect_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end, uint32_t prot);
+/* Map the same pages in `to`. Neither of the two can write to them afterwards, so that the
+ * first write is a page fault. -ENOMEM can leave a part done. */
+int vmm_share_range(phys_addr_t to, phys_addr_t from, virt_addr_t start, virt_addr_t end);
+/* The new range has to be empty. On -ENOMEM nothing has moved. */
+int vmm_move_range(phys_addr_t pgd, virt_addr_t from, virt_addr_t to, size_t size);
 
 /*
- * The unambiguous form: returns 0 and sets *present to 0 when the address does
- * not resolve. `*phys` is only meaningful when *present is 1.
- *
- * The distinction matters at the privilege boundary. A process PML4 carries the
- * direct map at PML4[256], so a *user* address such as 0x800000001000 walks
- * successfully to physical 0x1000 -- and a caller using vmm_translate() to
- * decide "is this address mine?" would read the physical address, not the
- * presence flag, and could be misled into treating a kernel frame as a valid
- * user one. Nothing does that today, and `process.c`'s user_page() and
- * user_memory_write() now bound-check the user half before calling anything --
- * that check is the only thing standing between a user-supplied address and the
- * direct map, so it must stay.
+ * Whether `virt` is mapped, and to which frame. `leaf` gets the entry, or NULL if there is
+ * no table for it. Kernel addresses resolve too, so an address that a program passed has
+ * to be compared with USER_ADDRESS_MAX first.
  */
-int vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys,
-            uint64_t **leaf);
-
-
-/* -------------------------------------------------------- address spaces -- */
-
-/* Create an empty address space with the kernel's entries copied in. */
-struct address_space *mm_create(void);
-
-/* Drop a reference; the last one frees every VMA and the page tables. */
-void mm_put(struct address_space *mm);
-
-/* Add a reference. */
-void mm_get(struct address_space *mm);
-
-/*
- * Add a VMA. Returns 0 on success or a negative errno. Rejects ranges that
- * overlap an existing VMA unless VM_FIXED was requested for that exact range.
- */
-int mm_add_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
-           uint32_t prot, uint32_t flags);
-
-int mm_remove_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end);
-int mm_discard_pages(struct address_space *mm, virt_addr_t start,
-                     virt_addr_t end);
-int mm_protect_vma(struct address_space *mm, virt_addr_t start, virt_addr_t end,
-                   uint32_t prot);
-
-/* Find the VMA containing `addr`. Caller must hold mm->lock. */
-struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr);
-
-/* A contiguous, unmapped, page-aligned range of `len` bytes. */
-virt_addr_t mm_find_free(struct address_space *mm, size_t len, size_t align);
+bool vmm_lookup_page(phys_addr_t pgd, virt_addr_t virt, phys_addr_t *phys, uint64_t **leaf);
 
 /* --------------------------------------------------------------- kmalloc --- */
 
@@ -343,38 +210,6 @@ char *kstrdup(const char *s);
 
 /* Statistics, for the observability interface. */
 void kmalloc_stats(u64 *allocs, u64 *frees, u64 *bytes_in_use);
-
-/* ----------------------------------------------------------- page faults --- */
-
-/*
- * Handle a page fault in a named address space.
- *
- * Called from the #PF handler with the faulting CR2 address, the error code, and
- * the address space to resolve against. Resolves the faulting VMA, allocates or
- * maps a frame, and returns 0 so the caller can retry the instruction.
- *
- * `mm` is a parameter rather than an implicit "the current one" because the two
- * callers are not the same case. The #PF handler passes the faulted task's
- * space, which does happen to be current, but the ELF loader does not: execve
- * builds a brand-new address space and copies the image into it while the CPU is
- * still running on the old PML4. An implicit current-space lookup there would
- * resolve the VMA in one address space and install the PTE in the other, which
- * succeeds and maps nothing.
- *
- * Returns 0 if handled, -EFAULT if the address is backed by nothing (the caller
- * delivers SIGSEGV), -EACCES if the VMA exists but refuses the access, and
- * -ENOMEM if a frame could not be allocated.
- */
-long vmm_handle_page_fault(struct address_space *mm, virt_addr_t addr,
-               uint64_t error_code);
-
-/* The address space of the task running on this CPU, or NULL before the first
- * task exists. The #PF handler uses it; nothing else should assume the current
- * address space is the interesting one. */
-struct address_space *current_mm(void);
-
-/* Debug: dump the 4-level page table walk for a given pgd and virtual address. */
-void vmm_debug_walk(phys_addr_t pgd, virt_addr_t virt);
 
 /* Flush the TLB entry for `virt` from `pgd`'s address space if the current
  * CR3 shares the top-level table with it (i.e. the translation is live). */

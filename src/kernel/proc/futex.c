@@ -206,8 +206,7 @@ void futex_clear_child_tid(struct task *task)
 
     address = task->clear_child_tid;
     task->clear_child_tid = 0;
-    if (user_memory_write(task->mm, address, &zero, sizeof(zero),
-                          VM_READ | VM_WRITE | VM_USER) < 0)
+    if (copy_to_mm(task->mm, address, &zero, sizeof(zero)) < 0)
         return;
 
     (void)futex_wake_key(task->mm, address, 1);

@@ -167,7 +167,7 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage);
 long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options);
 
 /*
- * fork(2): a full page-table copy (see the trade-off note in process.c).
+ * fork(2).
  *
  * `fr` is the parent's saved user register state, borrowed from the syscall
  * frame: the fresh child has no frame of its own and must resume at the
@@ -182,35 +182,6 @@ long sys_thread_create(u64 start, u64 arg, u64 child_stack, u64 tls,
 
 /* execve(2) over the embedded init image. */
 long sys_execve(u64 path, u64 argv, u64 envp);
-
-/* ------------------------------------------------------------- user mem ----- */
-
-/* True when [addr, addr+len) lies entirely in the lower half and does not
- * overflow. This is the gate every user pointer passes before it is
- * dereferenced; nothing in this kernel reads a user address without it. */
-bool user_range_ok(struct address_space *mm, u64 addr, size_t len);
-
-long copy_from_user(void *dst, u64 src, size_t n);
-long copy_to_user(u64 dst, const void *src, size_t n);
-long user_write_range_prepare(struct address_space *mm, u64 addr, size_t len);
-
-/* Copy a NUL-terminated user string into a kernel buffer, bounded. */
-long copy_string_from_user(char *dst, u64 src, size_t max);
-
-/*
- * Make `len` bytes at `addr` present in `mm` and copy `src` there, allocating
- * and faulting pages as needed. This is the only way user memory is written by
- * the kernel: there is no window in which a partially valid user address is
- * dereferenced, because every page is translated before it is touched.
- */
-long user_memory_write(struct address_space *mm, virt_addr_t addr,
-               const void *src, size_t len, uint32_t prot);
-
-/* Map one anonymous zeroed page into a user address space. */
-long user_map_zero_page(struct address_space *mm, virt_addr_t addr, uint32_t prot);
-
-/* The address of the first byte past a user range, saturating at 0. */
-u64 user_range_end(u64 addr, size_t len);
 
 /* ---------------------------------------------------------------- ELF ------- */
 

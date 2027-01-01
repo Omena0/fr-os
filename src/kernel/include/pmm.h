@@ -184,6 +184,26 @@ static inline struct page *pmm_alloc_page(unsigned flags)
 void pmm_free_pages(struct page *page, unsigned order);
 
 /*
+ * Single pages with more than one user, such as the address spaces of a parent and its
+ * child. A new page has one. The last page_put() frees it.
+ */
+static inline void page_get(struct page *page)
+{
+    __atomic_add_fetch(&page->refcount, 1, __ATOMIC_RELAXED);
+}
+
+static inline void page_put(struct page *page)
+{
+    if (__atomic_sub_fetch(&page->refcount, 1, __ATOMIC_ACQ_REL) == 0)
+        pmm_free_pages(page, 0);
+}
+
+static inline bool page_is_shared(const struct page *page)
+{
+    return __atomic_load_n(&page->refcount, __ATOMIC_ACQUIRE) > 1;
+}
+
+/*
  * Reserve a physical range: mark it allocated and remove it from the buddy
  * allocator's free lists. Used for the kernel image, the bootstrap page
  * tables, the allocator's own metadata arena, and MMIO regions discovered after

@@ -137,6 +137,12 @@ static int elf_validate(const void *image, size_t size, u64 *out_phoff)
     return 0;
 }
 
+/* Nothing may be there yet. */
+static int map_area(struct address_space *mm, u64 start, u64 end, uint32_t prot)
+{
+    return (int)MIN(mm_map(mm, start, end - start, prot, VM_NOREPLACE), 0);
+}
+
 static uint32_t phdr_prot(u32 p_flags)
 {
     uint32_t prot = 0;
@@ -255,13 +261,13 @@ static int elf_load_tls(struct address_space *mm, const u8 *base, u64 offset,
     if (end <= start)
         return -EINVAL;
 
-    r = mm_add_vma(mm, (virt_addr_t)start, (virt_addr_t)end, prot, VM_ANON);
+    r = map_area(mm, start, end, prot);
     if (r < 0)
         return r;
 
     /* .tdata: the initialised part, copied from the file. */
     if (filesz) {
-        r = user_memory_write(mm, (virt_addr_t)start, base + offset,
+        r = mm_fill(mm, (virt_addr_t)start, base + offset,
                       (size_t)filesz, prot);
         if (r < 0)
             return r;
@@ -271,7 +277,7 @@ static int elf_load_tls(struct address_space *mm, const u8 *base, u64 offset,
     for (u64 at = start + filesz; at < start + memsz;) {
         size_t chunk = (size_t)MIN((u64)sizeof(zeros), start + memsz - at);
 
-        r = user_memory_write(mm, (virt_addr_t)at, zeros, chunk, prot);
+        r = mm_fill(mm, (virt_addr_t)at, zeros, chunk, prot);
         if (r < 0)
             return r;
         at += chunk;
@@ -364,7 +370,7 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
      * The thread pointer can sit up to p_align-1 past the last byte of
      * the block (see elf_load_tls), so the bound that matters is
      * p_vaddr + p_memsz + align. The kernel window is the available
-     * bound here; user_memory_write() enforces the stricter user half
+     * bound here; mm_fill() enforces the stricter user half
      * below when copying bytes, so a block landing between the two is
      * rejected by the write rather than mapped.
      */
@@ -476,15 +482,14 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
             u64 vma_start = seg_start > covered_end ? seg_start
                                  : covered_end;
 
-            r = mm_add_vma(mm, (virt_addr_t)vma_start,
-                       (virt_addr_t)seg_end, prot, VM_ANON);
+            r = map_area(mm, vma_start, seg_end, prot);
             if (r < 0)
                 return r;
             covered_end = seg_end;
         }
 
         if (copylen) {
-            r = user_memory_write(mm, (virt_addr_t)seg_vaddr,
+            r = mm_fill(mm, (virt_addr_t)seg_vaddr,
                           base + ph->p_offset, copylen, prot);
             if (r < 0)
                 return r;

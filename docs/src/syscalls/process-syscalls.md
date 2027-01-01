@@ -29,7 +29,7 @@ The full syscall number assignment is in `src/include/uapi/syscall.h`. Numbers a
 ## `sys_fork` Implementation
 
 1. Allocate a new `struct process` for the child.
-2. Copy the parent's page table (copy-on-write: pages are shared read-only and a write allocates a private copy).
+2. Copy the parent's areas and page tables (`mm_fork()`). The pages are shared until one of the two writes to them.
 3. Copy the fd table (increment refcounts on all open `struct file` objects).
 4. Copy signal dispositions, credentials.
 5. Child's `RAX` = 0, parent's `RAX` = child PID.

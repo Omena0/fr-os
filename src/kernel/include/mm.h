@@ -1,0 +1,123 @@
+/*
+ * mm.h - the address space of a process: what is mapped where (mm.c), page faults
+ * (fault.c), and how the kernel gets to the memory of a process (user.c).
+ */
+#ifndef MM_H
+#define MM_H
+
+#include <list.h>
+#include <spinlock.h>
+#include <types.h>
+
+/* The user half. No address from here on can belong to a process. */
+#define USER_ADDRESS_MAX 0x0000800000000000ULL
+
+/* vma.prot: what is allowed. The first three are the PROT_* of mmap(2). */
+#define VM_READ    0x1u
+#define VM_WRITE   0x2u
+#define VM_EXEC    0x4u
+#define VM_USER    0x8u
+#define VM_NOCACHE 0x10u        /* device memory: every access reaches the device */
+
+/* For mm_map() only. Without one of these, `addr` is a hint. */
+#define VM_FIXED     0x0100u    /* exactly at `addr`, instead of what is there */
+#define VM_NOREPLACE 0x0200u    /* exactly at `addr`, if nothing is there */
+
+/* A range of addresses with the same properties. */
+struct vma {
+    virt_addr_t start;
+    virt_addr_t end;            /* the first address after it */
+    uint32_t prot;              /* VM_READ and so on */
+    uint32_t flags;
+    struct list_head list;
+};
+
+struct address_space {
+    phys_addr_t pgd;            /* the top level of the page tables */
+    spinlock_t lock;
+    spinlock_t brk_lock;        /* one brk() at a time */
+    struct list_head vma_list;  /* by address */
+    volatile s32 refcount;      /* tasks that use it */
+
+    virt_addr_t start_code, end_code;
+    virt_addr_t start_data, end_data;
+    virt_addr_t start_brk, brk;
+    virt_addr_t stack_top;
+    virt_addr_t mmap_base;      /* mmap uses addresses from here */
+    virt_addr_t mmap_next;      /* and looks for a place from here on first */
+
+    /* The thread pointer of the first thread, and the size of its block of thread-local
+     * storage, which ends there. 0 if the program has none. */
+    virt_addr_t tls_ptr;
+    virt_addr_t tls_size;
+};
+
+struct address_space *mm_create(void);
+void mm_get(struct address_space *mm);
+void mm_put(struct address_space *mm);
+
+/* A copy for a new process. Pages are shared until one of the two writes to them. */
+struct address_space *mm_fork(struct address_space *mm);
+
+/* The area with `addr`, or NULL. The caller holds mm->lock. */
+struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr);
+
+/*
+ * Ranges. `start` and `end` have to be page aligned (-EINVAL), lengths are rounded up.
+ * mm_map() returns the address, and mm_remap() too. Something missing in the range is
+ * -ENOMEM, except for mm_unmap().
+ */
+long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
+            uint32_t flags);
+int mm_unmap(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uint32_t prot);
+/* Forget the contents. The next access finds zeroes. */
+int mm_discard(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+bool mm_is_mapped(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+/* Change the length, and move it if that is allowed and needed, or to `to` if that is
+ * not 0. All of it has to be one area (-EFAULT). */
+long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t new_len,
+              bool may_move, virt_addr_t to);
+
+/* ----------------------------------------------------------------- fault.c --- */
+
+/*
+ * Get the page for an access: `error_code` says which, as the processor does (PF_*).
+ * Returns 0 if the access can be tried again, -EFAULT if nothing is mapped there,
+ * -EACCES if that is not allowed, and -ENOMEM.
+ *
+ * `mm` need not be the one that is in use: execve() fills a new one.
+ */
+long mm_handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_code);
+
+/* The address space of the running task, if the processor uses it, or NULL. */
+struct address_space *current_mm(void);
+
+/* ------------------------------------------------------------------ user.c --- */
+
+/* Whether addresses can belong to a process. Nothing may be mapped there. */
+bool user_range_ok(struct address_space *mm, u64 addr, size_t len);
+
+/*
+ * Copy from and to a process. A program can pass any address, so nothing else in the
+ * kernel may use one. They return `n`, or -EFAULT if a part of it is not there or not
+ * allowed; a part may have been copied then.
+ */
+long copy_from_user(void *dst, u64 src, size_t n);
+long copy_to_user(u64 dst, const void *src, size_t n);
+long copy_to_mm(struct address_space *mm, u64 dst, const void *src, size_t n);
+
+/* Returns the length of the string, -EFAULT, or -ENAMETOOLONG if it has no end within
+ * `max` bytes. Then `dst` has what fits. */
+long copy_string_from_user(char *dst, u64 src, size_t max);
+
+/* Make sure that a later copy_to_user() works, before something that cannot be undone.
+ * 0, or -EFAULT. */
+long user_write_range_prepare(struct address_space *mm, u64 addr, size_t len);
+
+/* Fill in a part of an address space that no task uses yet, whatever its protection is.
+ * 0, or -ENOMEM. */
+long mm_fill(struct address_space *mm, virt_addr_t addr, const void *src, size_t len,
+             uint32_t prot);
+
+#endif /* MM_H */

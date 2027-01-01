@@ -22,6 +22,7 @@
 #ifndef UAPI_SYSCALL_H
 #define UAPI_SYSCALL_H
 
+#include <uapi/mman.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -93,6 +94,7 @@
 #define SYS_get_tls_base 37u
 #define SYS_mremap       38u
 #define SYS_mlock        39u
+#define SYS_munlock      40u
 
 /* Relative-path resolution (openat/fstatat/...). */
 #define AT_FDCWD            -100
@@ -475,23 +477,6 @@ struct kdirent {
 #define CLONE_PARENT_SETTID  0x00100000
 #define CLONE_CHILD_CLEARTID 0x00200000
 #define CLONE_CHILD_SETTID   0x01000000
-
-/* mmap protection bits. Values match the POSIX/Linux assignment. */
-#define PROT_NONE   0x0
-#define PROT_READ   0x1
-#define PROT_WRITE  0x2
-#define PROT_EXEC   0x4
-
-/* mmap flags. */
-#define MAP_SHARED            0x01
-#define MAP_PRIVATE           0x02
-#define MAP_SHARED_VALIDATE   0x03
-#define MAP_FIXED             0x10
-#define MAP_ANONYMOUS         0x20
-#define MAP_HUGETLB           0x40000
-#define MAP_GROWSDOWN         0x0100
-#define MAP_POPULATE          0x8000
-#define MAP_STACK             0x20000
 
 /* open(2) flags. */
 #define O_RDONLY    0x0

@@ -10,6 +10,9 @@
 - Added `prctl` with `PR_SET_NAME`, `PR_SET_PDEATHSIG`, `PR_SET_CHILD_SUBREAPER` and `PR_SET_NO_NEW_PRIVS`, and `wait`.
 - A process whose parent ended is reported to its new parent with `SIGCHLD`.
 - `getppid` is right in every thread, also after the thread that created it or the parent process ended.
+- `fork` is fast, whatever the size of the program: memory is copied when one of the two processes writes to it.
+- `mremap` can move a mapping (`MREMAP_MAYMOVE`, `MREMAP_FIXED`), and `mmap` knows `MAP_FIXED_NOREPLACE`. The libc has `mremap`, `madvise`, `mlock` and `munlock`.
+- `mprotect` and `munmap` work on any range, also over several mappings, and report errors as Linux does. `munmap` of nothing is not an error, and `brk` returns the current end of the heap when it cannot change it.
 - Fixed a crash that was possible when one task freed a large piece of kernel memory while another asked for one, and a limit of 768 such pieces.
 
 ## 0D
