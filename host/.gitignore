@@ -1,0 +1,3 @@
+# This directory is /host in Fr OS, while it runs. What is put here stays out of git.
+*
+!.gitignore

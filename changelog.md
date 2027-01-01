@@ -7,6 +7,7 @@
 - Files can be larger than 4 MiB, and volumes larger than 128 MiB with more than 1023 files.
 - Large directories have an index on the disk, and `fallocate` reserves storage without writing zeroes.
 - What programs write gets to the disk within about 5 seconds, also without `fsync`, and `shutdown` writes everything before it turns the machine off.
+- `/host` is a directory of the host, which both sides can use at the same time: `host/` next to `run.sh`, or `HOST_DIR`. A new build of a program runs without a reboot. With `FS_BUS=9p` the whole root filesystem is a directory.
 - Building needs `e2fsprogs`. `make FS_TYPE=frfs` builds the root filesystem of before and does not.
 
 ## 0C

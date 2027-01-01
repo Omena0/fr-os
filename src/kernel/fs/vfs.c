@@ -10,7 +10,8 @@
  * that jump findable from either direction.
  *
  * Dentry cache: driver-resolved names hang under their parent's d_subdirs and
- * are reused; symlinks are followed up to VFS_SYMLINK_MAX. The dentry holds the
+ * are reused, except that a VFS_SHARED filesystem is asked each time and only keeps
+ * the ones in use. Symlinks are followed up to VFS_SYMLINK_MAX. The dentry holds the
  * inode reference; an open file holds a dentry reference. A dentry also holds
  * its parent, so ".." and getcwd stay valid in a directory that was removed.
  *
@@ -171,21 +172,40 @@ static void vfs_accessed(struct vfs_inode *in)
 {
     u64 now = ktime_realtime_ns();
 
-    if (in->i_sb->s_flags & VFS_RDONLY)
-        return;
+    if (in->i_sb->s_flags & (VFS_RDONLY | VFS_SHARED))
+        return;                 /* the other side does it, if it is shared */
     if (in->atime > in->mtime && in->atime > in->ctime &&
         now - in->atime < ATIME_MAX_AGE_NS)
         return;
     in->atime = now;
     /* The read itself has worked, and a lost access time is not worth failing it. */
     if (in->i_ops->store)
-        in->i_ops->store(in);
+        in->i_ops->store(in, VFS_ATTR_ATIME);
+}
+
+/* For what depends on attributes that somebody else may have changed. */
+static void vfs_refresh(struct vfs_inode *in)
+{
+    if (in->i_ops->refresh)
+        in->i_ops->refresh(in);
+}
+
+u64 vfs_inode_size(struct vfs_inode *in)
+{
+    u64 size;
+
+    vfs_lock();
+    vfs_refresh(in);
+    size = in->size;
+    vfs_unlock();
+    return size;
 }
 
 void vfs_stat_inode(struct vfs_inode *in, struct kstat *st)
 {
     memset(st, 0, sizeof(*st));
     vfs_lock();
+    vfs_refresh(in);
     st->size = in->size;
     st->blksize = in->i_sb->s_blocksize;
     st->blocks = in->blocks;
@@ -233,15 +253,29 @@ struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d)
     return d;
 }
 
+/* Whether only the cache holds `d`, and has no reason to. A new user comes from the
+ * cache, which takes the lock, or from a reference that there is already. */
+static bool vfs_d_unused(struct vfs_dentry *d)
+{
+    return (d->d_sb->s_flags & VFS_SHARED) && !list_empty(&d->d_child) &&
+           refcount_read(&d->d_refs) == 1;
+}
+
 /* Freeing a dentry drops its hold on the parent, which may free that too. */
 void vfs_dentry_put(struct vfs_dentry *d)
 {
     if (!d)
         return;
     vfs_lock();
-    while (d && refcount_dec_and_test(&d->d_refs)) {
+    while (d) {
         struct vfs_dentry *parent = d->d_parent;
 
+        if (!refcount_dec_and_test(&d->d_refs)) {
+            if (!vfs_d_unused(d))
+                break;
+            list_del_init(&d->d_child);
+            continue;           /* with the reference of the cache */
+        }
         vfs_inode_put(d->d_inode);
         kfree(d, sizeof(*d));
         d = parent;
@@ -258,22 +292,46 @@ static void vfs_d_drop(struct vfs_dentry *d)
     vfs_dentry_put(d);
 }
 
+/* The same with everything below it. Who has one of these dentries open keeps it. */
+static void vfs_d_drop_tree(struct vfs_dentry *top)
+{
+    vfs_dentry_get(top);
+    while (!list_empty(&top->d_subdirs)) {
+        struct vfs_dentry *d = top;
+
+        while (!list_empty(&d->d_subdirs))
+            d = list_entry(d->d_subdirs.next, struct vfs_dentry, d_child);
+        vfs_d_drop(d);
+    }
+    vfs_d_drop(top);
+    vfs_dentry_put(top);
+}
+
+static struct vfs_dentry *vfs_d_cached(struct vfs_dentry *dir, const char *name)
+{
+    struct vfs_dentry *d;
+
+    list_for_each_entry(d, &dir->d_subdirs, d_child)
+        if (!strcmp(d->d_name, name))
+            return d;
+    return NULL;
+}
+
 /* The child `name` of directory `dir`, from the cache or else the driver.
  * Mounts are not crossed. Returns a new reference in *out. */
 static int vfs_child(struct vfs_dentry *dir, const char *name,
                      struct vfs_dentry **out)
 {
+    struct vfs_dentry *d = vfs_d_cached(dir, name);
     struct vfs_inode *in = NULL;
-    struct vfs_dentry *d;
     int rc;
 
-    list_for_each_entry(d, &dir->d_subdirs, d_child) {
-        if (strcmp(d->d_name, name))
-            continue;
-        if (d->d_inode->nlink == 0) {
-            vfs_d_drop(d);      /* the driver has removed it */
-            break;
-        }
+    if (d && d->d_inode->nlink == 0) {
+        vfs_d_drop(d);          /* the driver has removed it */
+        d = NULL;
+    }
+    /* What is mounted somewhere stays there, even if the directory goes. */
+    if (d && (!(d->d_sb->s_flags & VFS_SHARED) || (d->d_flags & DCACHE_MOUNTED))) {
         *out = vfs_dentry_get(d);
         return 0;
     }
@@ -281,8 +339,17 @@ static int vfs_child(struct vfs_dentry *dir, const char *name,
     if (!dir->d_inode->i_ops->lookup)
         return -ENOENT;
     rc = dir->d_inode->i_ops->lookup(dir->d_inode, name, &in);
+    if (d && (rc == -ENOENT || (rc == 0 && in != d->d_inode))) {
+        vfs_d_drop_tree(d);     /* somebody else has removed or replaced it */
+        d = NULL;
+    }
     if (rc < 0)
         return rc;
+    if (d) {
+        vfs_inode_put(in);
+        *out = vfs_dentry_get(d);
+        return 0;
+    }
     d = vfs_dentry_create(in, name, dir);
     vfs_inode_put(in);          /* the dentry holds the inode now */
     if (!d)
@@ -740,6 +807,13 @@ int vfs_open_dentry(struct vfs_dentry *d, u32 flags, struct file **out)
     }
     if (!in->i_fops)
         return -ENXIO;
+    if (in->i_ops->prepare) {
+        vfs_lock();
+        rc = in->i_ops->prepare(in, flags);
+        vfs_unlock();
+        if (rc < 0)
+            return rc;
+    }
     f = file_alloc(in->i_fops, in, flags);
     if (!f)
         return -ENOMEM;
@@ -816,8 +890,10 @@ static ssize_t vfs_file_write(struct file *f, const void *buf, size_t count)
         return -EROFS;
     vfs_lock();
     /* Under the lock, so two appenders cannot pick the same offset. */
-    if (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_APPEND)
+    if (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_APPEND) {
+        vfs_refresh(in);
         f->f_pos = in->size;
+    }
     n = in->i_ops->write(in, f->f_pos, buf, count);
     vfs_unlock();
     if (n > 0)
@@ -979,7 +1055,8 @@ int vfs_mkdir_base(struct vfs_dentry *base, const char *path, u32 mode)
     return rc;
 }
 
-int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode)
+int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode,
+                   struct vfs_dentry **out)
 {
     char name[VFS_NAME_MAX + 1];
     struct vfs_dentry *pd;
@@ -995,6 +1072,9 @@ int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode)
 
         rc = dir->i_ops->create ? dir->i_ops->create(dir, name, mode, &in)
                                 : -EACCES;
+        /* While `in` is held, the driver finds it again with all that it has. */
+        if (rc == 0)
+            rc = vfs_child(pd, name, out);
         vfs_inode_put(in);
         vfs_dentry_put(pd);
     }
@@ -1371,7 +1451,7 @@ int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr)
         in->mtime = attr->mtime;
     vfs_touch_ctime(in);
     if (in->i_ops->store)
-        rc = in->i_ops->store(in);
+        rc = in->i_ops->store(in, attr->valid);
     vfs_unlock();
     return rc;
 }
@@ -1435,8 +1515,13 @@ out:
     return rc;
 }
 
-/* The filesystems that can be at /, in the order they are looked for. */
-static const char *const root_types[] = { "ext4", "frfs" };
+/* The filesystems that can be at /, in the order they are looked for. A directory of the
+ * host comes first, because somebody has to ask for that. */
+static const struct {
+    const char *type, *device;
+} root_types[] = {
+    { "9p", "root" }, { "ext4", "" }, { "frfs", "" },
+};
 
 /* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp and
  * the devices at /dev. main.c calls this when the block devices are there and the
@@ -1456,14 +1541,14 @@ int vfs_mount_root(void)
 
     vfs_lock();
     for (size_t i = 0; i < ARRAY_SIZE(root_types) && rc < 0; i++) {
-        struct fs_type *fs = vfs_find_type(root_types[i]);
+        struct fs_type *fs = vfs_find_type(root_types[i].type);
 
         if (fs)
-            rc = fs->mount(fs, "", &mnt);
+            rc = fs->mount(fs, root_types[i].device, &mnt);
     }
     vfs_unlock();
     if (rc < 0) {
-        klog_emit(KLOG_ERROR, "vfs", "no disk to mount at /: %d", rc);
+        klog_emit(KLOG_ERROR, "vfs", "nothing to mount at /: %d", rc);
         return rc;
     }
     if (!mnt || !mnt->mnt_root) {

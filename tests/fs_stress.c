@@ -7,6 +7,7 @@
  *   fs-stress crash SEED             do them until the machine is killed
  *   fs-stress check SEED OPERATIONS  check what an earlier `run` left
  *   fs-stress idle                   check what has to be true after a crash, turn off
+ *   fs-stress share SEED OPERATIONS  like `run`, in a directory of the host
  *
  * The operations only depend on SEED, so `check` does them on the model alone.
  */
@@ -42,6 +43,7 @@ static struct entry files[FILES];
 static bool dirs[DIRS];
 static bool crowd[CROWD];
 static bool real;               /* false = only the model */
+static bool shared;             /* a server cannot do all that a disk can */
 static uint64_t state;
 static int next_name;
 static int operation;
@@ -321,7 +323,7 @@ static void op_fallocate(void)
     size_t off = rnd(SIZE_MAX_ - 1), len = rnd((uint32_t)(SIZE_MAX_ - off)) + 1;
     int fd;
 
-    if (!e)
+    if (!e || shared)
         return;
     if (rnd(2))
         len = len % 5000 + 1;
@@ -621,6 +623,7 @@ int main(int argc, char **argv)
     }
     state = strtoul(argv[2], NULL, 10) * 0x9E3779B97F4A7C15ULL + 1;
     real = !check;
+    shared = !strcmp(mode, "share");
     NEED(mkdir(ROOT, 0755) == 0 && mkdir(ROOT "/crowd", 0755) == 0, "mkdir", ROOT);
     if (crash) {
         printf("fs-stress: started\n");
@@ -634,8 +637,9 @@ int main(int argc, char **argv)
         check_extremes();
         check_full();
         check_all();
-        remove_crowd();
     }
+    if (check || shared)
+        remove_crowd();
     printf("fs-stress: PASS\n");
     fflush(stdout);
     turn_off();

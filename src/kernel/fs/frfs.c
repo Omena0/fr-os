@@ -1303,6 +1303,12 @@ static void frfs_iput(struct vfs_inode *in)
     in->i_private = NULL;
 }
 
+static int frfs_attributes_changed(struct vfs_inode *in, u32 changed)
+{
+    (void)changed;              /* an inode is stored as a whole */
+    return frfs_store_inode(in);
+}
+
 static const struct inode_ops frfs_inode_ops = {
     .lookup   = frfs_lookup,
     .create   = frfs_create,
@@ -1316,7 +1322,7 @@ static const struct inode_ops frfs_inode_ops = {
     .read     = frfs_read,
     .write    = frfs_write,
     .truncate = frfs_truncate,
-    .store    = frfs_store_inode,
+    .store    = frfs_attributes_changed,
     .fallocate = frfs_fallocate,
     .readdir  = frfs_readdir,
     .fsync    = frfs_fsync,

@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS, block cache, `ext4/`, FrFS, ramfs, devfs), `drivers/` (`pci/`,
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS, block cache, `ext4/`, `9p/`, FrFS, ramfs, devfs), `drivers/` (`pci/`,
   `virtio/`, `block/` and single files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
@@ -63,6 +63,10 @@ The project has six named parts; the names are macros in `src/include/version.h`
   start with the directory name is a library for that directory: it is compiled
   and linked into every program there, and is not a program itself. Adding a
   file is enough; the Makefile generates the link rules and both program lists.
+- `host/` is `/host` in the running OS (QEMU's 9P server), and git ignores what is in
+  it. To try a program without a reboot, copy it there and run `/host/prog`. With
+  `FS_BUS=9p ./run.sh` the whole root is the directory `filesystem/`. See
+  `docs/src/filesystem/host-share.md`.
 - `tests/runtime/framework/` - in-OS test framework. Suites are in
   `tests/runtime/kernel/*.c` and `tests/runtime/init/`.
 - `tests/*.py`, `tests/*.sh`, `tests/*.c` - host-side harnesses: `boot_smoke.py`
@@ -97,7 +101,7 @@ fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
 file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
-`make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`,
+`make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
 `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 

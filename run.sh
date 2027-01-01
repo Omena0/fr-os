@@ -7,6 +7,8 @@ DEBUG="${DEBUG:-0}"
 IMAGE="${IMAGE:-build/os.img}"
 FS_IMAGE="${FS_IMAGE:-build/fs.img}"
 FS_BUS="${FS_BUS:-virtio}"
+FS_DIR="${FS_DIR:-filesystem}"
+HOST_DIR="${HOST_DIR-host}"
 MEM="${MEM:-4G}"
 SMP="${SMP:-1}"
 MACHINE="${MACHINE:-pc,acpi=off}"
@@ -36,12 +38,23 @@ qemu_args=(
     -no-reboot
 )
 
-if [ -f "$FS_IMAGE" ]; then
+# Share a directory with the guest, which mounts it at / and the tag, or "root" at /.
+share() {
+    qemu_args+=(-virtfs "local,path=${2//,/,,},mount_tag=$1,security_model=none,multidevs=remap")
+}
+
+if [ "$FS_BUS" = 9p ]; then
+    share root "$FS_DIR"
+elif [ -n "$HOST_DIR" ] && [ -d "$HOST_DIR" ]; then
+    share host "$HOST_DIR"
+fi
+
+if [ -f "$FS_IMAGE" ] && [ "$FS_BUS" != 9p ]; then
     fs_drive="file=${FS_IMAGE},format=raw,media=disk"
     case "$FS_BUS" in
         virtio) qemu_args+=(-drive "${fs_drive},if=virtio") ;;
         ide) qemu_args+=(-drive "${fs_drive},if=ide,index=1") ;;
-        *) echo "run.sh: FS_BUS has to be virtio or ide" >&2; exit 2 ;;
+        *) echo "run.sh: FS_BUS has to be virtio, ide or 9p" >&2; exit 2 ;;
     esac
 fi
 

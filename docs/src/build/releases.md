@@ -76,7 +76,7 @@ If a step fails, nothing is published. Fix the cause in an ordinary commit, then
 
 ## The Release Archive
 
-The archive holds `run.sh`, `LICENSE.md` and the two disk images under `build/`. It needs only QEMU:
+The archive holds `run.sh`, `LICENSE.md`, the two disk images under `build/` and an empty `host/`, which is [`/host`](../filesystem/host-share.md) in the running system. It needs only QEMU:
 
 ```sh
 tar xf fr-os-0A.tar.xz

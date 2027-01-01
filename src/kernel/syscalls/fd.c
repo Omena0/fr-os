@@ -39,11 +39,8 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
         /* O_CREAT creates the file in its parent when the name is absent.
          * A read-only mount refuses it, like writing an existing file does
          * below. */
-        rc = vfs_creat_base(base, path, (mode & 07777) | VFS_IFREG);
-        if (rc == 0)
-            rc = vfs_path_lookup(path, base, &d);
-        if (rc < 0 || !d) {
-            vfs_dentry_put(d);
+        rc = vfs_creat_base(base, path, (mode & 07777) | VFS_IFREG, &d);
+        if (rc < 0) {
             vfs_dentry_put(base);
             return rc;
         }
@@ -64,8 +61,8 @@ static long open_at_base(struct vfs_dentry *base, char *path, u32 flags,
         return -EISDIR;
     }
     /* A read-only mount refuses every write-bearing open here, where the
-     * caller can see why, rather than at the first write. O_CREAT without a write flag is still a
-     * write: it mutates the directory. */
+     * caller can see why, rather than at the first write. O_CREAT without a write
+     * flag is still a write: it mutates the directory. */
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_CREAT))
         if (in->i_sb && (in->i_sb->s_flags & VFS_RDONLY)) {
             vfs_dentry_put(d);

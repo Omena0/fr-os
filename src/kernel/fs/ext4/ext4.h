@@ -219,7 +219,7 @@ int ext4_extent_remove(struct vfs_inode *in, u32 from, u32 end, u32 *next);
 int ext4_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out);
 int ext4_new_inode(struct vfs_inode *dir, u32 mode, struct vfs_inode **out);
 int ext4_store(struct vfs_inode *in);           /* inside an operation */
-int ext4_store_inode(struct vfs_inode *in);     /* as an operation */
+int ext4_store_inode(struct vfs_inode *in, u32 changed);        /* as an operation */
 void ext4_iput(struct vfs_inode *in);
 
 /* An inode on the orphan list is truncated to its size, or released if it has no

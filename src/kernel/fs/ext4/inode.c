@@ -153,10 +153,11 @@ int ext4_store(struct vfs_inode *in)
     return 0;
 }
 
-int ext4_store_inode(struct vfs_inode *in)
+int ext4_store_inode(struct vfs_inode *in, u32 changed)
 {
     int rc = ext4_begin(ext4_vol(in));
 
+    (void)changed;              /* an inode is stored as a whole */
     return rc < 0 ? rc : ext4_end(ext4_vol(in), ext4_store(in));
 }
 

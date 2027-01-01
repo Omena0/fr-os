@@ -22,6 +22,7 @@
 #include <console.h>
 #include <drivers/serial.h>
 #include <drivers/block/block_drivers.h>
+#include <p9_channel.h>
 #include <pci.h>
 #include <vfs.h>
 #include <fw_cfg.h>
@@ -432,13 +433,16 @@ void kmain(uint64_t bootinfo_phys)
     ktime_init();
     pci_init();
     virtio_blk_init();
+    virtio_9p_init();
     ata_init();
 
     /*
      * The filesystem drivers and the mount tree: a disk is the root at /, ramfs the
      * scratch space at /tmp and devfs has the devices at /dev. The disks above must
      * already be there, because ext4 and frfs look for a volume on them.
+     * 9p has the directories that the host shares.
      */
+    vfs_init_9p();
     vfs_init_ext4();
     vfs_init_frfs();
     vfs_init_ramfs();
@@ -446,6 +450,7 @@ void kmain(uint64_t bootinfo_phys)
     mem_devices_init();
     tty_devices_init();
     vfs_mount_root();
+    vfs_mount_shares();
 
     /*
      * The scheduler's per-CPU state, before anything can enter it.

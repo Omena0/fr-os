@@ -38,8 +38,11 @@
 #define VFS_IFREG 0100000
 #define VFS_IFLNK 0120000
 
-/* Mount flags. */
+/* Flags of a mounted filesystem. */
 #define VFS_RDONLY 0x0001u
+/* Somebody else changes it too. So every name is looked up by the driver, each time, and
+ * an inode is dropped with its last user. */
+#define VFS_SHARED 0x0002u
 
 struct vfs_inode;
 struct vfs_dentry;
@@ -68,6 +71,11 @@ struct inode_ops {
     /* Optional: open(2) gives this file, which has nothing more to do with the
      * inode, and not one that reads and writes the inode itself. */
     int (*open)(struct vfs_inode *in, u32 flags, struct file **out);
+    /* Optional: open(2) is about to make a file of this inode, for the access that
+     * `flags` has. An error fails it. */
+    int (*prepare)(struct vfs_inode *in, u32 flags);
+    /* Optional, for VFS_SHARED: read the attributes again. If that fails, they stay. */
+    void (*refresh)(struct vfs_inode *in);
     int (*lookup)(struct vfs_inode *dir, const char *name,
                   struct vfs_inode **out);
     int (*create)(struct vfs_inode *dir, const char *name, u32 mode,
@@ -89,9 +97,9 @@ struct inode_ops {
     /* Reserve, zero or give back storage of a regular file. `mode` is one of the
      * combinations of FALLOC_FL_* that fallocate(2) allows. */
     int (*fallocate)(struct vfs_inode *in, u32 mode, u64 off, u64 len);
-    /* Store the inode: the VFS has changed its mode, owner or times. NULL means
-     * there is no storage behind it. */
-    int (*store)(struct vfs_inode *in);
+    /* Store the inode: the VFS has changed what `changed` (VFS_ATTR_*) says, and the
+     * ctime. NULL means there is no storage behind it. */
+    int (*store)(struct vfs_inode *in, u32 changed);
     int (*readdir)(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
                    size_t cap);
     int (*fsync)(struct vfs_inode *in);   /* make past writes durable */
@@ -166,7 +174,7 @@ struct super_ops {
 
 struct vfs_super {
     u32 s_magic;
-    u32 s_flags;          /* VFS_RDONLY */
+    u32 s_flags;          /* VFS_RDONLY, VFS_SHARED */
     u32 s_blocksize;
     struct vfs_inode *s_root_inode;
     struct list_head s_inodes;
@@ -190,6 +198,7 @@ struct fs_type {
 void vfs_init_ext4(void);
 void vfs_init_frfs(void);
 void vfs_init_ramfs(void);
+void vfs_init_9p(void);
 
 /* ------------------------------------------------------------ VFS API ----- */
 
@@ -199,6 +208,7 @@ int vfs_register_type(struct fs_type *fs);
 int vfs_mount(const char *fstype, const char *devname, const char *target,
               u32 flags);
 int vfs_mount_root(void);   /* a disk at /, RAM fs at /tmp, devices at /dev */
+void vfs_mount_shares(void);    /* what 9P servers offer, each at / and its tag */
 bool vfs_mounted(void);
 
 /* Nests on the owning CPU. Not for interrupt handlers. */
@@ -258,6 +268,7 @@ int vfs_truncate_path(const char *path, u64 size);
 int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr);
 int vfs_setattr_path(const char *path, const struct vfs_attr *attr);
 void vfs_stat_inode(struct vfs_inode *in, struct kstat *st);
+u64 vfs_inode_size(struct vfs_inode *in);       /* what it is now */
 
 /*
  * Set the times to now, in memory. A driver calls these before it stores an inode:
@@ -268,6 +279,8 @@ void vfs_stat_inode(struct vfs_inode *in, struct kstat *st);
 void vfs_touch(struct vfs_inode *in);
 void vfs_touch_ctime(struct vfs_inode *in);
 int vfs_read_all_path(const char *path, void **buf, size_t *size);
-int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode);
+/* Returns the new file in *out, with a reference. */
+int vfs_creat_base(struct vfs_dentry *base, const char *path, u32 mode,
+                   struct vfs_dentry **out);
 
 #endif /* VFS_H */

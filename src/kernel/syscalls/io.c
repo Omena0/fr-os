@@ -381,7 +381,7 @@ long sc_lseek(struct syscall_regs *r)
     else if (whence == 1)
         base = f->f_pos;
     else
-        base = vfs_file_inode(f)->size;
+        base = vfs_inode_size(vfs_file_inode(f));
 
     if (offset < 0) {
         u64 magnitude = (u64)(-(offset + 1)) + 1;

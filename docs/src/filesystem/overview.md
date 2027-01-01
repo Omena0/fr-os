@@ -81,6 +81,7 @@ Fast path (sequential read, page cache hit):
 - [inode-cache.md](inode-cache.md)
 - [dentry-cache.md](dentry-cache.md)
 - [mount-system.md](mount-system.md)
+- [host-share.md](host-share.md)
 
 ## Implementation Status
 
@@ -96,7 +97,10 @@ The VFS and block interfaces above are the target. What the tree has today:
   ordered so that a crash can leak space but not corrupt the tree.
   `make FS_TYPE=frfs` builds a root filesystem of this kind, and `tools/fsck_frfs.py`
   checks one.
-- **VFS surface.** Three mounts: the root, a ramfs at `/tmp` and the devices at `/dev`.
+- **Directories of the host**, over 9P: at `/host`, or as the root. See
+  [host-share.md](host-share.md).
+- **VFS surface.** Mounts are made at boot: the root, a ramfs at `/tmp`, the devices at
+  `/dev` and what the host shares.
   Dentries and inodes are cached without eviction, so each on-disk inode exists
   once in memory. ext4 has a cache of blocks with a limited size, and there is no page
   cache. An unlinked file keeps its storage until its last descriptor closes. One lock,

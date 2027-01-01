@@ -2,22 +2,14 @@
 
 Stuff that needs to be implemented in order to run real programs.
 
-## P0: Blockers for most non-trivial programs
-
-These are missing entirely or barely stubbed and will cause crashes/compile errors for almost anything beyond the existing Fr Userland programs.
-
-| Feature | What exists now | What to add | Why it's #1 | Notes |
-| :-- | :-- | :-- | :-- | :-- |
-| **Live access from the host** | The host can only change files in `filesystem/`, which needs a new image and a reboot. | Share a directory of the host (such as `./host`) with the running OS: QEMU's `-virtfs` and a 9P client (`9P2000.L` over virtio) as a filesystem driver, mounted at `/host`, or as `/` for a system that lives in a directory. virtio-fs later. | Look into a running system, and try a new build of one program without a reboot. | No daemon of our own: QEMU is the server. |
-
 ## P1: High impact for portability
 
-These will unblock a lot of real programs once P0 is done.
+These will unblock a lot of real programs.
 
 | Feature | What exists now | What to add | Why | Notes |
 | :-- | :-- | :-- | :-- | :-- |
 | **Environment & exec details** | `environ`/`__environ` are set by crt1 from the kernel-built stack, and an `execve` with `envp = { NULL }` is covered by a runtime test. | `prctl` is missing. Consider `PR_SET_NAME`/`PR_GET_NAME` and `PR_SET_PDEATHSIG`, which libraries and babysitting processes use. | Debuggers, service managers, and containers use these. | |
-| **VFS layer & multi-FS support** | A VFS with ext4 or FrFS at `/`, ramfs at `/tmp` and devfs at `/dev`, mounted at boot. | A `mount(2)` syscall and runtime mount/unmount. | Required for procfs, sysfs and a second disk. | Design in `docs/src/filesystem/vfs-layer.md` and `vfs-api.md`. |
+| **VFS layer & multi-FS support** | A VFS with ext4 or FrFS at `/`, ramfs at `/tmp`, devfs at `/dev` and directories of the host (9P) at `/host`, all mounted at boot. | A `mount(2)` syscall and runtime mount/unmount. | Required for procfs, sysfs and a second disk. | Design in `docs/src/filesystem/vfs-layer.md` and `vfs-api.md`. |
 | **Page cache, inode cache, dentry cache** | Dentries and inodes are cached but never evicted. ext4 has a cache of disk blocks with a limited size (`buffer.h`); `mmap` cannot map files. | Unified page cache (backing `struct address_space`); LRU eviction for the inode and dentry caches. | Critical for filesystem performance; required by VFS design. | See `docs/src/filesystem/page-cache.md`, `inode-cache.md`, `dentry-cache.md`. |
 
 ## P2: For more complex programs
@@ -28,7 +20,7 @@ These will be needed for bigger software, but you can get a lot done without the
 | :-- | :-- | :-- | :-- | :-- |
 | **Full threading support** | Threads with private TLS, create/join, mutexes and condition variables. | Detached threads, cancellation, robust futexes and the remaining POSIX thread APIs. | Needed for multi-threaded programs (runtimes, servers). | |
 | **Networking** | `socket` syscall number exists but no implementation. | Implement a minimal socket layer (at least `socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`). Even if just loopback/virtio-net, it's needed. | Only needed if you want network clients/servers. | This is the biggest dependency if you go this route (drivers + protocol stack). Design in `docs/src/networking/overview.md`. |
-| **Advanced memory** | `mmap`/`munmap`/`mprotect`/`brk`/`mremap`/`mlock` exist. | `madvise` is partially stubbed (only accepts MADV_NORMAL/DONTNEED), expand it. `munlock`, `msync`. Huge page support (`MAP_HUGETLB`). NUMA-aware allocation policies. Memory compaction daemon, page reclamation subsystem, configurable overcommit policy. | Mostly for performance/correctness of some allocators and programs. | Less critical than P0/P1. |
+| **Advanced memory** | `mmap`/`munmap`/`mprotect`/`brk`/`mremap`/`mlock` exist. | `madvise` is partially stubbed (only accepts MADV_NORMAL/DONTNEED), expand it. `munlock`, `msync`. Huge page support (`MAP_HUGETLB`). NUMA-aware allocation policies. Memory compaction daemon, page reclamation subsystem, configurable overcommit policy. | Mostly for performance/correctness of some allocators and programs. | Less critical than P1. |
 | **Process/session features** | Sessions, process groups, job control. | `getsid`. A real `ucontext_t` for signal handlers (it is all zero now). | Shells and language runtimes. | |
 | **Dynamic module system** | None. Kernel is monolithic. | ELF module loader (`.ko` files), symbol versioning (CRC), dependency resolution, `init_module`/`cleanup_module`, `sys_finit_module`/`sys_delete_module`. Module memory region in kernel vmalloc space. Security: `CAP_SYS_MODULE` gate. | Allows loading drivers, filesystems, protocols at runtime. | Design in `docs/src/kernel/module-system.md`. |
 | **Split large files** | Several files hold many subjects. The largest are `src/kernel/proc/process.c` (2200 lines), `sched/sched.c` (2000), `src/boot/stage2.c` (1800), `fs/frfs.c`, `console/console.c`, `mm/pmm.c` and `fs/vfs.c` (1300-1400 each). | Split them into smaller files that each have one subject, inside a folder where that fits, as `src/kernel/syscalls/` does. The same for large tests and userland programs. | Easier to find, review and change things. | The Makefile finds kernel sources in any subfolder of `src/kernel`, but libc sources only directly in `src/libc/src`. |
@@ -46,7 +38,8 @@ These will be needed for bigger software, but you can get a lot done without the
 | **Init system** | A shell in `src/userspace/init/init.c` that runs programs from `PATH`. | Service unit files (`/etc/init/*.unit`), dependency DAG, parallel startup, restart policies, control socket (`epoll`), runlevels/targets, graceful shutdown sequence. | Production OS needs managed services. | Design in `docs/src/userspace/init-system.md`. |
 | **Kernel tracing & observability** | `klog` with severity levels, serial output. | `ftrace`-like function tracer, tracepoints, `perf`-compatible PMU counters, `sys_perf_event_open`, kprobes/uprobes, LTTng-compatible userspace tracepoints. | Debugging, profiling, production monitoring. | Design in `docs/src/debugging/kernel-tracing.md`, `event-logging.md`, `performance-counters.md`, `profiling.md`. |
 | **Filesystem: ext4** | Reads and writes what `mkfs.ext4` makes by default. | Delayed allocation, inline data, system calls for extended attributes, and files without extents. | Faster appending, small files, and volumes that were once ext3. | `docs/src/filesystem/ext4-overview.md`. |
-| **Filesystem: mount syscall & hierarchy** | `/`, `/tmp` and `/dev` are mounted at boot, and nothing else can be. | `sys_mount`, `sys_umount`, `sys_pivot_root`, mount propagation (shared/slave/private/unbindable), `/proc` and `/sys`. | Standard Linux filesystem hierarchy. | Design in `docs/src/filesystem/mount-system.md`. |
+| **Filesystem: virtio-fs** | Directories of the host over 9P, where every operation is a few messages and nothing is cached. | A FUSE client over virtio-fs, next to the 9P one, with a cache that the host can invalidate. | Faster sharing, and `mmap` of shared files. | Needs `virtiofsd` on the host. `docs/src/filesystem/host-share.md`. |
+| **Filesystem: mount syscall & hierarchy** | `/`, `/tmp`, `/dev` and `/host` are mounted at boot, and nothing else can be. | `sys_mount`, `sys_umount`, `sys_pivot_root`, mount propagation (shared/slave/private/unbindable), `/proc` and `/sys`. | Standard Linux filesystem hierarchy. | Design in `docs/src/filesystem/mount-system.md`. |
 | **Scheduler: Real-time class** | MLFQ with 8 levels, deadline scheduler (EDF) exists but not fully integrated. | Full `SCHED_FIFO`/`SCHED_RR` POSIX real-time policies, priority inheritance for futexes, deadline-aware scheduling (`SCHED_DEADLINE`). | Real-time workloads, audio/video. | `docs/src/architecture/performance-mandate.md` and `syscalls/scheduling-syscalls.md`. |
 | **Scheduler: Multi-core enhancements** | Per-CPU runqueues, global migration list, basic load balancing. | Cache-aware task placement, CPU affinity (`sched_setaffinity`/`sched_getaffinity` syscalls), heterogeneous CPU performance awareness (core weighting), work-stealing load distribution. | NUMA, big.LITTLE, optimal scaling. | |
 | **IPC: System V / POSIX message queues, semaphores, shared memory** | Pipes and `futex` only. | `sys_msgget`/`msgsnd`/`msgrcv`/`msgctl`, `sys_semget`/`semop`/`semctl`, `sys_shmget`/`shmat`/`shmdt`/`shmctl`. POSIX `mq_open`/`mq_send`/`mq_receive`/`mq_notify`. | Legacy and some modern software depends on these. | `docs/src/syscalls/ipc-syscalls.md`. |
@@ -98,4 +91,4 @@ Tests and tooling:
 - **CI takes about 1m40s:** about 25 s are runtime tests under emulation, and installing packages is a noticeable part.
 - **The ext4 stress test is not in `make check`,** because it is slow without KVM: 20 s with it, for the default size. CI runs a smaller one.
 
-**Recommendation:** Tackle in order: **Live access from the host → VFS layer → Page cache → Networking → Security → Module system → Init system → GUI/Shell**.
+**Recommendation:** Tackle in order: **VFS layer → Page cache → Networking → Security → Module system → Init system → GUI/Shell**.

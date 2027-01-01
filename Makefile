@@ -451,6 +451,13 @@ shell-smoke: $(DISK) $(FS_BIN) $(FS_SOURCES) tools/mkfs.py
 	@FS_BUS=$${FS_BUS:-ide} FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
 	@python3 tools/fsck_image.py $(BUILD)/fs-shell.img
 
+# Directories that QEMU shares with the guest: changes from both sides, and one as the
+# root filesystem. The same rules about KVM as for shell-smoke.
+.PHONY: host-share
+host-share: $(DISK) $(FS_IMAGE) $(FS_BIN) $(BUILD)/fs-stress
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-share.img
+	@FS_IMAGE=$(BUILD)/fs-share.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/host_share.py $(DISK) || [ $$? -eq 77 ]
+
 # Random operations on ext4 volumes of several layouts, with crashes and power failures,
 # checked by e2fsck. Not in `make check`, because it is only fast with KVM. Arguments for
 # tests/fs_stress.py go in FS_STRESS_ARGS.
@@ -572,7 +579,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -597,7 +604,7 @@ DIST_DIR := $(BUILD)/dist/$(DIST_NAME)
 .PHONY: dist
 dist: $(DISK) $(FS_IMAGE)
 	@rm -rf $(BUILD)/dist
-	@mkdir -p $(DIST_DIR)/build
+	@mkdir -p $(DIST_DIR)/build $(DIST_DIR)/host
 	cp --sparse=always $(DISK) $(DIST_DIR)/build/os.img
 	$(FS_PACK) $(DIST_DIR)/build/fs.img
 	cp run.sh LICENSE.md $(DIST_DIR)/
@@ -685,6 +692,7 @@ help:
 	@echo "make dist       build build/fr-os-<version>.tar.xz, the release archive"
 	@echo "make boot-smoke boot the image and assert the kernel reached init"
 	@echo "make shell-smoke type at the shell prompt and check job control"
+	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make clean      remove build/"
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"

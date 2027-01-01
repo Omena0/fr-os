@@ -1,6 +1,7 @@
 /*
  * test_rootfs.c - the writable root filesystem, end to end. It can be ext4 or FrFS, so
- * these cases check what both of them do.
+ * these cases check what both of them do. With FS_BUS=9p it is a directory of the host,
+ * and what the host's filesystem does differently can fail, such as rootfs_maximum_size.
  *
  * Each case works under its own directory and removes it, which itself asserts
  * that nothing was left behind (rmdir refuses a non-empty directory). `make
@@ -97,6 +98,12 @@ static int count_entries(const char *path)
     return n < 0 ? (int)n : count;
 }
 
+/* Some filesystems of a host, such as btrfs, give every directory one link. */
+static bool counts_directory_links(void)
+{
+    return nlink_of("/") > 1;
+}
+
 static int test_directories(void)
 {
     uint32_t root_links = nlink_of("/");
@@ -107,8 +114,10 @@ static int test_directories(void)
     TEST_ASSERT_EQ(sc_mkdir(DIR "/a/"), 0, "mkdir accepts a trailing slash");
     TEST_ASSERT_EQ(sc_mkdir(DIR "/x/y"), -ENOENT, "mkdir without a parent");
     TEST_ASSERT_EQ(count_entries(DIR), 3, "'.', '..' and the subdirectory");
-    TEST_ASSERT_EQ((int)nlink_of(DIR), 3, "a subdirectory links its parent");
-    TEST_ASSERT_EQ((int)nlink_of("/"), (int)root_links + 1, "so does DIR");
+    if (counts_directory_links()) {
+        TEST_ASSERT_EQ((int)nlink_of(DIR), 3, "a subdirectory links its parent");
+        TEST_ASSERT_EQ((int)nlink_of("/"), (int)root_links + 1, "so does DIR");
+    }
     TEST_ASSERT_EQ(sc_stat(DIR "/a/..", &up), 0, "stat through ..");
     TEST_ASSERT_EQ(sc_stat(DIR, &st), 0, "stat");
     TEST_ASSERT_EQ((long)st.ino, (long)up.ino, ".. is the parent");
@@ -197,14 +206,27 @@ static int test_large_file(void)
     /* One byte far into the file leaves holes. This is the last one that FrFS can store. */
     TEST_ASSERT_EQ(sc_seek(fd, 1036L * BLOCK - 1), 1036L * BLOCK - 1, "seek");
     TEST_ASSERT_EQ(sc_write(fd, "z", 1), 1, "write the last byte");
-    TEST_ASSERT_EQ(sc_seek(fd, TOO_FAR), TOO_FAR, "seek past the maximum");
-    TEST_ASSERT_EQ(sc_write(fd, "z", 1), -EFBIG, "write there");
-    TEST_ASSERT_EQ(sc_truncate(path, TOO_FAR), -EFBIG, "or truncate");
     TEST_ASSERT_EQ(sc_seek(fd, 500L * BLOCK), 500L * BLOCK, "seek to a hole");
     TEST_ASSERT_EQ(sc_read(fd, buf, sizeof(buf)), BLOCK, "read a hole");
     TEST_ASSERT(buf[0] == 0 && buf[BLOCK - 1] == 0, "a hole is zeroes");
     sc_close(fd);
     TEST_ASSERT_EQ(sc_unlink(path), 0, "unlink");
+    return TEST_PASS;
+}
+
+static int test_maximum_size(void)
+{
+    const char *path = "/rootfs_far";
+    long fd = sc_open(path, O_CREAT | O_RDWR), wrote, cut;
+
+    TEST_ASSERT(fd >= 0, "create");
+    TEST_ASSERT_EQ(sc_seek(fd, TOO_FAR), TOO_FAR, "seek past the maximum");
+    wrote = sc_write(fd, "z", 1);
+    cut = sc_truncate(path, TOO_FAR);
+    sc_close(fd);
+    TEST_ASSERT_EQ(sc_unlink(path), 0, "unlink");
+    TEST_ASSERT_EQ(wrote, -EFBIG, "write there");
+    TEST_ASSERT_EQ(cut, -EFBIG, "or truncate");
     return TEST_PASS;
 }
 
@@ -235,6 +257,7 @@ static int test_unlink_while_open(void)
 
 static int test_rename(void)
 {
+    bool counted = counts_directory_links();
     char cwd[64];
     long fd;
 
@@ -268,13 +291,16 @@ static int test_rename(void)
     TEST_ASSERT_EQ(call(SYS_getcwd, (long)cwd, sizeof(cwd), 0), 0, "getcwd");
     TEST_ASSERT_EQ(strcmp(cwd, DIR "/a/c"), 0, "the cwd moved with it");
     TEST_ASSERT(holds("../c/g", "ONE"), ".. is the new parent");
-    TEST_ASSERT_EQ((int)nlink_of(DIR), 3, "the old parent lost a link");
-    TEST_ASSERT_EQ((int)nlink_of(DIR "/a"), 3, "the new parent gained one");
+    if (counted) {
+        TEST_ASSERT_EQ((int)nlink_of(DIR), 3, "the old parent lost a link");
+        TEST_ASSERT_EQ((int)nlink_of(DIR "/a"), 3, "the new parent gained one");
+    }
     TEST_ASSERT_EQ(sc_chdir("/"), 0, "chdir");
 
     TEST_ASSERT_EQ(sc_mkdir(DIR "/d"), 0, "mkdir");
     TEST_ASSERT_EQ(sc_rename(DIR "/a/c", DIR "/d"), 0, "over an empty dir");
-    TEST_ASSERT_EQ((int)nlink_of(DIR), 4, "it replaced a subdirectory");
+    if (counted)
+        TEST_ASSERT_EQ((int)nlink_of(DIR), 4, "it replaced a subdirectory");
     TEST_ASSERT_EQ(sc_unlink(DIR "/d/g"), 0, "unlink");
     TEST_ASSERT_EQ(sc_rmdir(DIR "/d"), 0, "rmdir");
     TEST_ASSERT_EQ(sc_rmdir(DIR "/a"), 0, "rmdir");
@@ -316,7 +342,7 @@ static int test_links(void)
 static int test_append_and_attributes(void)
 {
     struct kstat st;
-    long fd, rd;
+    long fd, rd, chown;
 
     TEST_ASSERT_EQ(put_file("/rootfs_log", "one"), 0, "create");
     fd = sc_open("/rootfs_log", O_WRONLY | O_APPEND);
@@ -329,10 +355,11 @@ static int test_append_and_attributes(void)
     rd = sc_open("/rootfs_log", O_RDONLY);
     TEST_ASSERT_EQ(call(SYS_ftruncate, rd, 0, 0), -EINVAL, "needs a writable fd");
     TEST_ASSERT_EQ(call(SYS_chmod, (long)"/rootfs_log", 0600, 0), 0, "chmod");
-    TEST_ASSERT_EQ(call(SYS_chown, (long)"/rootfs_log", 7, 8), 0, "chown");
+    chown = call(SYS_chown, (long)"/rootfs_log", 7, 8);
+    TEST_ASSERT(chown == 0 || chown == -EPERM, "chown, which the host may not allow");
     TEST_ASSERT_EQ(sc_fstat(rd, &st), 0, "fstat");
     TEST_ASSERT_EQ((int)st.mode, 0100600, "mode");
-    TEST_ASSERT(st.uid == 7 && st.gid == 8, "owner");
+    TEST_ASSERT(chown < 0 || (st.uid == 7 && st.gid == 8), "owner");
     TEST_ASSERT(st.mtime_sec > 1600000000, "a real modification time");
     sc_close(rd);
     TEST_ASSERT_EQ(sc_unlink("/rootfs_log"), 0, "unlink");
@@ -447,6 +474,7 @@ struct test_suite test_rootfs = {
         { "rootfs_directories", test_directories, false },
         { "rootfs_many_entries", test_many_entries, false },
         { "rootfs_large_file", test_large_file, false },
+        { "rootfs_maximum_size", test_maximum_size, false },
         { "rootfs_unlink_while_open", test_unlink_while_open, false },
         { "rootfs_rename", test_rename, false },
         { "rootfs_links", test_links, false },
@@ -455,5 +483,5 @@ struct test_suite test_rootfs = {
         { "rootfs_sync", test_sync, false },
         { "rootfs_concurrent_writers", test_concurrent_writers, false },
     },
-    .num_cases = 10,
+    .num_cases = 11,
 };
