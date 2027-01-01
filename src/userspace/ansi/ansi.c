@@ -69,7 +69,6 @@ static void reset_line(void)
 
 static void matrix(void)
 {
-    const char *reset_cell = "";   /* marker, unused */
 
     matrix_header();
     separator_line();

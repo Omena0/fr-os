@@ -29,9 +29,6 @@ static inline long syscall4(long n, long a1, long a2, long a3, long a4) {
     return ret;
 }
 
-/* wait.h macros */
-#define WIFEXITED(status)   (((status) & 0x7f) == 0)
-#define WEXITSTATUS(status) (((status) >> 8) & 0xff)
 
 static int test_sched_yield_basic(void) {
     long ret = syscall1(SYS_sched_yield, 0);
