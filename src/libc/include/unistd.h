@@ -61,6 +61,7 @@ extern ssize_t copy_file_range(int in, off_t *in_offset, int out,
 extern int    isatty(int fd);
 extern char  *ttyname(int fd);
 extern int    ttyname_r(int fd, char *buf, size_t size);
+extern char  *getpass(const char *prompt);          /* without showing it, or NULL */
 extern char  *ctermid(char *buf);
 #define L_ctermid 9
 extern int    unlink(const char *pathname);

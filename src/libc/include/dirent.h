@@ -28,6 +28,13 @@ void rewinddir(DIR *dirp);
 struct dirent *readdir(DIR *dirp);
 int closedir(DIR *dirp);
 
+/* All entries that `wanted` takes, sorted with `compare`. Both can be NULL. The array and each
+ * of its entries are from malloc(). Returns how many there are. */
+int scandir(const char *path, struct dirent ***result,
+            int (*wanted)(const struct dirent *),
+            int (*compare)(const struct dirent **, const struct dirent **));
+int alphasort(const struct dirent **a, const struct dirent **b);
+
 #ifdef __cplusplus
 }
 #endif

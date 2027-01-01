@@ -17,6 +17,8 @@
 extern "C" {
 #endif
 
+#include <sys/types.h>
+
 #define _IOFBF  0
 #define _IOLBF  1
 #define _IONBF  2
@@ -43,7 +45,28 @@ extern FILE *stdout;
 extern FILE *stderr;
 
 extern FILE *fopen(const char *path, const char *mode);
+extern FILE *fdopen(int fd, const char *mode);
+extern FILE *freopen(const char *path, const char *mode, FILE *stream);
 extern int fclose(FILE *stream);
+extern int fileno(FILE *stream);
+
+/* Where the next byte is read or written. */
+typedef off_t fpos_t;
+extern long ftell(FILE *stream);
+extern int fseek(FILE *stream, long offset, int whence);
+extern off_t ftello(FILE *stream);
+extern int fseeko(FILE *stream, off_t offset, int whence);
+extern void rewind(FILE *stream);
+extern int fgetpos(FILE *stream, fpos_t *position);
+extern int fsetpos(FILE *stream, const fpos_t *position);
+
+/* Run a command of the shell, and read what it prints or write what it reads. */
+extern FILE *popen(const char *command, const char *mode);
+extern int pclose(FILE *stream);        /* returns its status, as waitpid() */
+
+extern int remove(const char *path);
+extern int rename(const char *from, const char *to);
+
 extern int fflush(FILE *stream);
 extern int fputc(int c, FILE *stream);
 extern int putc(int c, FILE *stream);

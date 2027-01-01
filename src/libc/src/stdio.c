@@ -16,6 +16,7 @@
  * a shared file-position lock.
  */
 #include <stdio.h>
+#include "stdio_impl.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -52,20 +53,6 @@ extern size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n)
  * so the fix (compact the buffer on the first write after a read) is left for
  * the program that needs it rather than guessed at here.
  */
-struct _IO_FILE {
-    int        fd;
-    int        flags;        /* FREAD | FWRITE | FAPPEND */
-    int        mode;        /* _IOFBF / _IOLBF / _IONBF */
-    int        ungot;        /* pushback byte, or -1 */
-    int        err;
-    int        eof;
-    unsigned char    *buf;
-    size_t        bufsize;
-    size_t        rpos;        /* next byte to hand out to the caller */
-    size_t        rend;        /* bytes valid in buf for reading */
-    size_t        wpos;        /* bytes in buf waiting to be written */
-};
-
 #define STD_BUFFER 1024
 
 /*
@@ -134,15 +121,10 @@ static int write_all(int fd, const unsigned char *data, size_t n)
 int fflush(FILE *stream)
 {
     if (!stream) {
-        /* No global list to walk: the three standard streams are the
-         * only streams that can exist without an fopen, and they are
-         * static, so they are named rather than tracked. */
-        int ret = 0;
+        int ret = fflush(stdout) | fflush(stderr);
 
-        if (fflush(stdout))
-            ret = EOF;
-        if (fflush(stderr))
-            ret = EOF;
+        for (FILE *f = __stdio_open_files; f; f = f->next)
+            ret |= fflush(f);
         return ret;
     }
 
@@ -573,139 +555,4 @@ int perror(const char *s)
     else
         fprintf(stderr, "%s\n", strerror(err));
     return 0;
-}
-
-/* ------------------------------------------------------------------ fopen -- */
-
-int fclose(FILE *stream)
-{
-    int ret = 0;
-
-    if (!stream)
-        return EOF;
-    if (fflush(stream))
-        ret = EOF;
-    /*
-     * The three standard streams are static and outlive every fclose, so
-     * closing one of them must not release its descriptor: fd 1 is the
-     * console for the whole lifetime of the process, and a program that
-     * fclose(stdout) -- which POSIX explicitly permits, with stdio
-     * reopening it on the next use -- would otherwise lose stdout for
-     * good. Everything else is closed and, if it came from fopen, freed.
-     */
-    if (stream == &stdin_file || stream == &stdout_file ||
-        stream == &stderr_file) {
-        if (sys_close(stream->fd))
-            ret = EOF;
-        /* Reopenable: the next use of the stream works again. */
-        if (stream == &stdin_file)
-            stream->fd = STDIN_FILENO;
-        else if (stream == &stdout_file)
-            stream->fd = STDOUT_FILENO;
-        else
-            stream->fd = STDERR_FILENO;
-        stream->err = 0;
-        stream->eof = 0;
-        stream->wpos = 0;
-        stream->rpos = 0;
-        stream->rend = 0;
-        stream->ungot = -1;
-        return ret;
-    }
-    if (sys_close(stream->fd))
-        ret = EOF;
-    free(stream);
-    return ret;
-}
-
-/*
- * The mode string is validated rather than pattern-matched loosely: POSIX
- * allows only [rwa] followed by 'b', '+' and 'e' (close it in execve), each of them
- * optional. The previous code looked only at mode[1], so
- * "rw" opened read-only and "r+b" fell through to the plain 'r' path -- a typo
- * became a silently wrong open rather than an error.
- */
-FILE *fopen(const char *path, const char *mode)
-{
-    int oflags;
-    int fflags = 0;
-    int smode = _IOFBF;
-    int plus = 0;
-    const char *p;
-    FILE *stream;
-
-    if (!path || !mode || !*mode) {
-        __errno = EINVAL;
-        return NULL;
-    }
-
-    switch (mode[0]) {
-    case 'r':
-        oflags = O_RDONLY;
-        fflags = FREAD;
-        break;
-    case 'w':
-        oflags = O_WRONLY | O_CREAT | O_TRUNC;
-        fflags = FWRITE;
-        break;
-    case 'a':
-        oflags = O_WRONLY | O_CREAT | O_APPEND;
-        fflags = FWRITE | FAPPEND;
-        break;
-    default:
-        __errno = EINVAL;
-        return NULL;
-    }
-
-    /* "b" is accepted and ignored: there is no mode where a byte and a text
-     * stream differ on this target, and rejecting it would break every
-     * portable program that writes "wb". */
-    for (p = mode + 1; *p; p++) {
-        if (*p == 'b')
-            continue;
-        if (*p == 'e') {
-            oflags |= O_CLOEXEC;
-            continue;
-        }
-        if (*p == '+' && !plus) {
-            plus = 1;
-            continue;
-        }
-        __errno = EINVAL;
-        return NULL;
-    }
-
-    if (plus) {
-        oflags = (oflags & ~O_ACCMODE) | O_RDWR;
-        /*
-         * OR in FREAD; do not reassign. The `fflags = FREAD | FWRITE`
-         * this replaces cleared the FAPPEND that the 'a' branch had
-         * just set, so "a+" lost O_APPEND and the lseek-to-end that
-         * fflush() issues on an append stream never happened --
-         * writes landed wherever the shared offset had drifted to.
-         */
-        fflags |= FREAD;
-    }
-
-    stream = malloc(sizeof(*stream) + BUFSIZ);
-    if (!stream) {
-        __errno = ENOMEM;
-        return NULL;
-    }
-    stream->fd = sys_open(path, oflags, 0666);
-    if (stream->fd < 0) {
-        free(stream);
-        return NULL;
-    }
-    stream->flags = fflags;
-    stream->mode = smode;
-    stream->ungot = -1;
-    stream->err = 0;
-    stream->eof = 0;
-    stream->buf = (unsigned char *)stream + sizeof(*stream);
-    stream->bufsize = BUFSIZ;
-    stream->rpos = 0;
-    stream->rend = 0;
-    stream->wpos = 0;
-    return stream;
 }

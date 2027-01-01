@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <signal.h>
 #include <stdio.h>
 #include <time.h>
@@ -191,6 +193,83 @@ static int test_realloc_shrink(void) {
 
 static void jump(jmp_buf env, int value) {
     longjmp(env, value);
+}
+
+static int test_environment(void) {
+    char own[] = "FR_OWN=1";
+    char **before = environ;
+    char *given[] = { "FR_GIVEN=x", NULL };
+
+    TEST_ASSERT_EQ(setenv("FR_A", "one", 1), 0, "a new variable");
+    TEST_ASSERT_EQ(setenv("FR_A", "two", 0), 0, "one that is there stays");
+    TEST_ASSERT_STR_EQ(getenv("FR_A"), "one", "its value");
+    TEST_ASSERT_EQ(setenv("FR_A", "a longer value", 1), 0, "another value");
+    TEST_ASSERT_STR_EQ(getenv("FR_A"), "a longer value", "its new value");
+    TEST_ASSERT(getenv("FR_") == NULL, "only whole names count");
+    TEST_ASSERT_EQ(putenv(own), 0, "a string of the caller");
+    own[7] = '2';
+    TEST_ASSERT_STR_EQ(getenv("FR_OWN"), "2", "is used itself");
+    TEST_ASSERT_EQ(unsetenv("FR_A"), 0, "remove it");
+    TEST_ASSERT(getenv("FR_A") == NULL && getenv("FR_OWN"), "and no other");
+    TEST_ASSERT(setenv("A=B", "", 1) == -1 && errno == EINVAL, "a bad name");
+    unsetenv("FR_OWN");
+
+    environ = given;
+    TEST_ASSERT_EQ(setenv("FR_B", "b", 1), 0, "with the array of somebody else");
+    TEST_ASSERT(!strcmp(getenv("FR_GIVEN"), "x") && !strcmp(getenv("FR_B"), "b"), "both");
+    TEST_ASSERT(given[1] == NULL, "which stays as it is");
+    TEST_ASSERT(clearenv() == 0 && getenv("FR_B") == NULL, "nothing is left");
+    environ = before;
+    return TEST_PASS;
+}
+
+static int test_streams(void) {
+    const char *path = "/tmp/stream";
+    FILE *f = fopen(path, "w+");
+    char line[32];
+    int status, c;
+
+    TEST_ASSERT(f != NULL, "open");
+    fputs("first\nsecond\nthird\n", f);
+    TEST_ASSERT_EQ(ftell(f), 19, "the position counts what is not written yet");
+    TEST_ASSERT_EQ(fseek(f, 6, SEEK_SET), 0, "go back");
+    TEST_ASSERT_STR_EQ(fgets(line, sizeof(line), f), "second\n", "and read from there");
+    TEST_ASSERT_EQ(ftell(f), 13, "not what was read ahead");
+    c = getc(f);
+    ungetc(c, f);
+    TEST_ASSERT_EQ(ftell(f), 13, "a byte that was given back");
+    TEST_ASSERT_EQ(fseek(f, -6, SEEK_CUR), 0, "relative to what the caller has seen");
+    TEST_ASSERT_EQ(getc(f), 'e', "the byte there");
+    TEST_ASSERT_EQ(fseek(f, -2, SEEK_END), 0, "from the end");
+    TEST_ASSERT_EQ(getc(f), 'd', "the last letter");
+    TEST_ASSERT_EQ(fclose(f), 0, "close");
+
+    /* exit() writes what is in the streams. */
+    if (fork() == 0) {
+        f = fopen(path, "a");
+        fputs("more\n", f);
+        exit(0);
+    }
+    wait(&status);
+    f = fdopen(open(path, O_RDONLY), "r");
+    TEST_ASSERT(f != NULL && fseek(f, 19, SEEK_SET) == 0, "a stream for a descriptor");
+    TEST_ASSERT_STR_EQ(fgets(line, sizeof(line), f), "more\n", "what the child wrote");
+    TEST_ASSERT(freopen("/dev/null", "r", f) == f && getc(f) == EOF, "another file");
+    fclose(f);
+    TEST_ASSERT_EQ(remove(path), 0, "remove");
+    TEST_ASSERT(fopen(path, "rq") == NULL && errno == EINVAL, "a bad mode");
+    TEST_ASSERT(fopen("/tmp", "w") == NULL, "a directory");
+
+    if (access("/bin/sh", X_OK) < 0)
+        return TEST_PASS;
+    f = popen("echo from a command; exit 3", "r");
+    TEST_ASSERT(f && fgets(line, sizeof(line), f), "read from a command");
+    TEST_ASSERT_STR_EQ(line, "from a command\n", "what it printed");
+    status = pclose(f);
+    TEST_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 3, "its status");
+    status = system("exit 4");
+    TEST_ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 4, "system() too");
+    return TEST_PASS;
 }
 
 static int test_setjmp(void) {
@@ -453,6 +532,8 @@ struct test_suite test_init_system = {
         { "realloc_basic", test_realloc_basic, false },
         { "realloc_shrink", test_realloc_shrink, false },
         { "setjmp", test_setjmp, false },
+        { "environment", test_environment, false },
+        { "streams", test_streams, false },
         { "calloc_basic", test_calloc_basic, false },
         { "strcat_basic", test_strcat_basic, false },
         { "strncat_basic", test_strncat_basic, false },
@@ -472,5 +553,5 @@ struct test_suite test_init_system = {
         { "exit_basic", test_exit_basic, true },
         { "abort_basic", test_abort_basic, true },
     },
-    .num_cases = 36,
+    .num_cases = 38,
 };
