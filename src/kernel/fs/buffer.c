@@ -11,14 +11,9 @@
 
 KLOG_SUBSYSTEM("buffer");
 
-#define STAGING_BYTES   (128u * 1024u)
-#define MEMORY_SHARE    16                      /* 1/16 of all memory */
-#define LIMIT_BYTES_MAX (256ULL * 1024 * 1024)
+#define MEMORY_SHARE    32                      /* 1/32 of all memory */
+#define LIMIT_BYTES_MAX (128ULL * 1024 * 1024)
 #define LIMIT_MIN       256u
-
-/* A write-back begins when this part of the cache is dirty file data. */
-#define DIRTY_SHARE     4
-
 int buffer_cache_init(struct buffer_cache *cache, struct block_device *dev,
                       u32 block_size, u64 blocks)
 {
@@ -35,10 +30,9 @@ int buffer_cache_init(struct buffer_cache *cache, struct block_device *dev,
     while (cache->buckets < cache->limit / 2)
         cache->buckets *= 2;
     list_init(&cache->lru);
-    for (int kind = 0; kind < BUFFER_KINDS; kind++)
-        list_init(&cache->dirty[kind]);
+    list_init(&cache->dirty);
     cache->hash = kmalloc(cache->buckets * sizeof(*cache->hash));
-    cache->staging = kmalloc(STAGING_BYTES);
+    cache->staging = kmalloc(BUFFER_STAGING_BYTES);
     if (!cache->hash || !cache->staging) {
         buffer_cache_destroy(cache);
         return -ENOMEM;
@@ -64,7 +58,7 @@ void buffer_cache_destroy(struct buffer_cache *cache)
         while (!list_empty(&cache->hash[i]))
             buffer_free(cache, list_entry(cache->hash[i].next, struct buffer, hash));
     kfree(cache->hash, cache->buckets * sizeof(*cache->hash));
-    kfree(cache->staging, STAGING_BYTES);
+    kfree(cache->staging, BUFFER_STAGING_BYTES);
     cache->hash = NULL;
     cache->staging = NULL;
 }
@@ -99,8 +93,7 @@ static void buffer_make_room(struct buffer_cache *cache)
             if (cache->count < cache->limit)
                 return;
         }
-        for (int kind = 0; kind < BUFFER_KINDS; kind++)
-            buffer_write_back(cache, kind);
+        buffer_write_back(cache);
     }
 }
 
@@ -185,86 +178,32 @@ void buffer_release(struct buffer_cache *cache, struct buffer *b)
         buffer_free(cache, b);
 }
 
-void buffer_prefetch(struct buffer_cache *cache, u64 block, u32 count)
-{
-    u32 most = STAGING_BYTES / cache->block_size;
-
-    if (block >= cache->blocks)
-        return;
-    count = (u32)MIN((u64)count, cache->blocks - block);
-    while (count) {
-        u32 n = 0;
-
-        if (buffer_find(cache, block)) {
-            block++;
-            count--;
-            continue;
-        }
-        while (n < count && n < most && !buffer_find(cache, block + n))
-            n++;
-        /* Making room can write, and that uses the staging area as well. So the
-         * buffers come first, and only then the contents. */
-        for (u32 i = 0; i < n; i++) {
-            struct buffer *b;
-
-            if (buffer_get(cache, block + i, &b) < 0) {
-                n = i;
-                break;
-            }
-        }
-        if (n && block_read(cache->dev, block * cache->sectors, n * cache->sectors,
-                            cache->staging) == 0) {
-            for (u32 i = 0; i < n; i++) {
-                struct buffer *b = buffer_find(cache, block + i);
-
-                memcpy(b->data, cache->staging + (size_t)i * cache->block_size,
-                       cache->block_size);
-                b->flags |= BUFFER_VALID;
-            }
-        } else {
-            count = n;                          /* give up after this */
-        }
-        for (u32 i = 0; i < n; i++)
-            buffer_release(cache, buffer_find(cache, block + i));
-        block += n;
-        count -= n;
-    }
-}
-
 /* ------------------------------------------------------------ writing back -- */
 
-void buffer_dirty(struct buffer_cache *cache, struct buffer *b,
-                  enum buffer_kind kind)
+void buffer_dirty(struct buffer_cache *cache, struct buffer *b)
 {
     if (b->flags & BUFFER_DIRTY)
         return;
     b->flags |= BUFFER_DIRTY;
-    list_add_tail(&b->dirty, &cache->dirty[kind]);
-    cache->dirty_count[kind]++;
-    if (kind == BUFFER_DATA &&
-        cache->dirty_count[kind] > cache->limit / DIRTY_SHARE)
-        buffer_write_back(cache, kind);
+    list_add_tail(&b->dirty, &cache->dirty);
 }
 
-void buffer_clean(struct buffer_cache *cache, struct buffer *b,
-                  enum buffer_kind kind)
+void buffer_clean(struct buffer *b)
 {
     if (!(b->flags & BUFFER_DIRTY))
         return;
     b->flags &= ~BUFFER_DIRTY;
     list_del_init(&b->dirty);
-    cache->dirty_count[kind]--;
 }
 
-void buffer_forget(struct buffer_cache *cache, u64 block, u32 count,
-                   enum buffer_kind kind)
+void buffer_forget(struct buffer_cache *cache, u64 block, u32 count)
 {
     for (u32 i = 0; i < count; i++) {
         struct buffer *b = buffer_find(cache, block + i);
 
         if (!b)
             continue;
-        buffer_clean(cache, b, kind);
+        buffer_clean(b);
         if (b->refs)
             b->flags &= ~(BUFFER_VALID | BUFFER_CHECKED);
         else
@@ -272,54 +211,18 @@ void buffer_forget(struct buffer_cache *cache, u64 block, u32 count,
     }
 }
 
-/* Merge sort by block number, on the `next` links only. */
-static struct list_head *buffer_sort(struct list_head *first)
+static bool block_before(const struct list_head *a, const struct list_head *b)
 {
-    struct list_head *slow = first, *fast, *second, merged, *tail = &merged;
-
-    if (!first || !first->next)
-        return first;
-    for (fast = first->next; fast && fast->next; fast = fast->next->next)
-        slow = slow->next;
-    second = slow->next;
-    slow->next = NULL;
-    first = buffer_sort(first);
-    second = buffer_sort(second);
-    while (first && second) {
-        struct list_head **least =
-            list_entry(first, struct buffer, dirty)->block <
-            list_entry(second, struct buffer, dirty)->block ? &first : &second;
-
-        tail->next = *least;
-        tail = *least;
-        *least = tail->next;
-    }
-    tail->next = first ? first : second;
-    return merged.next;
+    return list_entry(a, struct buffer, dirty)->block <
+           list_entry(b, struct buffer, dirty)->block;
 }
 
-static void buffer_sort_list(struct list_head *head)
+int buffer_write_back(struct buffer_cache *cache)
 {
-    struct list_head *node, *prev = head;
+    struct list_head *list = &cache->dirty;
+    u32 most = BUFFER_STAGING_BYTES / cache->block_size;
 
-    head->prev->next = NULL;
-    head->next = buffer_sort(head->next);
-    for (node = head->next; node; node = node->next) {
-        node->prev = prev;
-        prev = node;
-    }
-    prev->next = head;
-    head->prev = prev;
-}
-
-int buffer_write_back(struct buffer_cache *cache, enum buffer_kind kind)
-{
-    struct list_head *list = &cache->dirty[kind];
-    u32 most = STAGING_BYTES / cache->block_size;
-
-    if (list_empty(list))
-        return 0;
-    buffer_sort_list(list);
+    list_sort(list, block_before);
     while (!list_empty(list)) {
         struct buffer *first = list_entry(list->next, struct buffer, dirty);
         struct buffer *b = first;
@@ -340,7 +243,7 @@ int buffer_write_back(struct buffer_cache *cache, enum buffer_kind kind)
             return -EIO;
         }
         while (n--)
-            buffer_clean(cache, list_entry(list->next, struct buffer, dirty), kind);
+            buffer_clean(list_entry(list->next, struct buffer, dirty));
     }
     return 0;
 }

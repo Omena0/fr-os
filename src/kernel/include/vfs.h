@@ -23,6 +23,7 @@
 
 #include <types.h>
 #include <list.h>
+#include <pagecache.h>
 #include <spinlock.h>
 #include <process.h>
 #include <vfs_path.h>
@@ -95,6 +96,11 @@ struct inode_ops {
     ssize_t (*read)(struct vfs_inode *in, u64 off, void *buf, size_t len);
     ssize_t (*write)(struct vfs_inode *in, u64 off, const void *buf,
                      size_t len);
+    /* For the page cache: get the contents of 1 to PAGECACHE_RUN pages that follow each
+     * other from the storage, or write them there. What has no storage is zero, and is not
+     * written. A filesystem that has these has no other copy of file data. */
+    int (*read_pages)(struct vfs_inode *in, struct cached_page **pages, u32 count);
+    int (*write_pages)(struct vfs_inode *in, struct cached_page **pages, u32 count);
     int (*truncate)(struct vfs_inode *in, u64 size);
     /* Reserve, zero or give back storage of a regular file. `mode` is one of the
      * combinations of FALLOC_FL_* that fallocate(2) allows. */
@@ -108,7 +114,6 @@ struct inode_ops {
     void (*iput)(struct vfs_inode *in);   /* free driver-private state */
 };
 
-/* Becomes the page cache later; empty for now. */
 struct vfs_inode {
     u32 ino;
     u32 mode;          /* type bits | permission bits */
@@ -123,6 +128,7 @@ struct vfs_inode {
     const struct inode_ops *i_ops;
     const struct file_ops *i_fops;
     void *i_private;           /* driver-private data */
+    struct page_cache pages;
     refcount_t i_refs;
     struct list_head i_sb_list;   /* on the superblock's inode list */
 };
@@ -192,6 +198,7 @@ struct vfs_super {
     struct vfs_inode *s_root_inode;     /* referenced, as is s_root */
     struct vfs_dentry *s_root;          /* set by the VFS */
     struct list_head s_inodes;
+    struct list_head s_dirty;           /* inodes with dirty pages */
     struct list_head s_list;            /* of all superblocks */
     struct block_device *s_dev;         /* or NULL */
     u32 s_dev_id;                       /* for st_dev */
@@ -264,6 +271,9 @@ int vfs_getcwd(char *buf, size_t size);
 
 /* -EROFS if the filesystem or the mount is read-only. */
 int vfs_may_write(const struct vfs_path *path);
+
+/* For a driver that makes a superblock: set up what the VFS has in it. */
+void vfs_super_init(struct vfs_super *sb);
 
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb);
 struct vfs_inode *vfs_inode_get(struct vfs_inode *in);

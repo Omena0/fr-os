@@ -215,7 +215,7 @@ void ext4_dirty(struct ext4_volume *vol, struct buffer *b)
 
     if (vol->failed || (b->flags & BUFFER_OWNED))
         return;
-    buffer_clean(&vol->cache, b, BUFFER_META);
+    buffer_clean(b);
     buffer_hold(b);
     b->flags |= BUFFER_OWNED;
     list_add_tail(&b->dirty, &j->buffers);
@@ -249,7 +249,7 @@ void ext4_revoke(struct ext4_volume *vol, u64 block, u32 count)
             j->revokes[j->revoke_count++] = block + i;
     }
     j->active = true;
-    buffer_forget(&vol->cache, block, count, BUFFER_META);
+    buffer_forget(&vol->cache, block, count);
 }
 
 int ext4_fail(struct ext4_volume *vol, int rc, const char *what, u64 where)
@@ -464,7 +464,7 @@ int ext4_commit(struct ext4_volume *vol)
     if (vol->failed)
         return -EROFS;
     if (!j->active) {
-        rc = buffer_write_back(&vol->cache, BUFFER_DATA);
+        rc = pagecache_write_super(vol->sb);
         if (rc == 0)
             rc = block_flush(vol->dev);
         return rc < 0 ? -EIO : 0;
@@ -474,7 +474,7 @@ int ext4_commit(struct ext4_volume *vol)
     if (rc < 0)
         return ext4_fail(vol, rc, "could not finish transaction", j->sequence);
     ext4_seal_super(vol);
-    rc = buffer_write_back(&vol->cache, BUFFER_DATA);
+    rc = pagecache_write_super(vol->sb);
     if (rc == 0 && j->length)
         rc = commit_log(vol);
     if (rc < 0)
@@ -484,7 +484,7 @@ int ext4_commit(struct ext4_volume *vol)
         struct buffer *b = list_entry(j->buffers.next, struct buffer, dirty);
 
         journal_drop(vol, b);
-        buffer_dirty(&vol->cache, b, BUFFER_META);
+        buffer_dirty(&vol->cache, b);
         buffer_release(&vol->cache, b);
     }
     j->revoke_count = 0;
@@ -501,7 +501,7 @@ int ext4_checkpoint(struct ext4_volume *vol, bool clean)
 
     if (vol->failed)
         return -EROFS;
-    rc = buffer_write_back(&vol->cache, BUFFER_META);
+    rc = buffer_write_back(&vol->cache);
     if (rc == 0)
         rc = block_flush(vol->dev);
     if (rc == 0 && j->length && (clean || !j->empty)) {

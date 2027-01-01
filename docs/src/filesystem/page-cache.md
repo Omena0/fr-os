@@ -1,80 +1,69 @@
 # Page Cache
 
-## Overview
-
-The page cache is the primary caching layer for file data. It stores 4 KB pages of file content in memory, reducing disk I/O by serving repeated reads from RAM.
+The page cache (`src/kernel/fs/vfs/pagecache.c`, `pagecache.h`) has the contents of files
+that are in memory, in pages of 4 KiB. It is the only copy of file data in the kernel: a
+filesystem moves pages between the cache and its storage, and does not keep any itself.
+Metadata (inodes, directories, bitmaps) is in the block cache, `src/kernel/fs/buffer.c`.
 
 ## Structure
 
-The page cache is indexed by `(inode *, page_offset)`:
+Each `struct vfs_inode` has a `struct page_cache`:
 
-```c
-struct address_space {
-    struct inode    *host;         // owning inode
-    struct radix_tree_root pages;  // radix tree: page_offset → struct page *
-    spinlock_t       lock;
-    uint64_t         nrpages;      // number of pages currently cached
-    uint64_t         nrdirty;      // number of dirty pages
-    const struct address_space_ops *a_ops;  // readpage, writepage, etc.
-};
-```
+- a radix tree (`radix.h`) of `struct cached_page`, by their number in the file;
+- a list of the dirty pages. An inode with any is on the list `s_dirty` of its superblock;
+- where a sequential read goes on, for reading ahead.
 
-Each inode has an `address_space`. The radix tree enables O(log N) lookup by page offset. In practice, for sequential access, the radix tree provides O(1) access to the next page via a cursor.
+Pages that nobody uses are on one list for the whole system, the least recently used first.
+All of this is under `vfs_lock()`.
 
-## Read Path
+## What a Filesystem Provides
 
-On `file_ops.read()`:
+| Operation | Purpose |
+|---|---|
+| `inode_ops.read_pages` | Fill pages that follow each other, up to `PAGECACHE_RUN` (32) |
+| `inode_ops.write_pages` | Write pages that follow each other |
 
-1. For each 4 KB chunk of the read range:
-   a. Look up the page in `inode->i_mapping->pages` (radix tree).
-   b. **Cache hit**: copy from the cached page to user buffer via `copy_to_user`. Advance offset.
-   c. **Cache miss**: allocate a new `struct page`. Call `address_space_ops.readpage(page)` to fill it from disk (synchronous block I/O). Once the page is filled, cache it and copy to user.
+ext4 has both. A filesystem without `read_pages` can use the cache as its storage, as ramfs
+does for `/tmp`: such pages are never dropped or written, and a hole takes no memory. FrFS
+and 9P do not use the cache. A file of the host can change at any time, without the guest
+hearing of it.
 
-## Write Path (Writeback)
+## Reading
 
-On `file_ops.write()`:
+`pagecache_read()` copies from the pages and gets the missing ones, with one request for
+pages that are neighbours. When a read starts where the last one ended, it reads 32 to 64
+pages ahead. That is part of the same call, because disk I/O is synchronous.
 
-1. For each 4 KB chunk:
-   a. Find or allocate the page in the page cache.
-   b. Copy user data into the page via `copy_from_user`.
-   c. Mark the page **dirty** (`SetPageDirty`).
-2. The write returns immediately (asynchronous — data is in cache, not yet on disk).
+## Writing
 
-Dirty pages are written back to disk by:
+`pagecache_copy_in()` changes pages and marks them dirty. They are written
 
-- The **writeback daemon** (`kwritebackd`), which periodically flushes dirty pages older than `dirty_expire_secs` (default: 30 s) and limits dirty page ratio to `dirty_ratio` (default: 20% of RAM).
-- `fsync(fd)`: forces immediate writeback of all dirty pages for a specific file.
-- `sync()`: forces writeback of all dirty pages system-wide.
+- by `fsync` and `fdatasync`, and when ext4 commits a transaction: data goes to the disk
+  before the metadata that refers to it (`data=ordered`);
+- every 5 seconds, by the kernel thread `writeback`;
+- when more than 1/32 of the memory (at most 64 MiB) is dirty, before the next write;
+- when memory is needed and no clean page is left.
 
-## Read-Ahead
+Pages are sorted by their number first, so that neighbours become one request.
 
-For sequential access patterns, the page cache proactively reads ahead:
+## Memory
 
-- When a page N is read, the read-ahead engine submits I/O for pages N+1 through N+K (where K is dynamically tuned, default up to 32 pages = 128 KB).
-- Read-ahead pages are loaded asynchronously. If the process accesses them next, they are already in cache.
-- Read-ahead is disabled for random access patterns (detected when reads skip many pages).
+The cache may use all memory that nobody else needs:
 
-## Page Cache Reclamation
+| Free memory | What happens |
+|---|---|
+| Less than 1/8 | A new page of a file replaces older ones |
+| Less than 1/16 | Processes that need memory make files give up some, so that the kernel keeps a reserve |
+| None | The same again, until there is memory or nothing left to drop. Then the process gets `SIGSEGV` |
 
-Under memory pressure, clean pages (not dirty, not locked) are reclaimed first:
+Files in `/tmp` cannot be dropped. They get `ENOSPC` when only 1/4 of the memory is free or
+could be.
 
-1. Remove from the radix tree.
-2. Return the physical page to the buddy allocator.
-
-On the next access, the data is re-read from disk (cache miss). Dirty pages must be written back before they can be reclaimed.
-
-## Fast Path
-
-Sequential read (all pages cached):
-
-- Per-page: radix tree lookup (O(log N)) + `copy_to_user`.
-- No disk I/O. No locks except a brief spinlock for the radix tree read.
-- Throughput: limited by memory bandwidth and `copy_to_user` speed.
+There is no thread that frees memory in the background. Whoever needs it calls
+`pagecache_make_free()`: page faults, `fork`, `execve` and the cache itself.
 
 ## Related Documents
 
-- [inode-cache.md](inode-cache.md)
-- [dentry-cache.md](dentry-cache.md)
 - [vfs-api.md](vfs-api.md)
 - [ext4-journaling.md](ext4-journaling.md)
-- [memory/page-reclamation.md](../memory/page-reclamation.md)
+- [page-reclamation.md](../memory/page-reclamation.md)

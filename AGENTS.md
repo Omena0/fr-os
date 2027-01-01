@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS, block cache, `ext4/`, `9p/`, FrFS, ramfs, devfs), `drivers/` (`pci/`,
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs), `drivers/` (`pci/`,
   `virtio/`, `block/` and single files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
@@ -123,7 +123,7 @@ you claim a kernel change works, run it and read the output.
   blocks or wrong link counts fail them even when every case passes.
   `python3 tools/fsck_image.py IMAGE` checks any ext4 or FrFS image.
 - `make fs-stress` puts the ext4 driver under stress, with crashes and power failures
-  (`tests/fs_stress.py`). Run it after any change in `src/kernel/fs/ext4/`, `buffer.c` or a
+  (`tests/fs_stress.py`). Run it after any change in `src/kernel/fs/ext4/`, `buffer.c`, `pagecache.c` or a
   disk driver: 20 s with KVM. It is not in `make check`; CI runs a smaller one.
 - `make shell-smoke` types at the shell prompt over the serial port and checks job
   control. `tests/shell_smoke.py` is the place for tests that need the real shell.

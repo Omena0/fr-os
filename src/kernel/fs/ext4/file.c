@@ -1,23 +1,19 @@
 /*
  * file.c - the contents of files.
  *
- * Data goes to the buffer cache, and to the disk with the next commit at the latest,
+ * Data is in the page cache, and gets to the disk with the next commit at the latest,
  * before the metadata that says where it is. So after a crash a file never has
  * blocks with what was in them before.
  */
 #include <klog.h>
+#include <pagecache.h>
+#include <pmm.h>
 #include <uapi/syscall.h>
 #include "ext4.h"
 
-KLOG_SUBSYSTEM("ext4");
-
-/* The most blocks one operation writes or reserves. */
-#define WRITE_BLOCKS   256u
+/* The most that one operation writes or reserves. */
+#define WRITE_PAGES    64u
 #define RESERVE_BLOCKS 2048u
-
-/* A program that reads from start to end gets the blocks in pieces of this size,
- * and at least one piece ahead. */
-#define READ_AHEAD     32u
 
 static u64 max_size(const struct ext4_volume *vol)
 {
@@ -29,81 +25,68 @@ static u32 blocks_for(const struct ext4_volume *vol, u64 size)
     return (u32)((size + vol->block_size - 1) >> vol->block_bits);
 }
 
-/* ---------------------------------------------------------------- reading -- */
+/* ---------------------------------------------------- pages and the disk -- */
 
-/* Get the blocks [index, end) of a read, and some more if it goes on where the last
- * one ended. */
-static void read_prefetch(struct vfs_inode *in, u32 index, u32 end)
+/* Where block `i` of some pages that follow each other is in memory. */
+static u8 *block_data(const struct ext4_volume *vol, struct cached_page **pages, u32 i)
 {
-    struct ext4_volume *vol = ext4_vol(in);
-    struct ext4_inode *ei = ext4_i(in);
-    u32 count;
+    u32 per_page = PAGE_SIZE / vol->block_size;
 
-    if (index == ei->read_next || index + 1 == ei->read_next) {
-        end = ALIGN_DOWN(end, READ_AHEAD) + 2 * READ_AHEAD;
-        index = MAX(index, ei->read_ahead);
-        ei->read_ahead = MAX(end, ei->read_ahead);
-    } else {
-        ei->read_ahead = end;
-    }
-    end = MIN(end, blocks_for(vol, in->size));
-    count = end > index ? end - index : 0;
-    while (count) {
-        struct ext4_map map;
-        u32 n;
-
-        if (ext4_map(in, index, &map) < 0)
-            return;
-        n = MIN(map.count, count);
-        if (map.block && !map.unwritten)
-            buffer_prefetch(&vol->cache, map.block, n);
-        index += n;
-        count -= n;
-    }
+    return pages[i / per_page]->data + (size_t)(i % per_page) * vol->block_size;
 }
 
-ssize_t ext4_read_data(struct vfs_inode *in, u64 off, void *buf, size_t len)
+/* Read or write pages that follow each other, in requests that are as large as the blocks
+ * on the disk allow. */
+static int move_pages(struct vfs_inode *in, struct cached_page **pages, u32 count,
+                      bool write)
 {
     struct ext4_volume *vol = ext4_vol(in);
-    struct ext4_map map = { 0 };
-    size_t done = 0;
-    u32 first, last;
+    u32 per_page = PAGE_SIZE / vol->block_size, blocks = count * per_page;
+    u8 *staging = vol->cache.staging;
+    struct ext4_map map;
 
-    if (off >= in->size || !len)
-        return 0;
-    len = (size_t)MIN((u64)len, in->size - off);
-    first = (u32)(off >> vol->block_bits);
-    last = (u32)((off + len - 1) >> vol->block_bits);
-    read_prefetch(in, first, last + 1);
-    ext4_i(in)->read_next = last + 1;
+    for (u32 i = 0; i < blocks; i += map.count) {
+        int rc = ext4_map(in, (u32)(pages[0]->index * per_page) + i, &map);
+        u64 sector;
 
-    while (done < len) {
-        u64 pos = off + done;
-        size_t within = (size_t)(pos & (vol->block_size - 1));
-        size_t n = MIN(len - done, (size_t)vol->block_size - within);
-        int rc = 0;
-
-        if (!map.count)
-            rc = ext4_map(in, (u32)(pos >> vol->block_bits), &map);
-        if (rc == 0 && map.block && !map.unwritten) {
-            struct buffer *b;
-
-            rc = buffer_read(&vol->cache, map.block, &b);
-            if (rc == 0) {
-                memcpy((u8 *)buf + done, b->data + within, n);
-                buffer_release(&vol->cache, b);
-            }
-        } else if (rc == 0) {
-            memset((u8 *)buf + done, 0, n);
-        }
         if (rc < 0)
-            return done ? (ssize_t)done : rc;
-        if (map.block)
-            map.block++;
-        map.count--;
-        done += n;
+            return rc;
+        map.count = MIN(MIN(map.count, blocks - i), BUFFER_STAGING_BYTES / vol->block_size);
+        if (!map.block || map.unwritten) {
+            for (u32 k = 0; !write && k < map.count; k++)
+                memset(block_data(vol, pages, i + k), 0, vol->block_size);
+            continue;
+        }
+        if (map.block >= vol->blocks || map.count > vol->blocks - map.block)
+            return ext4_fail(vol, -EIO, "a file has a block that does not exist,",
+                             map.block);
+        sector = map.block * vol->cache.sectors;
+        for (u32 k = 0; write && k < map.count; k++)
+            memcpy(staging + (size_t)k * vol->block_size, block_data(vol, pages, i + k),
+                   vol->block_size);
+        rc = write ? block_write(vol->dev, sector, map.count * vol->cache.sectors, staging)
+                   : block_read(vol->dev, sector, map.count * vol->cache.sectors, staging);
+        if (rc < 0) {
+            klog_emit(KLOG_ERROR, "ext4", "%s: could not %s %u blocks at %llu: %d",
+                      vol->dev->name, write ? "write" : "read", map.count,
+                      (unsigned long long)map.block, rc);
+            return -EIO;
+        }
+        for (u32 k = 0; !write && k < map.count; k++)
+            memcpy(block_data(vol, pages, i + k), staging + (size_t)k * vol->block_size,
+                   vol->block_size);
     }
-    return (ssize_t)done;
+    return 0;
+}
+
+int ext4_read_pages(struct vfs_inode *in, struct cached_page **pages, u32 count)
+{
+    return move_pages(in, pages, count, false);
+}
+
+int ext4_write_pages(struct vfs_inode *in, struct cached_page **pages, u32 count)
+{
+    return ext4_vol(in)->failed ? -EROFS : move_pages(in, pages, count, true);
 }
 
 /* ---------------------------------------------------------------- writing -- */
@@ -130,7 +113,7 @@ static int fill_hole(struct vfs_inode *in, u32 index, u32 count, bool unwritten,
         return rc;
     rc = ext4_extent_add(in, index, map->block, got, unwritten);
     if (rc < 0) {
-        ext4_free_blocks(in, map->block, got, BUFFER_DATA);
+        ext4_free_blocks(in, map->block, got, false);
         return rc;
     }
     map->count = got;
@@ -138,56 +121,68 @@ static int fill_hole(struct vfs_inode *in, u32 index, u32 count, bool unwritten,
     return 0;
 }
 
-/* Write into blocks that lie next to each other, as one operation. */
-static ssize_t write_run(struct vfs_inode *in, u64 off, const u8 *buf, size_t len)
+/* Find blocks for a write, or take some that are free. They follow each other, so it can
+ * be less than all of it. Returns the number of bytes, from `off` on, that have them. */
+static ssize_t write_blocks(struct vfs_inode *in, u64 off, size_t len)
 {
     struct ext4_volume *vol = ext4_vol(in);
     u32 index = (u32)(off >> vol->block_bits);
-    size_t done = 0;
+    u32 count = (u32)((off + len - 1) >> vol->block_bits) - index + 1;
     struct ext4_map map;
-    bool fresh;
-    u32 count;
-    int rc;
+    int rc = ext4_map(in, index, &map);
 
-    len = (size_t)MIN((u64)len, ((u64)(index + WRITE_BLOCKS) << vol->block_bits) - off);
-    count = (u32)((off + len - 1) >> vol->block_bits) - index + 1;
-
-    rc = ext4_map(in, index, &map);
     if (rc < 0)
         return rc;
-    fresh = !map.block || map.unwritten;        /* there is nothing in them */
     count = MIN(count, map.count);
     if (!map.block) {
         rc = fill_hole(in, index, count, false, &map);
-        if (rc < 0)
-            return rc;
         count = map.count;
     } else if (map.unwritten) {
         rc = ext4_extent_mark(in, index, map.block, count, false);
-        if (rc < 0)
-            return rc;
     }
+    if (rc < 0)
+        return rc;
+    return (ssize_t)MIN((u64)len, ((u64)(index + count) << vol->block_bits) - off);
+}
+
+/* Hold the pages of a write. They come before the blocks: the rest of a page that is
+ * written in part has to be there while it is still known where it is. */
+static int hold_pages(struct vfs_inode *in, u64 off, size_t len, struct cached_page **pages,
+                      u32 count)
+{
+    bool page_blocks = ext4_vol(in)->block_size == PAGE_SIZE;
 
     for (u32 i = 0; i < count; i++) {
-        size_t within = (size_t)((off + done) & (vol->block_size - 1));
-        size_t n = MIN(len - done, (size_t)vol->block_size - within);
-        struct buffer *b;
+        u64 index = (off >> PAGE_SHIFT) + i, start = index << PAGE_SHIFT;
+        bool whole = page_blocks && off <= start && off + len >= start + PAGE_SIZE;
+        int rc = whole ? pagecache_get_new(in, index, &pages[i])
+                       : pagecache_get(in, index, &pages[i]);
 
-        rc = fresh || n == vol->block_size
-                 ? buffer_new(&vol->cache, map.block + i, &b)
-                 : buffer_read(&vol->cache, map.block + i, &b);
         if (rc < 0) {
-            /* These blocks are mapped already, and have something old in them. */
-            if (fresh)
-                return ext4_fail(vol, rc, "could not write block", map.block + i);
-            return done ? (ssize_t)done : rc;
+            pages[i] = NULL;
+            return rc;
         }
-        memcpy(b->data + within, buf + done, n);
-        buffer_dirty(&vol->cache, b, BUFFER_DATA);
-        buffer_release(&vol->cache, b);
-        done += n;
     }
-    return (ssize_t)done;
+    return 0;
+}
+
+/* One operation. Returns how much it has written. */
+static ssize_t write_run(struct vfs_inode *in, u64 off, const void *buf, size_t len,
+                         struct cached_page **pages)
+{
+    struct ext4_volume *vol = ext4_vol(in);
+    int rc = ext4_begin(vol);
+    ssize_t n;
+
+    if (rc < 0)
+        return rc;
+    n = write_blocks(in, off, len);
+    if (n > 0) {
+        pagecache_copy_in(in, pages, off, buf, (size_t)n);
+        vfs_touch(in);
+    }
+    rc = ext4_end(vol, ext4_store(in));
+    return rc < 0 ? rc : n;
 }
 
 ssize_t ext4_write_data(struct vfs_inode *in, u64 off, const void *buf, size_t len)
@@ -202,24 +197,19 @@ ssize_t ext4_write_data(struct vfs_inode *in, u64 off, const void *buf, size_t l
     len = (size_t)MIN((u64)len, max_size(vol) - off);
 
     while (done < len) {
-        int rc = ext4_begin(vol);
-        ssize_t n;
+        struct cached_page *pages[WRITE_PAGES] = { NULL };
+        size_t within = (size_t)((off + done) & (PAGE_SIZE - 1));
+        size_t part = MIN(len - done, WRITE_PAGES * PAGE_SIZE - within);
+        u32 count = (u32)((within + part + PAGE_SIZE - 1) / PAGE_SIZE);
+        ssize_t n = hold_pages(in, off + done, part, pages, count);
 
-        if (rc < 0)
-            return done ? (ssize_t)done : rc;
-        n = write_run(in, off + done, (const u8 *)buf + done, len - done);
-        if (n > 0) {
-            done += (size_t)n;
-            if (off + done > in->size)
-                in->size = off + done;
-            vfs_touch(in);
-        }
-        rc = ext4_store(in);
-        rc = ext4_end(vol, rc);
-        if (rc < 0)
-            return rc;
+        if (n == 0)
+            n = write_run(in, off + done, (const u8 *)buf + done, part, pages);
+        for (u32 i = 0; i < count; i++)
+            pagecache_put(pages[i]);
         if (n <= 0)
             return done ? (ssize_t)done : n;
+        done += (size_t)n;
     }
     return (ssize_t)done;
 }
@@ -228,7 +218,7 @@ ssize_t ext4_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
 {
     if ((in->mode & VFS_IFMT) != VFS_IFREG)
         return -EINVAL;
-    return ext4_read_data(in, off, buf, len);
+    return pagecache_read(in, off, buf, len);
 }
 
 ssize_t ext4_write(struct vfs_inode *in, u64 off, const void *buf, size_t len)
@@ -261,32 +251,9 @@ int ext4_free_from(struct vfs_inode *in, u32 first)
     return free_range(in, first, EXT4_MAX_FILE_BLOCKS);
 }
 
-/* Zero a part of one block. Where nothing was written there is nothing to do. */
-static int zero_part(struct vfs_inode *in, u64 off, size_t len)
-{
-    struct ext4_volume *vol = ext4_vol(in);
-    struct ext4_map map;
-    struct buffer *b;
-    int rc;
-
-    if (!len)
-        return 0;
-    rc = ext4_map(in, (u32)(off >> vol->block_bits), &map);
-    if (rc < 0 || !map.block || map.unwritten)
-        return rc;
-    rc = buffer_read(&vol->cache, map.block, &b);
-    if (rc < 0)
-        return rc;
-    memset(b->data + (off & (vol->block_size - 1)), 0, len);
-    buffer_dirty(&vol->cache, b, BUFFER_DATA);
-    buffer_release(&vol->cache, b);
-    return 0;
-}
-
 int ext4_truncate(struct vfs_inode *in, u64 size)
 {
     struct ext4_volume *vol = ext4_vol(in);
-    u32 tail = (u32)(size & (vol->block_size - 1));
     bool shrink = size <= in->size;
     int rc;
 
@@ -297,11 +264,8 @@ int ext4_truncate(struct vfs_inode *in, u64 size)
     rc = ext4_begin(vol);
     if (rc < 0)
         return rc;
-    /* Growing the file again must not bring the old bytes back. */
-    if (shrink && tail)
-        rc = zero_part(in, size, vol->block_size - tail);
+    rc = pagecache_resize(in, size);
     if (rc == 0) {
-        in->size = size;
         vfs_touch(in);
         rc = shrink ? ext4_orphan_add(in) : 0;
         if (rc == 0)
@@ -323,7 +287,6 @@ int ext4_truncate(struct vfs_inode *in, u64 size)
  * it took care of. */
 static int reserve_run(struct vfs_inode *in, u32 index, u32 count, bool zero, u32 *did)
 {
-    struct ext4_volume *vol = ext4_vol(in);
     struct ext4_map map;
     int rc = ext4_map(in, index, &map);
 
@@ -337,10 +300,7 @@ static int reserve_run(struct vfs_inode *in, u32 index, u32 count, bool zero, u3
     }
     if (!zero || map.unwritten)
         return 0;
-    rc = ext4_extent_mark(in, index, map.block, count, true);
-    if (rc == 0)
-        buffer_forget(&vol->cache, map.block, count, BUFFER_DATA);
-    return rc;
+    return ext4_extent_mark(in, index, map.block, count, true);
 }
 
 static int reserve_range(struct vfs_inode *in, u32 from, u32 end, bool zero)
@@ -383,14 +343,8 @@ int ext4_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
     first = blocks_for(vol, off);
     last = (u32)(end >> vol->block_bits);
 
-    if (punch || zero) {
-        u64 head_end = MIN((u64)first << vol->block_bits, end);
-        u64 tail = (u64)last << vol->block_bits;
-
-        rc = zero_part(in, off, (size_t)(head_end - off));
-        if (rc == 0 && last >= first)
-            rc = zero_part(in, tail, (size_t)(end - tail));
-    }
+    if (punch || zero)
+        rc = pagecache_zero(in, off, MIN(end, in->size));
     if (rc == 0 && punch && first < last)
         rc = free_range(in, first, last);
     if (rc == 0 && zero && first < last)
@@ -403,7 +357,7 @@ int ext4_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
     if (rc2 < 0)
         return rc < 0 ? rc : rc2;
     if (rc == 0 && !(mode & FALLOC_FL_KEEP_SIZE) && end > in->size)
-        in->size = end;
+        pagecache_resize(in, end);
     vfs_touch(in);
     rc2 = ext4_end(vol, ext4_store(in));
     return rc < 0 ? rc : rc2;

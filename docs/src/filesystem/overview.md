@@ -49,10 +49,10 @@ Three distinct caches reduce disk I/O:
 | Cache | Contents | Indexed by |
 |---|---|---|
 | Page cache | File data (4 KB pages) | (inode, page_offset) |
-| Inode cache | `struct inode` objects | (superblock, inode number) |
+| Inode cache | `struct vfs_inode` objects | (superblock, inode number) |
 | Dentry cache | `struct dentry` objects | (parent dentry, filename) |
 
-All caches are reclaim candidates under memory pressure. See [page-cache.md](page-cache.md), [inode-cache.md](inode-cache.md), [dentry-cache.md](dentry-cache.md).
+The page cache shrinks when memory is needed. The other two do not yet. See [page-cache.md](page-cache.md), [inode-cache.md](inode-cache.md), [dentry-cache.md](dentry-cache.md).
 
 ## Mount System
 
@@ -68,7 +68,7 @@ Fast path (sequential read, page cache hit):
 
 1. `read` syscall → VFS `file_read` → page cache lookup → `copy_to_user`.
 2. No disk I/O. Latency dominated by `copy_to_user`.
-3. No locks beyond the page cache entry lock (brief).
+3. One lock, `vfs_lock()`.
 
 ## Related Documents
 
@@ -102,8 +102,8 @@ The VFS and block interfaces above are the target. What the tree has today:
 - **VFS surface.** The root, a ramfs at `/tmp`, the devices at `/dev` and what the host
   shares are mounted at boot, and anything else with `mount`.
   Dentries and inodes are cached without eviction, so each on-disk inode exists
-  once in memory. ext4 has a cache of blocks with a limited size, and there is no page
-  cache. An unlinked file keeps its storage until its last descriptor closes. One lock,
+  once in memory. File data of ext4 and ramfs is in the page cache, and the metadata of
+  ext4 in a cache of blocks with a limited size. An unlinked file keeps its storage until its last descriptor closes. One lock,
   `vfs_lock()`, covers all of it.
 - **Writing back.** The kernel thread `writeback` calls `super_ops.writeback` of each mount
   every 5 seconds. Before the system shuts down, `vfs_stop()` calls `super_ops.stop`, which
@@ -113,5 +113,4 @@ The VFS and block interfaces above are the target. What the tree has today:
   `filesystem/bin/`; files added there by hand are packed and left alone.
   `init`'s `run` searches `PATH` (default `/bin:/usr/bin`).
 
-The page cache and the eviction of dentries and inodes are design targets, not
-current behaviour.
+The eviction of dentries and inodes is a design target, not current behaviour.

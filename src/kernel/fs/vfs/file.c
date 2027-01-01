@@ -116,6 +116,7 @@ static ssize_t vfs_file_write(struct file *f, const void *buf, size_t count)
     if (!in || !in->i_ops->write)
         return -EROFS;
     vfs_lock();
+    pagecache_balance();
     /* Under the lock, so two appenders cannot pick the same offset. */
     if (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_APPEND) {
         vfs_refresh(in);

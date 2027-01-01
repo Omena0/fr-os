@@ -46,6 +46,10 @@ LAYOUTS = {
 }
 
 
+# Less than what the volume of a layout case holds in the end.
+SMALL_MEMORY = "48M"
+
+
 class Failure(Exception):
     pass
 
@@ -69,7 +73,7 @@ def make_image(name, options):
     return image
 
 
-def start(name, image, command, write_log=None):
+def start(name, image, command, write_log=None, memory="1G"):
     """Boot and run a command. Returns the process and the path of the serial log."""
     system = path_for(name, "os")
     shutil.copyfile(os.path.join(BUILD, "os.img"), system)
@@ -79,7 +83,7 @@ def start(name, image, command, write_log=None):
         open(write_log, "wb").close()
         drive = (f"driver=blklogwrites,file.driver=file,file.filename={image},"
                  f"log.driver=file,log.filename={write_log},if=virtio")
-    args = ["qemu-system-x86_64", "-machine", "pc,acpi=off", "-m", "1G", "-no-reboot",
+    args = ["qemu-system-x86_64", "-machine", "pc,acpi=off", "-m", memory, "-no-reboot",
             *machine_arguments,
             "-drive", f"file={system},format=raw,if=ide,index=0", "-drive", drive,
             "-display", "none", "-serial", f"file:{log}",
@@ -93,8 +97,8 @@ def log_text(log):
         return f.read()
 
 
-def run(name, image, command, timeout=240, write_log=None):
-    guest, log = start(name, image, command, write_log)
+def run(name, image, command, timeout=240, write_log=None, memory="1G"):
+    guest, log = start(name, image, command, write_log, memory)
     try:
         _, errors = guest.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -126,6 +130,15 @@ def layout_case(layout, seed, operations):
     e2fsck(image, False)
     run(name, image, f"check {seed} {operations}")
     e2fsck(image, False)
+
+
+def memory_case(seed, operations):
+    """The files do not fit into memory."""
+    name = f"memory-{seed}"
+    image = make_image(name, "")
+    run(name, image, f"run {seed} {operations}", memory=SMALL_MEMORY)
+    e2fsck(image, False)
+    run(name, image, f"check {seed} {operations}", memory=SMALL_MEMORY)
 
 
 def check_crashed(name, image):
@@ -249,6 +262,7 @@ def main():
     cases = {}
     for layout in filter(None, args.layouts.split(",")):
         cases[f"layout {layout}"] = (layout_case, layout, args.seed, args.operations)
+    cases[f"memory {args.seed}"] = (memory_case, args.seed, args.operations)
     for i in range(args.kills):
         cases[f"kill {args.seed + i}"] = (kill_case, args.seed + i)
     for i in range(args.powers):

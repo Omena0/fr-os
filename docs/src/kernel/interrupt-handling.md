@@ -168,7 +168,7 @@ CPU exceptions are handled according to their type[^intel-sdm-interrupts]:
 | Breakpoint (#BP) | Trap | Deliver to process or kernel debugger |
 | Invalid opcode (#UD) | Fault | Send SIGILL to process |
 
-The #PF case delegates to `mm_handle_fault(mm, addr, error_code)`, which distinguishes a genuine bug from demand paging and from copy-on-write. The exception layer classifies and reports; it does not decide what is recoverable, because that decision needs the areas of the process.
+The #PF case delegates to `mm_handle_fault(mm, addr, error_code)`, which distinguishes a genuine bug from demand paging and from copy-on-write.
 
 The exception layer classifies and reports; it does not decide what is
 recoverable, because that decision needs the areas of the process.

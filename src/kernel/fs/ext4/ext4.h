@@ -104,8 +104,6 @@ struct ext4_inode {
     u64 crtime;
     bool fresh;                 /* not written yet */
     u32 version;                /* changes with the names in a directory */
-    u32 read_next;              /* the block where a sequential read goes on */
-    u32 read_ahead;             /* and the end of what was read for it already */
     union {
         u32 block[EXT4_N_BLOCKS];
         struct ext4_extent_header extents;
@@ -176,8 +174,8 @@ void ext4_groups_close(struct ext4_volume *vol);
  */
 int ext4_alloc_blocks(struct vfs_inode *in, u64 goal, u32 want, bool reserve,
                       u64 *block, u32 *got);
-int ext4_free_blocks(struct vfs_inode *in, u64 block, u32 count,
-                     enum buffer_kind kind);
+/* `metadata` says whether they had that in them, or file data. */
+int ext4_free_blocks(struct vfs_inode *in, u64 block, u32 count, bool metadata);
 
 int ext4_alloc_ino(struct ext4_volume *vol, const struct vfs_inode *dir,
                    bool is_dir, u32 *ino);
@@ -231,7 +229,6 @@ int ext4_orphans_recover(struct ext4_volume *vol);
 
 /* ---------------------------------------------------------------- file.c --- */
 
-ssize_t ext4_read_data(struct vfs_inode *in, u64 off, void *buf, size_t len);
 ssize_t ext4_write_data(struct vfs_inode *in, u64 off, const void *buf, size_t len);
 
 /* Free all blocks from `first` on. */
@@ -239,6 +236,8 @@ int ext4_free_from(struct vfs_inode *in, u32 first);
 
 ssize_t ext4_read(struct vfs_inode *in, u64 off, void *buf, size_t len);
 ssize_t ext4_write(struct vfs_inode *in, u64 off, const void *buf, size_t len);
+int ext4_read_pages(struct vfs_inode *in, struct cached_page **pages, u32 count);
+int ext4_write_pages(struct vfs_inode *in, struct cached_page **pages, u32 count);
 int ext4_truncate(struct vfs_inode *in, u64 size);
 int ext4_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len);
 int ext4_fsync(struct vfs_inode *in);

@@ -1,539 +1,504 @@
 /*
- * ramfs.c — a simple in-memory filesystem, the writable half of the tree.
+ * ramfs.c - a filesystem in memory, such as /tmp.
  *
- * Data (file bytes, directory entry lists, symlink targets) lives in kmalloc
- * buffers owned by the inode; nothing is ever written to a block device, so
- * this is the natural home for /tmp and for exercising every write-path
- * syscall (create, mkdir, unlink, rename, symlink, truncate, write).
+ * The contents of the files are in the page cache, and stay there because there is no
+ * storage to read them from again. A directory is a list of its names, in the order in
+ * which they were added. All names of a filesystem are also in one hash table.
  *
- * Directory entries are a fixed array embedded in the directory inode; a file
- * inode owns a byte buffer grown on demand. The VFS calls every operation under
- * vfs_lock(), so none of this needs a lock of its own.
+ * The VFS calls every operation under vfs_lock(), so none of this needs a lock of its own.
  */
-#include <vfs.h>
-#include <klog.h>
 #include <kstring.h>
-#include <sched.h>
-#include <process.h>
+#include <pagecache.h>
 #include <pmm.h>
 #include <uapi/errno.h>
+#include <uapi/syscall.h>
+#include <vfs.h>
+#include <vmm.h>
 
-#define RAMFS_MAGIC   0x53464152u      /* "RAFS" */
-#define RAMFS_MAXENT  64
-#define RAMFS_MAX_SIZE ((u64)PAGE_SIZE << BUDDY_MAX_ORDER)   /* one allocation */
+#define RAMFS_MAGIC    0x53464152u      /* "RAFS" */
+#define RAMFS_MAX_SIZE (1ULL << 46)
+#define HASH_BUCKETS   1024u
+
+/* A name in a directory. */
+struct ramfs_entry {
+    struct vfs_inode *dir;
+    struct vfs_inode *inode;            /* with a reference */
+    struct list_head list;              /* of the directory */
+    struct list_head hash;
+    u64 number;                         /* gets larger in the list, for readdir */
+    u32 name_len;
+    char name[];
+};
 
 struct ramfs_dir {
-    u32 count;
-    struct {
-        char name[VFS_NAME_MAX + 1];
-        struct vfs_inode *inode;   /* reference owned by the entry */
-    } ent[RAMFS_MAXENT];
+    struct list_head entries;
+    u64 next_number;
 };
 
-struct ramfs_file {
-    u8 *data;
-    size_t capacity;
+struct ramfs_super {
+    struct vfs_super sb;
+    struct list_head hash[HASH_BUCKETS];
+    struct list_head orphans;           /* entries of directories that are gone */
+    bool releasing;                     /* somebody goes through them already */
 };
-
-/* ------------------------------------------------------------------- util */
 
 static const struct inode_ops ramfs_inode_ops;
 
-static struct ramfs_dir *ramfs_dir(struct vfs_inode *in)
-{
-    return in ? in->i_private : NULL;
-}
-
-static bool ramfs_is_dir(const struct vfs_inode *in)
+static bool is_dir(const struct vfs_inode *in)
 {
     return (in->mode & VFS_IFMT) == VFS_IFDIR;
 }
 
-static struct ramfs_file *ramfs_file(struct vfs_inode *in)
+static struct ramfs_dir *dir_of(const struct vfs_inode *in)
 {
-    return in ? in->i_private : NULL;
+    return in->i_private;
 }
 
-static struct ramfs_dir *ramfs_new_dir(void)
+static struct ramfs_super *super_of(const struct vfs_inode *in)
 {
-    struct ramfs_dir *d = kmalloc_zeroed(sizeof(*d));
-
-    return d;
+    return in->i_sb->s_private;
 }
 
-static bool ramfs_name_ok(const char *name)
-{
-    const char *p = name;
+/* ---------------------------------------------------------------- names ----- */
 
-    if (!name || !*name || !strcmp(name, ".") || !strcmp(name, ".."))
-        return false;
-    while (*p) {
-        if (*p == '/')
-            return false;
-        p++;
-    }
-    return strlen(name) <= VFS_NAME_MAX;
+static struct list_head *bucket_of(const struct vfs_inode *dir, const char *name)
+{
+    u32 hash = dir->ino * 2654435761u;
+
+    while (*name)
+        hash = (hash ^ (u8)*name++) * 16777619u;
+    return &super_of(dir)->hash[(hash ^ (hash >> 16)) % HASH_BUCKETS];
 }
 
-static struct vfs_inode *ramfs_find(struct vfs_inode *dir, const char *name)
+static struct ramfs_entry *find(const struct vfs_inode *dir, const char *name)
 {
-    struct ramfs_dir *d = ramfs_dir(dir);
-    int i;
+    struct ramfs_entry *e;
 
-    if (!d)
-        return NULL;
-    for (i = 0; i < (int)d->count; i++)
-        if (!strcmp(d->ent[i].name, name))
-            return d->ent[i].inode;
+    list_for_each_entry(e, bucket_of(dir, name), hash)
+        if (e->dir == dir && !strcmp(e->name, name))
+            return e;
     return NULL;
 }
 
-static struct vfs_inode *ramfs_mkinode(struct vfs_super *sb, u32 mode,
-                                       void *private)
+static struct ramfs_entry *entry_create(const char *name)
+{
+    size_t len = strlen(name);
+    struct ramfs_entry *e = kmalloc(sizeof(*e) + len + 1);
+
+    if (!e)
+        return NULL;
+    e->name_len = (u32)len;
+    memcpy(e->name, name, len + 1);
+    return e;
+}
+
+static void entry_free(struct ramfs_entry *e)
+{
+    kfree(e, sizeof(*e) + e->name_len + 1);
+}
+
+/* Put an entry in a directory, for an inode. */
+static void entry_add(struct vfs_inode *dir, struct ramfs_entry *e, struct vfs_inode *in)
+{
+    e->dir = dir;
+    e->inode = vfs_inode_get(in);
+    e->number = ++dir_of(dir)->next_number;
+    list_add_tail(&e->list, &dir_of(dir)->entries);
+    list_add(&e->hash, bucket_of(dir, e->name));
+    in->nlink++;
+    if (is_dir(in))
+        dir->nlink++;                   /* the ".." in it */
+    vfs_touch(dir);
+    vfs_touch_ctime(in);
+}
+
+static void entry_remove(struct ramfs_entry *e)
+{
+    struct vfs_inode *dir = e->dir, *in = e->inode;
+
+    list_del(&e->list);
+    list_del(&e->hash);
+    in->nlink--;
+    if (is_dir(in)) {
+        in->nlink--;                    /* its own "." */
+        dir->nlink--;
+    }
+    vfs_touch(dir);
+    vfs_touch_ctime(in);
+    vfs_inode_put(in);
+    entry_free(e);
+}
+
+/* --------------------------------------------------------------- inodes ----- */
+
+static struct vfs_inode *inode_create(struct vfs_super *sb, u32 mode, void *private)
 {
     struct vfs_inode *in = vfs_inode_create(sb);
 
     if (!in)
         return NULL;
     in->mode = mode;
-    in->uid = 0;
-    in->gid = 0;
-    in->nlink = ramfs_is_dir(in) ? 1 : 0;    /* "."; a name adds one */
+    in->nlink = is_dir(in) ? 1 : 0;     /* "."; a name adds one */
     in->i_private = private;
     in->i_ops = &ramfs_inode_ops;
     in->i_fops = &vfs_file_ops;
     return in;
 }
 
-static void ramfs_iput(struct vfs_inode *in)
+/* A new inode with a name. Takes over `private`, which has `size` bytes, also if it
+ * fails. With `out`, the caller gets a reference. */
+static int make(struct vfs_inode *dir, const char *name, u32 mode, void *private,
+                size_t size, struct vfs_inode **out)
 {
-    struct ramfs_file *f;
+    struct ramfs_entry *e = entry_create(name);
+    struct vfs_inode *in = e ? inode_create(dir->i_sb, mode, private) : NULL;
 
-    if (!in)
-        return;
-    if ((in->mode & VFS_IFMT) == VFS_IFREG) {
-        f = ramfs_file(in);
-        if (f) {
-            if (f->data)
-                kfree(f->data, f->capacity);
-            kfree(f, sizeof(*f));
-        }
-    } else if ((in->mode & VFS_IFMT) == VFS_IFDIR) {
-        struct ramfs_dir *d = ramfs_dir(in);
-
-        if (d) {
-            /* Entries referenced their inodes; drop them now. */
-            for (u32 i = 0; i < d->count; i++)
-                vfs_inode_put(d->ent[i].inode);
-            kfree(d, sizeof(*d));
-        }
+    if (!in) {
+        if (e)
+            entry_free(e);
+        kfree(private, size);
+        return -ENOMEM;
     }
-    /* Symlink target is stored in i_private directly (kmalloc'd). */
-    if ((in->mode & VFS_IFMT) == VFS_IFLNK && in->i_private)
-        kfree(in->i_private, strlen(in->i_private) + 1);
-    in->i_private = NULL;
-}
-
-/* ----------------------------------------------------------- inode ops ---- */
-
-static int ramfs_lookup(struct vfs_inode *dir, const char *name,
-                        struct vfs_inode **out)
-{
-    struct vfs_inode *found = ramfs_find(dir, name);
-
-    if (!found)
-        return -ENOENT;
-    *out = vfs_inode_get(found);
+    entry_add(dir, e, in);
+    if (out)
+        *out = in;
+    else
+        vfs_inode_put(in);
     return 0;
 }
 
-static int ramfs_add_entry(struct vfs_inode *dir, const char *name,
-                           struct vfs_inode *child)
+static struct ramfs_dir *dir_create(void)
 {
-    struct ramfs_dir *d = ramfs_dir(dir);
+    struct ramfs_dir *d = kmalloc_zeroed(sizeof(*d));
 
-    if (!d || !ramfs_name_ok(name))
-        return -EINVAL;
-    if (d->count >= RAMFS_MAXENT)
-        return -ENOSPC;
-    if (ramfs_find(dir, name))
-        return -EEXIST;
-    strlcpy(d->ent[d->count].name, name, sizeof(d->ent[d->count].name));
-    d->ent[d->count].inode = vfs_inode_get(child);
-    d->count++;
-    child->nlink++;
-    if (ramfs_is_dir(child))
-        dir->nlink++;                /* the child's ".." */
-    vfs_touch(dir);
-    vfs_touch_ctime(child);
+    if (d)
+        list_init(&d->entries);
+    return d;
+}
+
+/* A directory that goes with everything in it, because the filesystem does. What is in it
+ * can be directories again, and they are put in the list instead of going deeper. */
+static void dir_release(struct vfs_inode *in)
+{
+    struct ramfs_super *rs = super_of(in);
+
+    while (!list_empty(&dir_of(in)->entries))
+        list_move(dir_of(in)->entries.next, &rs->orphans);
+    kfree(in->i_private, sizeof(struct ramfs_dir));
+    if (rs->releasing)
+        return;
+    rs->releasing = true;
+    while (!list_empty(&rs->orphans)) {
+        struct ramfs_entry *e = list_entry(rs->orphans.next, struct ramfs_entry, list);
+
+        list_del(&e->list);
+        list_del(&e->hash);
+        vfs_inode_put(e->inode);
+        entry_free(e);
+    }
+    rs->releasing = false;
+}
+
+static void ramfs_iput(struct vfs_inode *in)
+{
+    if (is_dir(in))
+        dir_release(in);
+    else if (in->i_private)
+        kfree(in->i_private, (size_t)in->size + 1);     /* where a link leads */
+}
+
+/* ----------------------------------------------------------- directories ---- */
+
+static int ramfs_lookup(struct vfs_inode *dir, const char *name, struct vfs_inode **out)
+{
+    struct ramfs_entry *e = find(dir, name);
+
+    if (!e)
+        return -ENOENT;
+    *out = vfs_inode_get(e->inode);
     return 0;
 }
 
 static int ramfs_create(struct vfs_inode *dir, const char *name, u32 mode,
                         struct vfs_inode **out)
 {
-    struct vfs_inode *in;
-    struct ramfs_file *f;
-    int rc;
-
-    if ((mode & VFS_IFMT) == 0)
-        mode |= VFS_IFREG;
-    f = kmalloc_zeroed(sizeof(*f));
-    if (!f)
-        return -ENOMEM;
-    in = ramfs_mkinode(dir->i_sb, mode, f);
-    if (!in) {
-        kfree(f, sizeof(*f));
-        return -ENOMEM;
-    }
-    rc = ramfs_add_entry(dir, name, in);
-    if (rc < 0) {
-        vfs_inode_put(in);
-        return rc;
-    }
-    *out = in;   /* the entry holds a reference; hand ours to the caller */
-    return 0;
+    return make(dir, name, mode & VFS_IFMT ? mode : mode | VFS_IFREG, NULL, 0, out);
 }
 
 static int ramfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
 {
+    struct ramfs_dir *d = dir_create();
+
+    return d ? make(dir, name, VFS_IFDIR | (mode & 07777), d, sizeof(*d), NULL) : -ENOMEM;
+}
+
+static int ramfs_symlink(struct vfs_inode *dir, const char *name, const char *target)
+{
+    size_t len = strlen(target);
+    char *copy = kmalloc(len + 1);
     struct vfs_inode *in;
-    struct ramfs_dir *d = ramfs_new_dir();
     int rc;
 
-    if (!d)
+    if (!copy)
         return -ENOMEM;
-    in = ramfs_mkinode(dir->i_sb, VFS_IFDIR | (mode & 07777), d);
-    if (!in) {
-        kfree(d, sizeof(*d));
-        return -ENOMEM;
-    }
-    rc = ramfs_add_entry(dir, name, in);
-    if (rc < 0) {
-        vfs_inode_put(in);
+    memcpy(copy, target, len + 1);
+    rc = make(dir, name, VFS_IFLNK | 0777, copy, len + 1, &in);
+    if (rc < 0)
         return rc;
-    }
+    in->size = len;
     vfs_inode_put(in);
     return 0;
 }
 
-/* link(2): add a new directory entry that shares the target inode. Refuse a
- * target that is a directory (POSIX) and a link within the same directory. */
-static int ramfs_link(struct vfs_inode *dir, const char *name,
-                      struct vfs_inode *target)
+static int ramfs_link(struct vfs_inode *dir, const char *name, struct vfs_inode *target)
 {
-    if (!dir || !name || !target)
-        return -EINVAL;
-    if ((target->mode & VFS_IFMT) == VFS_IFDIR)
-        return -EPERM;
-    if (ramfs_find(dir, name))
-        return -EEXIST;
-    return ramfs_add_entry(dir, name, target);
-}
+    struct ramfs_entry *e = entry_create(name);
 
-static int ramfs_symlink(struct vfs_inode *dir, const char *name,
-                         const char *target)
-{
-    struct vfs_inode *in;
-    char *t = kmalloc(strlen(target) + 1);
-    int rc;
-
-    if (!t)
+    if (!e)
         return -ENOMEM;
-    strlcpy(t, target, strlen(target) + 1);
-    in = ramfs_mkinode(dir->i_sb, VFS_IFLNK | 0777, t);
-    if (!in) {
-        kfree(t, strlen(target) + 1);
-        return -ENOMEM;
-    }
-    rc = ramfs_add_entry(dir, name, in);
-    vfs_inode_put(in);           /* the entry, if added, holds its own */
-    return rc;
-}
-
-/* Take an entry out of `dir`, undoing ramfs_add_entry(). */
-static void ramfs_del_entry(struct vfs_inode *dir, const char *name)
-{
-    struct ramfs_dir *d = ramfs_dir(dir);
-
-    for (u32 i = 0; i < d->count; i++) {
-        struct vfs_inode *child = d->ent[i].inode;
-
-        if (strcmp(d->ent[i].name, name))
-            continue;
-        for (u32 j = i; j + 1 < d->count; j++)
-            d->ent[j] = d->ent[j + 1];
-        d->count--;
-        child->nlink--;
-        if (ramfs_is_dir(child))
-            dir->nlink--;
-        vfs_touch(dir);
-        vfs_touch_ctime(child);
-        vfs_inode_put(child);
-        return;
-    }
-}
-
-static int ramfs_remove(struct vfs_inode *dir, const char *name, bool want_dir)
-{
-    struct vfs_inode *found = ramfs_find(dir, name);
-
-    if (!found)
-        return -ENOENT;
-    if (want_dir && !ramfs_is_dir(found))
-        return -ENOTDIR;
-    if (!want_dir && ramfs_is_dir(found))
-        return -EISDIR;
-    if (want_dir) {
-        if (ramfs_dir(found)->count)
-            return -ENOTEMPTY;
-        found->nlink--;              /* its own "."; the name goes below */
-    }
-    ramfs_del_entry(dir, name);
+    entry_add(dir, e, target);
     return 0;
 }
 
 static int ramfs_unlink(struct vfs_inode *dir, const char *name)
 {
-    return ramfs_remove(dir, name, false);
+    struct ramfs_entry *e = find(dir, name);
+
+    if (!e)
+        return -ENOENT;
+    entry_remove(e);
+    return 0;
 }
 
 static int ramfs_rmdir(struct vfs_inode *dir, const char *name)
 {
-    return ramfs_remove(dir, name, true);
+    struct ramfs_entry *e = find(dir, name);
+
+    if (!e)
+        return -ENOENT;
+    if (!list_empty(&dir_of(e->inode)->entries))
+        return -ENOTEMPTY;
+    entry_remove(e);
+    return 0;
 }
 
 /* The VFS has checked that a target, if there is one, is of the same kind. */
-static int ramfs_rename(struct vfs_inode *odir, const char *oname,
-                        struct vfs_inode *ndir, const char *nname)
+static int ramfs_rename(struct vfs_inode *odir, const char *oname, struct vfs_inode *ndir,
+                        const char *nname)
 {
-    struct vfs_inode *child = ramfs_find(odir, oname);
-    int rc;
+    struct ramfs_entry *from = find(odir, oname), *to = find(ndir, nname), *moved;
+    struct vfs_inode *in;
 
-    if (!child)
+    if (!from)
         return -ENOENT;
-    /* Make room before touching the source, so a failure changes nothing. */
-    if (ramfs_find(ndir, nname)) {
-        rc = ramfs_remove(ndir, nname, ramfs_is_dir(child));
-        if (rc < 0)
-            return rc;
-    } else if (odir != ndir && ramfs_dir(ndir)->count >= RAMFS_MAXENT) {
-        return -ENOSPC;
-    }
-
-    vfs_inode_get(child);
-    ramfs_del_entry(odir, oname);
-    rc = ramfs_add_entry(ndir, nname, child);
-    vfs_inode_put(child);
-    return rc;
-}
-
-static ssize_t ramfs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
-{
-    struct ramfs_file *f = ramfs_file(in);
-
-    if (!f || (in->mode & VFS_IFMT) != VFS_IFREG)
-        return -EISDIR;
-    if (off >= in->size)
-        return 0;
-    if (len > in->size - off)
-        len = (size_t)(in->size - off);
-    memcpy(buf, f->data + (size_t)off, len);
-    return (ssize_t)len;
-}
-
-/* Grow the file buffer so [off, off+len) is writable. */
-static int ramfs_grow(struct ramfs_file *f, u64 off, size_t len)
-{
-    u64 need = off + len;
-    size_t newcap;
-    u8 *nd;
-
-    if (off > RAMFS_MAX_SIZE || need > RAMFS_MAX_SIZE)
-        return -EFBIG;
-    if (need <= f->capacity)
-        return 0;
-    newcap = f->capacity ? f->capacity * 2 : 64;
-    while (newcap < need)
-        newcap *= 2;
-    nd = kmalloc(newcap);
-    if (!nd)
+    if (to && is_dir(to->inode) && !list_empty(&dir_of(to->inode)->entries))
+        return -ENOTEMPTY;
+    moved = entry_create(nname);
+    if (!moved)
         return -ENOMEM;
-    if (f->data) {
-        memcpy(nd, f->data, f->capacity);
-        kfree(f->data, f->capacity);
-    }
-    memset(nd + f->capacity, 0, newcap - f->capacity);
-    f->data = nd;
-    f->capacity = newcap;
+    if (to)
+        entry_remove(to);
+    in = vfs_inode_get(from->inode);
+    entry_remove(from);
+    if (is_dir(in))
+        in->nlink++;                    /* it keeps its "." */
+    entry_add(ndir, moved, in);
+    vfs_inode_put(in);
     return 0;
 }
 
-static ssize_t ramfs_write(struct vfs_inode *in, u64 off, const void *buf,
-                           size_t len)
+static int ramfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out, size_t cap)
 {
-    struct ramfs_file *f = ramfs_file(in);
-    int rc;
+    struct ramfs_entry *e;
 
-    if (!f || (in->mode & VFS_IFMT) != VFS_IFREG)
-        return -EISDIR;
-    rc = ramfs_grow(f, off, len);
-    if (rc < 0)
-        return rc;
-    memcpy(f->data + (size_t)off, buf, len);
-    if (off + len > in->size)
-        in->size = off + len;
-    in->blocks = (in->size + 511) / 512;
-    vfs_touch(in);
-    return (ssize_t)len;
-}
-
-static int ramfs_truncate(struct vfs_inode *in, u64 size)
-{
-    struct ramfs_file *f = ramfs_file(in);
-    u64 oldcap;
-
-    if ((in->mode & VFS_IFMT) != VFS_IFREG)
-        return -EISDIR;
-    oldcap = f->capacity;
-    if (size > oldcap) {
-        int rc = ramfs_grow(f, size, 0);
-
-        if (rc < 0)
-            return rc;
-        /* ramfs_grow already zeroed the new tail up to capacity. */
-    }
-    if (size < oldcap)
-        memset(f->data + size, 0, oldcap - size);
-    in->size = size;
-    in->blocks = (size + 511) / 512;
-    vfs_touch(in);
-    return 0;
-}
-
-/* A file is one buffer, so there are no holes to give back. */
-static int ramfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
-{
-    struct ramfs_file *f = ramfs_file(in);
-    int rc;
-
-    if (!(mode & FALLOC_FL_PUNCH_HOLE)) {
-        rc = ramfs_grow(f, off, (size_t)len);
-        if (rc < 0)
-            return rc;
-    }
-    if ((mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) && off < f->capacity)
-        memset(f->data + off, 0, (size_t)MIN(len, f->capacity - off));
-    if (!(mode & FALLOC_FL_KEEP_SIZE) && off + len > in->size) {
-        in->size = off + len;
-        in->blocks = (in->size + 511) / 512;
-    }
-    vfs_touch(in);
-    return 0;
-}
-
-static ssize_t ramfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
-{
-    size_t len;
-
-    if ((in->mode & VFS_IFMT) != VFS_IFLNK)
-        return -EINVAL;
-    if (!in->i_private)
-        return -EIO;
-    len = strlen(in->i_private);
-    if (cap < len + 1)
-        return -ENAMETOOLONG;
-    strlcpy(buf, in->i_private, cap);
-    return (ssize_t)len;
-}
-
-static int ramfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
-                         size_t cap)
-{
-    struct ramfs_dir *d = ramfs_dir(dir);
-
-    if (!d)
+    if (!is_dir(dir))
         return -ENOTDIR;
-    while (*pos < d->count) {
-        struct vfs_inode *c = d->ent[*pos].inode;
-        int type, namlen;
-        u64 cookie = *pos + 1;
-
-        namlen = (int)strlen(d->ent[*pos].name);
-        if ((c->mode & VFS_IFMT) == VFS_IFDIR)
-            type = 4;                  /* DT_DIR */
-        else if ((c->mode & VFS_IFMT) == VFS_IFLNK)
-            type = 10;                 /* DT_LNK */
-        else
-            type = 8;                  /* DT_REG */
-
-        if (sizeof(*out) + (size_t)namlen + 1 > cap)
+    list_for_each_entry(e, &dir_of(dir)->entries, list) {
+        if (e->number <= *pos)
+            continue;
+        if (sizeof(*out) + e->name_len + 1 > cap)
             return -EINVAL;
-        out->d_ino = c->ino;
-        out->d_off = (s64)cookie;
-        out->d_reclen = (u16)(sizeof(*out) + namlen);
-        out->d_type = (u8)type;
-        out->d_namlen = (u8)namlen;
-        memcpy(out->d_name, d->ent[*pos].name, (size_t)namlen);
-        out->d_name[namlen] = '\0';
-        *pos = cookie;
+        *out = (struct kdirent){
+            .d_ino = e->inode->ino,
+            .d_off = (s64)e->number,
+            .d_reclen = (u16)(sizeof(*out) + e->name_len),
+            .d_type = (u8)((e->inode->mode & VFS_IFMT) >> 12),
+            .d_namlen = (u8)e->name_len,
+        };
+        memcpy(out->d_name, e->name, e->name_len + 1);
+        *pos = e->number;
         return 1;
     }
     return 0;
 }
 
+/* ---------------------------------------------------------------- files ----- */
+
+static bool is_file(const struct vfs_inode *in)
+{
+    return (in->mode & VFS_IFMT) == VFS_IFREG;
+}
+
+static void count_blocks(struct vfs_inode *in)
+{
+    in->blocks = (u64)in->pages.count * (PAGE_SIZE / 512);
+}
+
+static ssize_t ramfs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
+{
+    return is_file(in) ? pagecache_read(in, off, buf, len) : -EISDIR;
+}
+
+static ssize_t ramfs_write(struct vfs_inode *in, u64 off, const void *buf, size_t len)
+{
+    size_t done = 0;
+    int rc = 0;
+
+    if (!is_file(in))
+        return -EISDIR;
+    if (len && off >= RAMFS_MAX_SIZE)
+        return -EFBIG;
+    len = (size_t)MIN((u64)len, RAMFS_MAX_SIZE - off);
+    while (done < len) {
+        size_t n = MIN(len - done, PAGE_SIZE - ((off + done) & (PAGE_SIZE - 1)));
+        struct cached_page *p;
+
+        rc = pagecache_get(in, (off + done) >> PAGE_SHIFT, &p);
+        if (rc < 0)
+            break;
+        pagecache_copy_in(in, &p, off + done, (const u8 *)buf + done, n);
+        pagecache_put(p);
+        done += n;
+    }
+    count_blocks(in);
+    if (done)
+        vfs_touch(in);
+    return done ? (ssize_t)done : rc;
+}
+
+static int ramfs_truncate(struct vfs_inode *in, u64 size)
+{
+    int rc;
+
+    if (!is_file(in))
+        return -EISDIR;
+    if (size > RAMFS_MAX_SIZE)
+        return -EFBIG;
+    rc = pagecache_resize(in, size);
+    if (rc < 0)
+        return rc;
+    count_blocks(in);
+    vfs_touch(in);
+    return 0;
+}
+
+static int ramfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
+{
+    u64 end = off + len;
+    int rc = 0;
+
+    if (end > RAMFS_MAX_SIZE) {
+        if (!(mode & FALLOC_FL_PUNCH_HOLE))
+            return -EFBIG;
+        end = RAMFS_MAX_SIZE;
+    }
+    if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+        rc = pagecache_zero(in, off, MIN(end, in->size));
+    if (!(mode & FALLOC_FL_PUNCH_HOLE)) {
+        for (u64 i = off >> PAGE_SHIFT; rc == 0 && i << PAGE_SHIFT < end; i++) {
+            struct cached_page *p;
+
+            rc = pagecache_get(in, i, &p);
+            if (rc == 0)
+                pagecache_put(p);
+        }
+    }
+    if (rc == 0 && !(mode & FALLOC_FL_KEEP_SIZE) && end > in->size)
+        pagecache_resize(in, end);
+    count_blocks(in);
+    vfs_touch(in);
+    return rc;
+}
+
+static ssize_t ramfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
+{
+    if ((in->mode & VFS_IFMT) != VFS_IFLNK)
+        return -EINVAL;
+    if (cap < in->size + 1)
+        return -ENAMETOOLONG;
+    memcpy(buf, in->i_private, (size_t)in->size + 1);
+    return (ssize_t)in->size;
+}
+
 static const struct inode_ops ramfs_inode_ops = {
-    .lookup   = ramfs_lookup,
-    .create   = ramfs_create,
-    .mkdir    = ramfs_mkdir,
-    .rmdir    = ramfs_rmdir,
-    .unlink   = ramfs_unlink,
-    .rename   = ramfs_rename,
-    .symlink  = ramfs_symlink,
-    .link     = ramfs_link,
-    .readlink = ramfs_readlink,
-    .read     = ramfs_read,
-    .write    = ramfs_write,
-    .truncate = ramfs_truncate,
+    .lookup    = ramfs_lookup,
+    .create    = ramfs_create,
+    .mkdir     = ramfs_mkdir,
+    .rmdir     = ramfs_rmdir,
+    .unlink    = ramfs_unlink,
+    .rename    = ramfs_rename,
+    .symlink   = ramfs_symlink,
+    .link      = ramfs_link,
+    .readlink  = ramfs_readlink,
+    .read      = ramfs_read,
+    .write     = ramfs_write,
+    .truncate  = ramfs_truncate,
     .fallocate = ramfs_fallocate,
-    .readdir  = ramfs_readdir,
-    .iput     = ramfs_iput,
+    .readdir   = ramfs_readdir,
+    .iput      = ramfs_iput,
 };
 
-/* ---------------------------------------------------------------- mount ---- */
+/* ---------------------------------------------------------------- mount ----- */
 
 static void ramfs_release(struct vfs_super *sb)
 {
-    kfree(sb, sizeof(*sb));
+    kfree(sb->s_private, sizeof(struct ramfs_super));
+}
+
+/* Every filesystem in memory can use all that there is for them. */
+static int ramfs_statfs(struct vfs_super *sb, struct statfs *out)
+{
+    struct pagecache_stats stats;
+
+    (void)sb;
+    pagecache_get_stats(&stats);
+    out->f_bfree = out->f_bavail = pagecache_room();
+    out->f_blocks = stats.pinned + out->f_bfree;
+    return 0;
 }
 
 static const struct super_ops ramfs_super_ops = {
     .release = ramfs_release,
+    .statfs  = ramfs_statfs,
 };
 
 static int ramfs_mount(const struct vfs_source *source, struct vfs_super **out)
 {
-    struct vfs_super *sb = kmalloc_zeroed(sizeof(*sb));
-    struct ramfs_dir *dir = ramfs_new_dir();
+    struct ramfs_super *rs = kmalloc_zeroed(sizeof(*rs));
+    struct ramfs_dir *dir = dir_create();
     struct vfs_inode *root = NULL;
 
     (void)source;
-    if (sb && dir) {
-        sb->s_magic = RAMFS_MAGIC;
-        sb->s_blocksize = PAGE_SIZE;
-        sb->s_name = "ramfs";
-        sb->s_ops = &ramfs_super_ops;
-        list_init(&sb->s_inodes);
-        root = ramfs_mkinode(sb, VFS_IFDIR | 0777, dir);
+    if (rs && dir) {
+        for (u32 i = 0; i < HASH_BUCKETS; i++)
+            list_init(&rs->hash[i]);
+        list_init(&rs->orphans);
+        rs->sb.s_magic = RAMFS_MAGIC;
+        rs->sb.s_blocksize = PAGE_SIZE;
+        rs->sb.s_name = "ramfs";
+        rs->sb.s_ops = &ramfs_super_ops;
+        rs->sb.s_private = rs;
+        vfs_super_init(&rs->sb);
+        root = inode_create(&rs->sb, VFS_IFDIR | 0777, dir);
     }
     if (!root) {
         kfree(dir, sizeof(*dir));
-        kfree(sb, sizeof(*sb));
+        kfree(rs, sizeof(*rs));
         return -ENOMEM;
     }
     root->nlink = 2;
-    sb->s_root_inode = root;
-    *out = sb;
+    rs->sb.s_root_inode = root;
+    *out = &rs->sb;
     return 0;
 }
 

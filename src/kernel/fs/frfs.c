@@ -1504,7 +1504,7 @@ static int frfs_mount(const struct vfs_source *source, struct vfs_super **out)
     sb->s_name = "frfs";
     sb->s_private = vol;
     sb->s_ops = &frfs_super_ops;
-    list_init(&sb->s_inodes);
+    vfs_super_init(sb);
 
     rc = frfs_iget(sb, vol->root_ino, &root);
     if (rc < 0)

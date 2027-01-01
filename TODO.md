@@ -8,7 +8,7 @@ These will unblock a lot of real programs.
 
 | Feature | What exists now | What to add | Why | Notes |
 | :-- | :-- | :-- | :-- | :-- |
-| **Page cache, inode cache, dentry cache** | Dentries and inodes are cached but never evicted. ext4 has a cache of disk blocks with a limited size (`buffer.h`); `mmap` cannot map files. | Unified page cache (backing `struct address_space`); LRU eviction for the inode and dentry caches. | Critical for filesystem performance; required by VFS design. | See `docs/src/filesystem/page-cache.md`, `inode-cache.md`, `dentry-cache.md`. |
+| **Mapped files, inode cache, dentry cache** | File data is in a page cache (`pagecache.h`), but `mmap` cannot map files. Dentries and inodes are cached but never evicted. | `mmap` of files and shared memory, `msync`; LRU eviction for the inode and dentry caches. | Many programs map files; required by VFS design. | See `docs/src/filesystem/page-cache.md`, `inode-cache.md`, `dentry-cache.md`. |
 
 ## P2: For more complex programs
 
@@ -48,7 +48,7 @@ These will be needed for bigger software, but you can get a lot done without the
 | **Syscalls: Missing file ops** | The common calls. `uapi/syscall.h` has the list. | `splice`, `vmsplice`. | Full POSIX file API. | Numbers reserved in `uapi/syscall.h`. |
 | **Syscalls: Missing process ops** | The common calls. `uapi/syscall.h` has the list. | `prctl`, `setuid`/`setgid`/`seteuid`/`setegid`/`setreuid`/`setregid`, `setfsuid`/`setfsgid`, `getresuid`/`getresgid`, `setresuid`/`setresgid`, `capget`/`capset`, `seccomp`, `clone3`, `pidfd_send_signal`, `pidfd_open`, `pidfd_getfd`. | Full process control. | Numbers reserved in `uapi/syscall.h`. |
 | **Syscalls: Missing socket ops** | `socket` (stub). | `bind`, `connect`, `listen`, `accept`/`accept4`, `send`/`sendto`/`sendmsg`, `recv`/`recvfrom`/`recvmsg`, `shutdown`, `getsockopt`/`setsockopt`, `getsockname`/`getpeername`, `socketpair`, `recvmmsg`/`sendmmsg`. | BSD socket API. | Numbers reserved in `uapi/syscall.h` (161-168). |
-| **Syscalls: Missing memory ops** | The common calls. `uapi/syscall.h` has the list. | `mlockall`/`munlockall`, `msync`, `mincore`, `madvise` (full), `pkey_mprotect`/`pkey_alloc`/`pkey_free`, `userfaultfd`, `membarrier`, `process_vm_readv`/`process_vm_writev`, `remap_file_pages`. | Advanced memory management. | Numbers reserved in `uapi/syscall.h`. |
+| **Syscalls: Missing memory ops** | The common calls. `uapi/syscall.h` has the list. | `mlockall`/`munlockall`, `mincore`, `madvise` (full), `pkey_mprotect`/`pkey_alloc`/`pkey_free`, `userfaultfd`, `membarrier`, `process_vm_readv`/`process_vm_writev`, `remap_file_pages`. | Advanced memory management. | Numbers reserved in `uapi/syscall.h`. |
 
 ## P3: Spec compliance & polish
 
@@ -78,7 +78,7 @@ Kernel:
 - **Disk I/O stops everything else on its CPU.** The VFS is under one spinlock and the disk drivers poll with preemption off. Needs I/O by interrupt (MSI-X) and a lock that can sleep.
 - **`^C` takes about 1.3 s to stop a CPU-bound program.** The cause is not known yet.
 - **Large directories are slow.** The cached names of a directory are a list that is searched one by one. Needs a hash table.
-- **Caches never shrink.** Names and inodes stay in memory forever, and there is no shared page cache (see the cache row in P1).
+- **Names and inodes stay in memory forever** (see the cache row in P1).
 - **IDE is slow:** about 509 µs for a 4 KiB read, against 12 µs on virtio. Matters on real hardware until there is AHCI or NVMe.
 - **Timers have a resolution of 10 ms,** and more than one CPU is untested.
 
@@ -89,4 +89,4 @@ Tests and tooling:
 - **CI takes about 1m40s:** about 25 s are runtime tests under emulation, and installing packages is a noticeable part.
 - **The ext4 stress test is not in `make check`,** because it is slow without KVM: 20 s with it, for the default size. CI runs a smaller one.
 
-**Recommendation:** Tackle in order: **Page cache → Module system → Drivers → Networking → Security → Init system → GUI/Shell**.
+**Recommendation:** Tackle in order: **Mapped files and caches → Module system → Drivers → Networking → Security → Init system → GUI/Shell**.

@@ -8,6 +8,7 @@
 #include <interrupt.h>
 #include <kstring.h>
 #include <mm.h>
+#include <pagecache.h>
 #include <pmm.h>
 #include <task.h>
 #include <types.h>
@@ -142,8 +143,10 @@ long mm_fill(struct address_space *mm, virt_addr_t addr, const void *src, size_t
         phys_addr_t frame;
 
         if (!vmm_lookup_page(mm->pgd, virt, &frame, NULL)) {
-            struct page *page = pmm_alloc_page(GFP_ZERO);
+            struct page *page;
 
+            pagecache_make_free(false);
+            page = pmm_alloc_page(GFP_ZERO);
             if (!page)
                 return -ENOMEM;
             frame = page_to_phys(page);

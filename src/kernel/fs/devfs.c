@@ -190,7 +190,7 @@ void vfs_init_devfs(void)
     devfs_super.s_magic = DEVFS_MAGIC;
     devfs_super.s_blocksize = PAGE_SIZE;
     devfs_super.s_name = "devfs";
-    list_init(&devfs_super.s_inodes);
+    vfs_super_init(&devfs_super);
     devfs_root = node_create(NULL, "", VFS_IFDIR | 0755, &devfs_dir_ops);
     if (!devfs_root)
         panic("devfs: no memory for the root");

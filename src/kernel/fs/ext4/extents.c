@@ -283,7 +283,7 @@ static int node_create(struct vfs_inode *in, u64 goal, u16 depth, struct node *n
         return rc;
     rc = buffer_new(&vol->cache, block, &n->b);
     if (rc < 0) {
-        ext4_free_blocks(in, block, 1, BUFFER_META);
+        ext4_free_blocks(in, block, 1, true);
         return rc;
     }
     n->header = (struct ext4_extent_header *)n->b->data;
@@ -473,7 +473,7 @@ static int tree_prune(struct vfs_inode *in, struct path *p)
 
         buffer_release(&ext4_vol(in)->cache, n->b);
         n->b = NULL;
-        rc = ext4_free_blocks(in, block, 1, BUFFER_META);
+        rc = ext4_free_blocks(in, block, 1, true);
         if (rc < 0)
             return rc;
         node_delete(parent, parent->at);
@@ -518,7 +518,7 @@ static int tree_shrink(struct vfs_inode *in)
         root.header->entries = below.header->entries;
         root.header->depth--;
         buffer_release(&vol->cache, below.b);
-        rc = ext4_free_blocks(in, block, 1, BUFFER_META);
+        rc = ext4_free_blocks(in, block, 1, true);
         node_store(in, &root);
         if (rc < 0)
             return rc;
@@ -610,7 +610,7 @@ int ext4_extent_remove(struct vfs_inode *in, u32 from, u32 end, u32 *next)
         return rc;
     *next = cut.block + extent_len(&cut);
     rc = ext4_free_blocks(in, extent_start(&cut), extent_len(&cut),
-                          is_dir ? BUFFER_META : BUFFER_DATA);
+                          is_dir);
     if (rc == 0)
         rc = tree_shrink(in);
     return rc < 0 ? rc : ext4_store(in);

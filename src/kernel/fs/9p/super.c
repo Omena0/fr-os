@@ -54,7 +54,7 @@ static int v9fs_mount(const struct vfs_source *source, struct vfs_super **out)
     sb->s_ops = &v9fs_super_ops;
     sb->s_flags = VFS_SHARED;
     sb->s_blocksize = PAGE_SIZE;
-    list_init(&sb->s_inodes);
+    vfs_super_init(sb);
 
     rc = p9_connect(c, ch, &fid, &qid);
     if (rc == 0)

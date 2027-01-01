@@ -417,18 +417,15 @@ int ext4_alloc_blocks(struct vfs_inode *in, u64 goal, u32 want, bool reserve,
     return 0;
 }
 
-int ext4_free_blocks(struct vfs_inode *in, u64 block, u32 count,
-                     enum buffer_kind kind)
+int ext4_free_blocks(struct vfs_inode *in, u64 block, u32 count, bool metadata)
 {
     struct ext4_volume *vol = ext4_vol(in);
 
     if (block < vol->first_block || block >= vol->blocks || count > vol->blocks - block)
         return ext4_fail(vol, -EIO, "freeing blocks that do not exist, at", block);
 
-    if (kind == BUFFER_META)
+    if (metadata)
         ext4_revoke(vol, block, count);
-    else
-        buffer_forget(&vol->cache, block, count, BUFFER_DATA);
 
     while (count) {
         u32 group = (u32)((block - vol->first_block) / vol->blocks_per_group);

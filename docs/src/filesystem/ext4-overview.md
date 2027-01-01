@@ -17,8 +17,9 @@ options, and leaves them in a state that Linux and `e2fsck` accept.
 | `file.c` | Reading, writing, truncating and `fallocate` |
 | `dir.c`, `htree.c` | Directories, and the hash tree of large ones |
 
-All blocks go through the cache in `src/kernel/fs/buffer.c`, which takes at most 1/16 of
-the memory and writes neighbouring blocks with one request.
+File data is in the [page cache](page-cache.md). Metadata goes through the block cache in
+`src/kernel/fs/buffer.c`, which takes at most 1/32 of the memory (128 MiB). Both write
+neighbouring blocks with one request.
 
 ## Supported Features
 

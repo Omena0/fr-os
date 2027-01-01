@@ -1,5 +1,8 @@
 # Page Reclamation
 
+> **Status:** this is the design. What exists is simpler: there is no `kreclaimd`, no swap
+> and a single LRU list. See "Memory" in [page-cache.md](../filesystem/page-cache.md).
+
 ## Overview
 
 The page reclamation subsystem (`kreclaimd`) frees physical memory under pressure by reclaiming pages from the page cache (clean file-backed pages) and, if necessary, writing dirty pages to disk (anonymous memory swap or dirty file pages).

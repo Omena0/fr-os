@@ -17,6 +17,7 @@
 #include <kstring.h>
 #include <list.h>
 #include <mm.h>
+#include <pagecache.h>
 #include <pmm.h>
 #include <spinlock.h>
 #include <types.h>
@@ -242,10 +243,12 @@ static int copy_areas(struct address_space *to, struct address_space *from)
 
 struct address_space *mm_fork(struct address_space *from)
 {
-    struct address_space *to = mm_create();
+    struct address_space *to;
     u64 flags;
     int rc;
 
+    pagecache_make_free(false);
+    to = mm_create();
     if (!to)
         return NULL;
     flags = spinlock_irqsave(&from->lock);

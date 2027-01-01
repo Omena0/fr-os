@@ -281,7 +281,7 @@ static int ext4_mount(const struct vfs_source *source, struct vfs_super **out)
     sb->s_private = vol;
     sb->s_ops = &ext4_super_ops;
     sb->s_flags = VFS_RDONLY;
-    list_init(&sb->s_inodes);
+    vfs_super_init(sb);
 
     for (int attempt = 0;; attempt++) {
         rc = super_read(dev, s, &writable);

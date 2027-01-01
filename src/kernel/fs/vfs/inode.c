@@ -1,6 +1,7 @@
 /*
  * inode.c - inodes: their life, times, attributes and storage.
  */
+#include <klog.h>
 #include <kstring.h>
 #include <ktime.h>
 #include <uapi/errno.h>
@@ -10,6 +11,12 @@ static u32 vfs_next_ino(void)
 {
     static u32 global_ino;
     return (u32)__atomic_add_fetch(&global_ino, 1, __ATOMIC_RELAXED);
+}
+
+void vfs_super_init(struct vfs_super *sb)
+{
+    list_init(&sb->s_inodes);
+    list_init(&sb->s_dirty);
 }
 
 struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
@@ -23,6 +30,7 @@ struct vfs_inode *vfs_inode_create(struct vfs_super *sb)
     in->atime = in->mtime = in->ctime = ktime_realtime_ns();
     refcount_set(&in->i_refs, 1);
     list_init(&in->i_sb_list);
+    pagecache_init(in);
     if (sb) {
         vfs_lock();
         list_add_tail(&in->i_sb_list, &sb->s_inodes);
@@ -38,6 +46,17 @@ struct vfs_inode *vfs_inode_get(struct vfs_inode *in)
     return in;
 }
 
+/* What was written to a file that still has a name has to get to the disk. */
+static void drop_pages(struct vfs_inode *in)
+{
+    int rc = in->nlink ? pagecache_write(in) : 0;
+
+    if (rc < 0)
+        klog_emit(KLOG_ERROR, "vfs", "%s: lost data of inode %u: %d", in->i_sb->s_name,
+                  in->ino, rc);
+    pagecache_drop(in);
+}
+
 /* The final decrement happens under the lock, so a driver searching s_inodes
  * never finds an inode that is on its way out. */
 void vfs_inode_put(struct vfs_inode *in)
@@ -47,6 +66,7 @@ void vfs_inode_put(struct vfs_inode *in)
     vfs_lock();
     if (refcount_dec_and_test(&in->i_refs)) {
         list_del_init(&in->i_sb_list);
+        drop_pages(in);
         if (in->i_ops && in->i_ops->iput)
             in->i_ops->iput(in);     /* driver state, and storage if unlinked */
         kfree(in, sizeof(*in));

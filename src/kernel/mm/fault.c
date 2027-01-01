@@ -10,6 +10,7 @@
 #include <io.h>
 #include <kstring.h>
 #include <mm.h>
+#include <pagecache.h>
 #include <pmm.h>
 #include <task.h>
 #include <types.h>
@@ -67,7 +68,7 @@ static long make_writable(struct address_space *mm, virt_addr_t virt, uint64_t *
     return 0;
 }
 
-long mm_handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_code)
+static long handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_code)
 {
     virt_addr_t virt = addr & PAGE_MASK;
     const struct vma *v;
@@ -91,5 +92,16 @@ long mm_handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_
         rc = make_writable(mm, virt, pte);
     /* Otherwise another thread was faster. */
     spinlock_unlock_irqrestore(&mm->lock, flags);
+    return rc;
+}
+
+long mm_handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_code)
+{
+    long rc;
+
+    pagecache_make_free(false);
+    do {
+        rc = handle_fault(mm, addr, error_code);
+    } while (rc == -ENOMEM && pagecache_make_free(true));
     return rc;
 }

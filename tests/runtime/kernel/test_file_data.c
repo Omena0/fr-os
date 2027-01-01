@@ -2,12 +2,14 @@
  * test_file_data.c - file times, and the calls that change or copy file data
  * without a buffer: utimensat, fallocate, copy_file_range and sendfile.
  *
- * Most cases run on the root filesystem (FrFS) and on /tmp (ramfs), which store
- * files in very different ways.
+ * Most cases run on the root filesystem (ext4 or FrFS) and on /tmp (ramfs), which
+ * store files in very different ways.
  */
 #include "test_framework.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
@@ -425,6 +427,95 @@ static int test_sendfile(void)
     return TEST_PASS;
 }
 
+/* Far apart, and after each other in any order. */
+static int test_sparse(void)
+{
+    static const long at[] = { 5L << 30, 0, 1L << 20, (1L << 40) + 77, 3 };
+    const int count = sizeof(at) / sizeof(at[0]);
+    int fd = open("/tmp/data_sparse", O_CREAT | O_TRUNC | O_RDWR, 0644);
+    struct stat st;
+
+    for (int i = 0; i < count; i++)
+        TEST_ASSERT_EQ(pwrite(fd, &"abcde"[i], 1, at[i]), 1, "write");
+    for (int i = 0; i < count; i++) {
+        char c[2];
+
+        TEST_ASSERT(pread(fd, c, 2, at[i]) >= 1 && c[0] == "abcde"[i], "read");
+    }
+    TEST_ASSERT(filled(fd, 1L << 30, (1L << 30) + BLOCK, 0), "a hole");
+    TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+    TEST_ASSERT_EQ((long)st.st_size, at[3] + 1, "size");
+    TEST_ASSERT_EQ((long)st.st_blocks, 4 * 8, "only what was written has memory");
+    TEST_ASSERT_EQ(ftruncate(fd, 2), 0, "truncate");
+    TEST_ASSERT_EQ(ftruncate(fd, 6L << 30), 0, "and longer");
+    TEST_ASSERT(filled(fd, 2, BLOCK, 0) && filled(fd, 5L << 30, (5L << 30) + 8, 0),
+                "the old bytes are gone");
+    TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+    TEST_ASSERT_EQ((long)st.st_blocks, 8, "and their memory");
+    close(fd);
+    TEST_ASSERT_EQ(unlink("/tmp/data_sparse"), 0, "unlink");
+    return TEST_PASS;
+}
+
+/* More than one allocation could hold. */
+static int test_large(void)
+{
+    const int mib = 20;
+    static unsigned char block[1 << 16];
+    int fd = open("/tmp/data_large", O_CREAT | O_TRUNC | O_RDWR, 0644);
+
+    for (int i = 0; i < mib * 16; i++) {
+        memset(block, i, sizeof(block));
+        TEST_ASSERT_EQ(write(fd, block, sizeof(block)), (long)sizeof(block), "write");
+    }
+    for (int i = 0; i < mib * 16; i += 7)
+        TEST_ASSERT(filled(fd, (long)i << 16, ((long)i << 16) + BLOCK, i & 255), "read");
+    close(fd);
+    TEST_ASSERT_EQ(unlink("/tmp/data_large"), 0, "unlink");
+    return TEST_PASS;
+}
+
+/* Remove the files of a large directory while it is being read. */
+static int test_large_directory(void)
+{
+    enum { COUNT = 300 };
+    static unsigned char seen[COUNT];
+    struct dirent *e;
+    char name[40];
+    DIR *dir;
+
+    memset(seen, 0, sizeof(seen));
+    TEST_ASSERT_EQ(mkdir("/tmp/many", 0755), 0, "mkdir");
+    for (int i = 0; i < COUNT; i++) {
+        int fd;
+
+        snprintf(name, sizeof(name), "/tmp/many/%d", i);
+        fd = open(name, O_CREAT | O_EXCL | O_WRONLY, 0644);
+        TEST_ASSERT(fd >= 0, "create");
+        close(fd);
+    }
+    TEST_ASSERT_EQ(err(rmdir("/tmp/many")), ENOTEMPTY, "rmdir");
+    dir = opendir("/tmp/many");
+    TEST_ASSERT(dir != NULL, "opendir");
+    while ((e = readdir(dir))) {
+        int i = 0;
+
+        if (e->d_name[0] == '.')
+            continue;
+        for (const char *c = e->d_name; *c; c++)
+            i = i * 10 + (*c - '0');
+        TEST_ASSERT(i < COUNT && !seen[i], "each one once");
+        seen[i] = 1;
+        snprintf(name, sizeof(name), "/tmp/many/%d", i);
+        TEST_ASSERT_EQ(unlink(name), 0, "unlink");
+    }
+    closedir(dir);
+    for (int i = 0; i < COUNT; i++)
+        TEST_ASSERT(seen[i], "all of them");
+    TEST_ASSERT_EQ(rmdir("/tmp/many"), 0, "rmdir");
+    return TEST_PASS;
+}
+
 static struct test_case cases[] = {
     { "data_set_times", test_set_times, false },
     { "data_set_times_errors", test_set_times_errors, false },
@@ -434,6 +525,9 @@ static struct test_case cases[] = {
     { "data_fallocate_errors", test_fallocate_errors, false },
     { "data_copy_range", test_copy_range, false },
     { "data_sendfile", test_sendfile, false },
+    { "data_sparse", test_sparse, false },
+    { "data_large", test_large, false },
+    { "data_large_directory", test_large_directory, false },
 };
 
 struct test_suite test_file_data = {

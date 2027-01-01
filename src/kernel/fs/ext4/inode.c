@@ -507,7 +507,7 @@ static int xattr_release(struct vfs_inode *in)
         buffer_release(&vol->cache, b);
     } else {
         buffer_release(&vol->cache, b);
-        rc = ext4_free_blocks(in, block, 1, BUFFER_META);
+        rc = ext4_free_blocks(in, block, 1, true);
     }
     ei->xattr_block = 0;
     return rc < 0 ? rc : ext4_store(in);

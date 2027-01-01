@@ -32,14 +32,14 @@ whole lookup; the design for many CPUs is RCU for readers.
 1. Look up `struct file *` from the fd table.
 2. Permission check (`O_RDONLY` or `O_RDWR`).
 3. Call `file_ops.read(file, buf, len, &file->f_pos)`.
-4. For page-cached files: locate the page cache for `(inode, offset/PAGE_SIZE)`. Copy data from cache page to `buf` via `copy_to_user`. If page not in cache: trigger read-ahead.
+4. For page-cached files: locate the page cache for `(inode, offset/PAGE_SIZE)`. Copy data from the page to `buf` via `copy_to_user`. Pages that are missing are read first. See [page-cache.md](page-cache.md).
 5. Update `f_pos`.
 
 `sys_write(fd, buf, len)`:
 
 1. Look up `struct file *`.
 2. Call `file_ops.write(file, buf, len, &file->f_pos)`.
-3. For page-cached files: write into the page cache page (marking it dirty). Writeback is asynchronous (triggered periodically or on `fsync`).
+3. For page-cached files: write into the page cache page (marking it dirty). It is written to the disk later, or by `fsync`.
 4. Update `f_pos`, update inode `i_mtime`.
 
 ## `stat` Path
@@ -51,6 +51,8 @@ whole lookup; the design for many CPUs is RCU for readers.
 3. `copy_to_user(statbuf, &stat, sizeof(stat))`.
 
 ## `mmap` on Files
+
+Not implemented yet: `mmap` has anonymous memory only. This is the plan.
 
 `sys_mmap(..., fd, offset)` for file-backed mappings:
 

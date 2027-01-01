@@ -210,7 +210,7 @@ int ext4_dir_append(struct vfs_inode *dir, u32 *index, struct buffer **out)
     if (rc == 0)
         rc = buffer_new(&vol->cache, block, out);
     if (rc < 0) {
-        ext4_free_blocks(dir, block, 1, BUFFER_META);
+        ext4_free_blocks(dir, block, 1, true);
         return rc;
     }
     ext4_dir_clear(vol, (*out)->data);
@@ -658,7 +658,7 @@ static int ext4_rename(struct vfs_inode *odir, const char *oname,
 static ssize_t ext4_readlink(struct vfs_inode *in, char *buf, size_t cap)
 {
     if (ext4_i(in)->flags & EXT4_FL_EXTENTS)
-        return ext4_read_data(in, 0, buf, cap);
+        return pagecache_read(in, 0, buf, cap);
     if (in->size >= sizeof(ext4_i(in)->link))
         return -EIO;
     cap = (size_t)MIN((u64)cap, in->size);
@@ -724,6 +724,8 @@ const struct inode_ops ext4_inode_ops = {
     .link      = ext4_link,
     .readlink  = ext4_readlink,
     .read      = ext4_read,
+    .read_pages = ext4_read_pages,
+    .write_pages = ext4_write_pages,
     .write     = ext4_write,
     .truncate  = ext4_truncate,
     .fallocate = ext4_fallocate,
