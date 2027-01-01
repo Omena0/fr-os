@@ -1,6 +1,7 @@
 /*
  * waitqueue.c - waiting for something to happen to an object. See waitqueue.h.
  */
+#include <export.h>
 #include <waitqueue.h>
 #include <io.h>
 #include <ktime.h>
@@ -15,6 +16,7 @@ void wait_queue_init(struct wait_queue *q)
     spinlock_init(&q->lock);
     list_init(&q->entries);
 }
+EXPORT_SYMBOL(wait_queue_init);
 
 void wait_queue_add(struct wait_queue *q, struct wait_entry *entry,
                     wait_wake_fn wake)
@@ -39,6 +41,7 @@ void wait_queue_remove(struct wait_entry *entry)
     entry->queue = NULL;
     spinlock_unlock_irqrestore(&q->lock, flags);
 }
+EXPORT_SYMBOL(wait_queue_remove);
 
 void wait_queue_wake(struct wait_queue *q)
 {
@@ -54,6 +57,7 @@ void wait_queue_wake(struct wait_queue *q)
     if (any)
         sched_preempt_if_outranked();
 }
+EXPORT_SYMBOL(wait_queue_wake);
 
 /* ------------------------------------------------------- a waiting task ----- */
 
@@ -62,6 +66,7 @@ void waiter_init(struct waiter *w)
     w->task = current_task();
     w->woken = false;
 }
+EXPORT_SYMBOL(waiter_init);
 
 static void waiter_wake(struct wait_entry *entry)
 {
@@ -78,11 +83,13 @@ void waiter_add(struct waiter *w, struct waiter_entry *e, struct wait_queue *q)
     e->waiter = w;
     wait_queue_add(q, &e->entry, waiter_wake);
 }
+EXPORT_SYMBOL(waiter_add);
 
 void waiter_reset(struct waiter *w)
 {
     __atomic_store_n(&w->woken, false, __ATOMIC_SEQ_CST);
 }
+EXPORT_SYMBOL(waiter_reset);
 
 void waiter_sleep(struct waiter *w, u64 deadline)
 {
@@ -111,6 +118,7 @@ void waiter_sleep(struct waiter *w, u64 deadline)
     sched_finish_sleep_current();
     irq_restore(flags);
 }
+EXPORT_SYMBOL(waiter_sleep);
 
 ssize_t file_wait_io(struct file *f, struct wait_queue *q,
                      file_attempt_fn attempt, void *buf, size_t count)

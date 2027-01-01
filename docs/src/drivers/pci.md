@@ -49,7 +49,7 @@ The driver can also be a [module](../kernel/module-system.md). It then needs a `
 MODULE_PCI_TABLE(ids);
 ```
 
-which is enough for the kernel to load it when there is such a device. The build collects the lists of all modules in `/lib/modules/modules.pci`, and those of the modules in the initrd in a file there (`tools/modules_index.py`, `src/kernel/module/devices.c`).
+which is enough for the kernel to load it when there is such a device. The build collects the lists of all modules in `/lib/modules/modules.devices`, and those of the modules in the initrd in a file there (`tools/modules_index.py`, `src/kernel/module/devices.c`).
 
 `probe` is called for every matching device that has no driver yet. It returns 0 to take
 the device, or a negative errno to leave it. In `probe`:

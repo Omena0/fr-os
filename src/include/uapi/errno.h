@@ -55,6 +55,7 @@
 #define EAFNOSUPPORT     97
 #define ECONNRESET      104
 #define ENOBUFS         105
+#define ETIMEDOUT       110  /* It took too long */
 #define EADDRINUSE      98
 #define EOVERFLOW       75
 #define EUNKNOWN        999

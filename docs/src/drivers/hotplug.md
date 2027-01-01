@@ -4,6 +4,10 @@
 
 Hotplug allows devices to be added to or removed from the system while it is running, without requiring a reboot. In the QEMU environment, hotplug is primarily relevant for virtual device attach/detach via the QEMU monitor.
 
+## USB
+
+Implemented, see [usb.md](usb.md): drivers are found, loaded and removed as devices come and go. The rest of this document is a design.
+
 ## PCI Hotplug
 
 PCI hotplug is signaled to the OS via an ACPI hotplug notification or a PCI hotplug interrupt. For QEMU:

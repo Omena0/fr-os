@@ -37,7 +37,8 @@ FINNISH = (
 )
 
 # What to call the devices, and settings of run.sh.
-DEVICES = (("ps2", {"INPUT": "ps2"}),)
+DEVICES = (("ps2", {"INPUT": "ps2"}), ("usb", {"INPUT": "usb-mouse"}),
+           ("usb hub", {"INPUT": "usb-hub"}), ("usb tablet", {"INPUT": "usb"}))
 
 
 class Monitor:
@@ -141,8 +142,60 @@ def mouse(guest, monitor):
     guest.expect("\n" + PROMPT)
 
 
+def tablet(guest, monitor):
+    """It says where it is, from 0 to 32767 in both directions."""
+    watcher = Watcher(guest, monitor)
+    guest.send("showkey -m\n")
+    width, height = map(int, re.search(r" of (\d+),(\d+) ", guest.expect(" wheel 0\n")).groups())
+    for x, y in ((0, 0), (32767, 32767), (16384, 8192)):
+        want = f"mouse {x * (width - 1) // 32767},{y * (height - 1) // 32767} of "
+        watcher.after(monitor.events, ("abs", {"axis": "x", "value": x}),
+                      ("abs", {"axis": "y", "value": y})).expect(want)
+    watcher.after(monitor.button, "left", True).expect("buttons L--")
+    watcher.after(monitor.button, "left", False).expect("buttons ---")
+    monitor.press("ctrl d")
+    guest.expect("\n" + PROMPT)
+
+
+def plug(guest, monitor):
+    """A keyboard that is pulled out while a key is down, and another one that comes."""
+    watcher = Watcher(guest, monitor)
+    monitor.command("device_add", driver="usb-kbd", id="second", bus="usb.0")
+    time.sleep(1)
+    guest.send("showkey\n")
+    guest.expect("to stop")
+    watcher.after(monitor.press, "a").expect('"a"\n')
+    watcher.after(monitor.key, "x", True).expect('x')
+    monitor.command("device_del", id="second")
+    time.sleep(1)
+    guest.mark = len(guest.serial.output)
+    monitor.press("y")          # to the first one now
+    seen = guest.expect('y"')
+    if seen.count("x") > 20:
+        raise Failure("the key of a keyboard that is gone stayed down")
+    time.sleep(0.5)
+    if b"x" in guest.serial.output[guest.mark:]:
+        raise Failure("the key of a keyboard that is gone is still down")
+    monitor.press("ctrl d")
+    guest.expect("\n" + PROMPT)
+    for command in ("rmmod usbhid", "rmmod xhci", "rmmod usbcore", "insmod xhci"):
+        seen = guest.command(command)
+        if "rror" in seen or "annot" in seen:
+            raise Failure(f"{command}: {seen!r}")
+
+
+def wait_for_usb(guest, name):
+    wanted = {"ps2": 0, "usb hub": 3}.get(name, 2)
+    for _ in range(50):
+        if guest.command("lsusb").count(" ID ") >= wanted:
+            return
+        time.sleep(0.1)
+    raise Failure("the USB devices were not found")
+
+
 def check(image, scratch, name, settings):
-    for layout, keys in (("us", KEYS), ("fi", FINNISH)):
+    layouts = (("us", KEYS), ("fi", FINNISH)) if name == "ps2" else (("us", KEYS),)
+    for layout, keys in layouts:
         disk, qmp = os.path.join(scratch, "fs.img"), os.path.join(scratch, "qmp")
         shutil.copyfile(os.environ["FS_IMAGE"], disk)
         guest = Guest(image, scratch, f"keyboard.layout={layout}", FS_IMAGE=disk, QMP=qmp,
@@ -151,11 +204,15 @@ def check(image, scratch, name, settings):
             guest.connect()
             guest.expect("EOF to stop")
             guest.expect("\n" + PROMPT)
+            # The devices are found while the shell starts.
+            wait_for_usb(guest, name)
             monitor = Monitor(qmp)
             type_keys(guest, monitor, keys)
             repeat(guest, monitor)
             if layout == "us":
-                mouse(guest, monitor)
+                (tablet if name == "usb tablet" else mouse)(guest, monitor)
+            if name == "usb":
+                plug(guest, monitor)
         finally:
             guest.close()
     print(f"input: {name} ok", flush=True)

@@ -14,6 +14,7 @@
  * constant-rate counter under both TCG and KVM, which is what the conversion
  * assumes. If no frequency was measured, ticks (10 ms) remain the source.
  */
+#include <export.h>
 #include <types.h>
 #include <io.h>
 #include <stdbool.h>
@@ -188,6 +189,7 @@ u64 ktime_mono_ns(void)
 
     return ms * 1000000ull + (rem * 1000000ull) / khz;
 }
+EXPORT_SYMBOL(ktime_mono_ns);
 
 u64 ktime_realtime_ns(void)
 {

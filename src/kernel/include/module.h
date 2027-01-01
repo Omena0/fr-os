@@ -138,6 +138,15 @@ void modules_load_boot(void);
 void modules_load_early_devices(void);
 void modules_load_devices(void);
 
+/* A device on a bus where devices come and go. */
+struct device_id {
+    u16 vendor, product;
+    u32 class_code;             /* as in struct pci_device */
+};
+
+/* Load all modules for this device that are not loaded yet. May sleep. */
+void modules_load_for(const char *bus, const struct device_id *device);
+
 /* Load a module from memory, with its parameters as in `a=1 b="x y"`. */
 int module_load(const void *image, size_t size, const char *params);
 

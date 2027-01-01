@@ -10,6 +10,7 @@
  * fork, wait4 and exit paths — and is not used for scheduling, which is
  * strictly per-CPU.
  */
+#include <export.h>
 #include <stdbool.h>
 #include <io.h>
 #include <types.h>
@@ -309,6 +310,7 @@ struct task *current_task(void)
 {
     return (struct task *)this_cpu()->current;
 }
+EXPORT_SYMBOL(current_task);
 
 struct task *task_find_by_pid(u32 pid)
 {

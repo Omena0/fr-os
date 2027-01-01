@@ -43,7 +43,7 @@ KERNEL_S_SRC := $(sort $(shell find src/kernel -name '*.S'))
 # The parts of the kernel that are modules: files in /lib/modules, and not in the kernel.
 # MODULE_SRC_<name> has the sources of each. `make BUILTIN="a b"` links some of them into
 # the kernel instead.
-MODULES := ahci ata frfs hda nvme ps2 sb16
+MODULES := ahci ata frfs hda nvme ps2 sb16 usbcore usbhid xhci
 MODULE_SRC_ahci := src/kernel/drivers/block/ahci.c
 MODULE_SRC_ata := src/kernel/drivers/block/ata.c
 MODULE_SRC_frfs := src/kernel/fs/frfs.c
@@ -51,10 +51,13 @@ MODULE_SRC_hda := $(sort $(wildcard src/kernel/drivers/sound/hda/*.c))
 MODULE_SRC_nvme := src/kernel/drivers/block/nvme.c
 MODULE_SRC_ps2 := src/kernel/drivers/ps2.c
 MODULE_SRC_sb16 := src/kernel/drivers/sound/sb16.c
+MODULE_SRC_usbcore := $(addprefix src/kernel/drivers/usb/,device.c driver.c hub.c)
+MODULE_SRC_usbhid := $(sort $(wildcard src/kernel/drivers/usb/hid/*.c))
+MODULE_SRC_xhci := src/kernel/drivers/usb/xhci.c
 BUILTIN ?=
 MODULE_NAMES := $(filter-out $(BUILTIN),$(MODULES))
 # For a root filesystem that needs them, these are in the initrd too.
-INITRD_MODULES := $(filter ahci ata frfs nvme ps2,$(MODULE_NAMES))
+INITRD_MODULES := $(filter ahci ata frfs nvme ps2 usbcore usbhid xhci,$(MODULE_NAMES))
 MODULE_SOURCES := $(foreach m,$(MODULE_NAMES),$(MODULE_SRC_$m))
 KERNEL_C_SRC := $(filter-out $(MODULE_SOURCES),$(KERNEL_C_SRC))
 
@@ -284,12 +287,12 @@ INITRD_PROGRAMS := init hello
 
 INITRD_MODULE_FILES := $(INITRD_MODULES:%=$(FS_DIR)/lib/modules/%.ko)
 INITRD_MODULE_ARGS := $(foreach m,$(INITRD_MODULES),--program $m.ko=$(FS_DIR)/lib/modules/$m.ko) \
-	--program modules.pci=$(BUILD)/initrd-modules.pci
+	--program modules.devices=$(BUILD)/initrd-modules.devices
 # Which devices the modules are for, see src/kernel/module/devices.c.
-$(BUILD)/initrd-modules.pci: $(INITRD_MODULE_FILES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
+$(BUILD)/initrd-modules.devices: $(INITRD_MODULE_FILES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
 	python3 tools/modules_index.py $@ $(INITRD_MODULE_FILES)
 
-$(INITRD): $(INIT_ELF) $(USERSPACE_ELVES) $(INITRD_MODULE_FILES) $(BUILD)/initrd-modules.pci tools/initrd.py
+$(INITRD): $(INIT_ELF) $(USERSPACE_ELVES) $(INITRD_MODULE_FILES) $(BUILD)/initrd-modules.devices tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ \
 		$(foreach p,$(INITRD_PROGRAMS),--program $(p)=$(BUILD)/$(p).elf) \
@@ -431,7 +434,7 @@ $(MODULES_CHECKED): $(BUILD)/kernel.elf $(FS_MODULES) tools/check_modules.py
 	python3 tools/check_modules.py $(BUILD)/kernel.elf $(FS_MODULES)
 	@touch $@
 
-MODULES_INDEX := $(FS_DIR)/lib/modules/modules.pci
+MODULES_INDEX := $(FS_DIR)/lib/modules/modules.devices
 $(MODULES_INDEX): $(FS_MODULES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
 	python3 tools/modules_index.py $@ $(FS_MODULES)
 
@@ -588,6 +591,8 @@ test-harnesses: $(INIT_ELF) $(HELLO_ELF)
 	@sh tests/run_context_harness.sh
 	@echo "== Sound codecs =="
 	@python3 tests/hda_codec.py
+	@echo "== Reports of input devices =="
+	@python3 tests/hid_report.py
 	@echo "== Schedule resume check =="
 	@python3 tests/check_schedule_resume.py build/kernel.elf || true
 
@@ -627,11 +632,19 @@ build/test-runner: $(TEST_MODULES) $(RUNTIME_TESTS) $(INIT_ELF) $(HELLO_ELF) $(B
 		$(RUNTIME_TESTS) $(BUILD)/libc.a
 	strip --strip-all --strip-debug $@
 
-$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) $(INITRD_MODULE_FILES) $(BUILD)/initrd-modules.pci tools/initrd.py
+# This initrd is part of its kernel, where there is little room. USB comes from the disk.
+RUNTIME_MODULES := $(filter-out usb% xhci,$(INITRD_MODULES))
+RUNTIME_MODULE_FILES := $(RUNTIME_MODULES:%=$(FS_DIR)/lib/modules/%.ko)
+$(BUILD)/initrd-runtime-modules.devices: $(RUNTIME_MODULE_FILES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
+	python3 tools/modules_index.py $@ $(RUNTIME_MODULE_FILES)
+
+$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) $(RUNTIME_MODULE_FILES) $(BUILD)/initrd-runtime-modules.devices tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ --program init=$(INIT_ELF) \
 		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF) \
-		$(foreach m,$(TEST_MODULES),--program $(notdir $m)=$m) $(INITRD_MODULE_ARGS)
+		$(foreach m,$(TEST_MODULES),--program $(notdir $m)=$m) \
+		$(foreach m,$(RUNTIME_MODULE_FILES),--program $(notdir $m)=$m) \
+		--program modules.devices=$(BUILD)/initrd-runtime-modules.devices
 
 $(BUILD)/os-runtime.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-runtime.boot $(BUILD)/initrd-runtime.img $(FS_IMAGE) tools/disk.py
 	@echo "--stage1 build/stage1.bin \\"

@@ -44,7 +44,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
   `tty/` (terminals, line discipline, sessions), `console/` (screen output), `input/` (what keys and mice mean), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`,
-  `virtio/`, `block/` and single files), `module/` (the loader of `.ko` files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
+  `virtio/`, `block/`, `sound/`, `usb/` and single files), `module/` (the loader of `.ko` files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
   `tools/mkext4.py` (or with `make FS_TYPE=frfs` into FrFS by `tools/mkfs.py`),
@@ -277,6 +277,10 @@ the process, and stays as a zombie until the last thread is gone.
 **Image budget.** `KERNEL_MAX_BYTES = 0x1D0000` in `src/kernel/link.ld` is a
 link-time assert, not a guideline. Keep roughly 16 KiB of headroom. Do not add
 large static per-CPU arrays. A 1.27 MiB magazine array was once the cause.
+
+**Work that cannot wait here.** An interrupt handler gives it to a kernel thread with
+`worker.h`. All of USB runs in one such thread (`docs/src/drivers/usb.md`). A kernel thread
+has no parent, and is freed when its function returns.
 
 **Sleeping and waking.** Wait with a wait queue (`waitqueue.h`, described in
 `docs/src/ipc/waiting.md`), not by sleeping in slices. Any task may be woken for a reason it did not wait for, for

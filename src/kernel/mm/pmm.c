@@ -85,6 +85,7 @@ struct page *phys_to_page(phys_addr_t addr)
                (unsigned long long)pmm_total_pages);
     return &page_array[addr >> PAGE_SHIFT];
 }
+EXPORT_SYMBOL(phys_to_page);
 
 phys_addr_t page_to_phys(const struct page *page)
 {

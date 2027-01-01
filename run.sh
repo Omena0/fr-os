@@ -26,6 +26,7 @@ HEADLESS="${HEADLESS:-}"
 HDA_OPTIONS="${HDA_OPTIONS:-}"
 BOOT_SMOKE_SERIAL_SOCKET="${BOOT_SMOKE_SERIAL_SOCKET:-}"
 QMP="${QMP:-}"
+INPUT="${INPUT:-usb}"
 
 note() {
     if [ "$DEBUG" = 1 ]; then
@@ -83,6 +84,17 @@ if [ "$AUDIO" = 1 ]; then
         *) echo "run.sh: AUDIO_CARD has to be hda or sb16" >&2; exit 2 ;;
     esac
 fi
+
+# The PS/2 keyboard and mouse of the machine are always there. QEMU gives keys and movements
+# to the USB ones if it has them.
+case "$INPUT" in
+    usb) qemu_args+=(-device qemu-xhci,id=usb -device usb-kbd -device usb-tablet) ;;
+    usb-mouse) qemu_args+=(-device qemu-xhci,id=usb -device usb-kbd -device usb-mouse) ;;
+    usb-hub) qemu_args+=(-device qemu-xhci,id=usb -device usb-hub,port=1
+                         -device usb-kbd,port=1.1 -device usb-mouse,port=1.2) ;;
+    ps2) ;;
+    *) echo "run.sh: INPUT has to be usb, usb-mouse, usb-hub or ps2" >&2; exit 2 ;;
+esac
 
 if [ -n "$FORCE_TCG" ]; then
     qemu_args+=(-cpu "${CPU:-max}")

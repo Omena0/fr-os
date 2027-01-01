@@ -56,6 +56,7 @@ with shell-style quoting.
 | `FORCE_TCG` | unset | Any value pins `-cpu max` (TCG) instead of KVM |
 | `HEADLESS` | unset | Any value forces `-display none` |
 | `AUDIO` | `1` | `0` omits the sound card and its module |
+| `INPUT` | `usb` | Keyboard and pointer: `usb` (with a tablet, so the pointer is where that of the host is), `usb-mouse`, `usb-hub` or `ps2` |
 | `AUDIO_CARD` | `hda` | The sound card: `hda` or `sb16` |
 | `QMP` | unset | The path of a socket for the control protocol of QEMU |
 | `HDA_OPTIONS` | unset | More for QEMU's `intel-hda`, for example `msi=off` |

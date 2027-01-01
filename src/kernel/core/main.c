@@ -41,6 +41,7 @@
 #include <task.h>
 #include <types.h>
 #include <vmm.h>
+#include <worker.h>
 
 /* Provided by the syscall subsystem. */
 void syscall_init(void);
@@ -390,6 +391,7 @@ void kmain(uint64_t bootinfo_phys)
     if (!init)
         panic("could not create the init process; there is nothing to run");
 
+    workers_begin();
     vfs_start_writeback();
 
     kprintf("init: pid %u loaded, entering the scheduler\n", init->pid);

@@ -97,3 +97,4 @@ void wait_sleep_us(u64 us)
     else
         wait_spin_us(us);
 }
+EXPORT_SYMBOL(wait_sleep_us);

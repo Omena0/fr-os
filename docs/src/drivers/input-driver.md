@@ -15,6 +15,7 @@ Several devices of a kind work as one.
 | Driver | Devices |
 |---|---|
 | `ps2` | Keyboard and mouse on the PS/2 controller. Laptops have their own keyboard on it. A [module](../kernel/module-system.md) that is always loaded, because such a controller cannot be found without trying |
+| `usbhid` | Keyboards, mice and tablets on [USB](usb.md) |
 
 `showkey` shows what the keyboard sends, and with `-m` also the mouse. `make input-smoke` presses keys and moves the mouse in QEMU.
 
