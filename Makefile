@@ -569,12 +569,13 @@ machine-smoke: $(DISK) $(FS_IMAGE)
 	@echo "== machines =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/machine_smoke.py $(DISK) || [ $$? -eq 77 ]
 
-# Press keys and move the mouse.
+# Look at the screen of each graphics card.
 .PHONY: display-smoke
-display-smoke: $(DISK) $(FS_IMAGE) $(TEST_MODULES)
+display-smoke: $(DISK) $(FS_IMAGE) $(BUILD)/test-modules/test_crash.ko
 	@echo "== display =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/display_smoke.py $(DISK) || [ $$? -eq 77 ]
 
+# Press keys and move the mouse.
 .PHONY: input-smoke
 input-smoke: $(DISK) $(FS_IMAGE)
 	@echo "== input =="
