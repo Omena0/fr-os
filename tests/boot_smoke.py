@@ -801,7 +801,7 @@ def _parse_summary(text):
 def print_runtime_tests(info, text):
     """Print the runtime test results extracted from the serial log.
 
-    Returns "skip", "fail" or "pass".
+    Returns "fail" or "pass".
     """
     summary = info.get("test_summary")
     lines = text.splitlines()
@@ -815,11 +815,11 @@ def print_runtime_tests(info, text):
     )
 
     if summary_idx is None:
-        print("runtime-tests: no summary produced by the guest")
+        print("runtime-tests: FAIL -- the tests did not finish")
         print("runtime-tests: last serial output (up to 60 lines):")
         for line in lines[-60:]:
             print(f"  {line[:200]}")
-        return "skip"
+        return "fail"
     print("=== Runtime tests ===")
 
     # Print suite summaries and individual failure diagnostics. The
@@ -1402,13 +1402,7 @@ def main(argv):
 
     # ---- runtime tests: the real checks ----
     if run_tests:
-        verdict = print_runtime_tests(info, text)
-        if verdict == "skip":
-            print("runtime-tests: SKIP -- the test-runner did not finish; "
-                  "the runtime path was NOT exercised")
-            return EXIT_SKIP
-        if verdict == "fail":
-            print("runtime-tests: FAIL")
+        if print_runtime_tests(info, text) == "fail":
             return EXIT_FAIL
     if run_command:
         if not info.get("command_reached"):
