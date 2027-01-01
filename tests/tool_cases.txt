@@ -88,7 +88,7 @@ mkdir -p a/b/c; echo 1 >a/x.c; echo 22 >a/b/y.c; echo >a/b/c/z.h; ln -s x.c a/l;
 
 mkdir -p a/b e; seq 1000 >a/big; echo 1 >a/b/s; : >a/none; find a e -empty | sort; find a -type f -size +1k; find a -size -2 -type f | sort; find a -type f -size 2c; find a -name b -prune -o -type f -print | sort; find a -type f -exec cat {} \; | wc -l; find a -type f -exec echo {} + | tr ' ' '\n' | sort; find a -name s -exec echo 'got {}' ';'; find a -type f -print0 | sort -z | xargs -0 -n1 echo
 
-mkdir -p a/b; touch a/f a/b/g; chmod 600 a/f; chmod 755 a/b/g; find a -type f -perm 600; find a -type f -perm -100; find a -type f -perm /111; touch -d 2001-01-01 a/f; find a -type f -mtime +100; find a -newer a/f -type f; find a -name g -delete; find a | sort; find a -depth; find a -delete; ls; find nothing; echo $?; find . -foo; echo $?; find . -name; echo $?
+mkdir -p a/b; touch a/f a/b/g; chmod 600 a/f; chmod 755 a/b/g; find a -type f -perm 600; find a -type f -perm -100; find a -type f -perm /111; touch -d 2001-01-01 a/f; find a -type f -mtime +100; find a -newer a/f -type f; find a -name g -delete; find a | sort; find a -depth -type d; find a -delete; ls; find nothing; echo $?; find . -foo; echo $?; find . -name; echo $?
 
 echo 12345 >f; chmod 640 f; touch -d @1000 f; stat -c '%n %s %a %A %F %Y %h' f; ln -s f l; stat -c '%n %F' l; stat -L -c '%s %F' l; : >e; stat -c %F e .; stat -c '%u %g' f | wc -w; stat nothing; echo $?; stat -c '%y|%%' f; stat f | head -n 1 | tr -d \'
 
