@@ -43,11 +43,12 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (FrFS), `drivers/` (`pci/`,
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS, block cache, `ext4/`, FrFS, ramfs, devfs), `drivers/` (`pci/`,
   `virtio/`, `block/` and single files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
-- `filesystem/` is the root filesystem source tree, packed by `tools/mkfs.py`
-  into `build/fs.img` and attached as a virtio disk (`FS_BUS=ide` for IDE). The guest writes to
+- `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
+  `tools/mkext4.py` (or with `make FS_TYPE=frfs` into FrFS by `tools/mkfs.py`),
+  `build/fs.img`, and attached as a virtio disk (`FS_BUS=ide` for IDE). The guest writes to
   that image, and it keeps the changes until `make` repacks it because a program
   or a file under `filesystem/` changed; put anything worth keeping in
   `filesystem/`. The build installs
@@ -113,10 +114,13 @@ you claim a kernel change works, run it and read the output.
   Skips are reported as `check: the boot smoke test was SKIPPED`. A green
   `make check` with a SKIPPED line did not exercise the boot path. Set
   `BOOT_SMOKE_ALLOW_TCG=1` to run under emulation.
-- The test targets boot a scratch copy of `build/fs.img`. `test-runtime` then
-  runs `tools/fsck_frfs.py` on the copy, so leaked blocks or wrong link counts
-  fail it even when every case passes. `python3 tools/fsck_frfs.py IMAGE` checks
-  any image.
+- The test targets boot a scratch copy of `build/fs.img`, and `shell-smoke` a FrFS
+  volume. `test-runtime` and `shell-smoke` then run `tools/fsck_image.py` on it, so leaked
+  blocks or wrong link counts fail them even when every case passes.
+  `python3 tools/fsck_image.py IMAGE` checks any ext4 or FrFS image.
+- `make fs-stress` puts the ext4 driver under stress, with crashes and power failures
+  (`tests/fs_stress.py`). Run it after any change in `src/kernel/fs/ext4/`, `buffer.c` or a
+  disk driver: 20 s with KVM. It is not in `make check`; CI runs a smaller one.
 - `make shell-smoke` types at the shell prompt over the serial port and checks job
   control. `tests/shell_smoke.py` is the place for tests that need the real shell.
 - `python3 tests/boot_smoke.py --self-test` tests the boot-log classifier.
@@ -310,10 +314,9 @@ offsets, not all of them.
 
 ## Current gaps (verified on this tree)
 
-- The root filesystem is FrFS on the second disk, mounted read-write; `/tmp`
-  is a ramfs and `/dev` a devfs (`devfs.h`). FrFS files are at most 4 MiB, a volume at most 128 MiB and 1023
-  inodes, and there is no journal. ext4 (the spec's target) is
-  not implemented. Disks are virtio-blk or ATA PIO, and both poll.
+- The root filesystem is ext4 on the second disk; `/tmp` is a ramfs and `/dev` a devfs
+  (`devfs.h`). What ext4 cannot do is in `docs/src/filesystem/ext4-overview.md`. Disks are
+  virtio-blk or ATA PIO, and both poll.
 - All of the VFS runs under one nesting spinlock, `vfs_lock()`, with preemption
   off during disk I/O. A thread ends only on its own way back to user mode,
   so a sleeping lock could replace it.

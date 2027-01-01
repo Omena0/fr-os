@@ -4,10 +4,9 @@ mkfs.py - build a FrFS image from a directory tree.
 
 FrFS is this kernel's on-disk filesystem: 4 KiB blocks, a superblock in block 0,
 inode and block bitmaps, a fixed inode table and then data blocks. It is
-deliberately small enough to read and write from the kernel without a page
-cache (src/kernel/fs/frfs.c; tools/fsck_frfs.py checks an image it has written), and it is the first filesystem a real VFS is built on. The ext4 subset
-described in docs/src/filesystem is the eventual target; the block layer and
-VFS interfaces here are shared with it.
+deliberately small. The driver is src/kernel/fs/frfs.c, and tools/fsck_frfs.py checks
+an image that it has written. The default root filesystem is ext4 (tools/mkext4.py);
+`make FS_TYPE=frfs` builds this one.
 
 The image is packed from whatever is in the source directory. Files added there
 by hand are included and nothing is deleted, so a build can install its own

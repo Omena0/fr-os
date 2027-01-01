@@ -12,6 +12,8 @@ This section documents the build system: how to set up the toolchain, compile th
 - **x86_64-elf-ld** (for kernel linking)
 - **QEMU** ≥ 6.0 (`qemu-system-x86_64`)
 - **Make** ≥ 4.3
+- **e2fsprogs** (`mkfs.ext4`, `debugfs` and `e2fsck`), for the root filesystem. Not needed
+  with `make FS_TYPE=frfs`
 
 ## Top-Level Targets
 
@@ -23,6 +25,7 @@ This section documents the build system: how to set up the toolchain, compile th
 | `make iso` | Build a bootable ISO image |
 | `make test` | Run unit tests |
 | `make check` | Run full test suite (unit + integration) |
+| `make fs-stress` | Random operations, crashes and power failures on ext4 volumes |
 
 ## Output Artifacts
 

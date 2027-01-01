@@ -35,7 +35,7 @@ See [vfs-layer.md](vfs-layer.md) and [vfs-api.md](vfs-api.md).
 
 The primary on-disk filesystem is a subset of ext4:
 
-- Journaling (metadata journal, data=ordered mode by default).
+- Journaling (metadata journal, `data=ordered`).
 - Extents-based block mapping (not legacy indirect blocks).
 - Large file support.
 - Directory indexing via HTree (for large directories).
@@ -88,23 +88,26 @@ The VFS and block interfaces above are the target. What the tree has today:
 
 - **Block layer.** `src/kernel/include/block.h`, with drivers for virtio disks and for
   IDE. See [storage-driver.md](../drivers/storage-driver.md).
-- **Root filesystem.** FrFS (`src/kernel/fs/frfs.c`, formatted by
-  `tools/mkfs.py`): 4 KiB blocks, 128-byte inodes, 12 direct block pointers plus
-  one single-indirect block, directory entries with `rec_len`, and three times of
-  nanosecond resolution for each inode. It is mounted
-  from the first block device whose superblock carries the FrFS magic, read-only if the
-  disk is.
-  There is no journal; writes are ordered so a kernel crash can leak space but
-  not corrupt the tree, and unlinked inodes left behind are reclaimed at mount.
-  `tools/fsck_frfs.py` checks an image.
-- **VFS surface.** Two mounts, both writable: FrFS at `/` and a ramfs at `/tmp`.
+- **Root filesystem.** ext4, as [ext4-overview.md](ext4-overview.md) describes it, or else
+  FrFS. It is the first disk with such a volume, and read-only if the disk is.
+- **FrFS** (`src/kernel/fs/frfs.c`, formatted by `tools/mkfs.py`) is a small filesystem of
+  our own: 4 KiB blocks, 128-byte inodes, 12 direct block pointers plus one
+  single-indirect block, so at most 4 MiB for each file. There is no journal; writes are
+  ordered so that a crash can leak space but not corrupt the tree.
+  `make FS_TYPE=frfs` builds a root filesystem of this kind, and `tools/fsck_frfs.py`
+  checks one.
+- **VFS surface.** Three mounts: the root, a ramfs at `/tmp` and the devices at `/dev`.
   Dentries and inodes are cached without eviction, so each on-disk inode exists
-  once in memory; there is no page cache. An unlinked file keeps its storage
-  until its last descriptor closes. One lock, `vfs_lock()`, covers all of it.
+  once in memory. ext4 has a cache of blocks with a limited size, and there is no page
+  cache. An unlinked file keeps its storage until its last descriptor closes. One lock,
+  `vfs_lock()`, covers all of it.
+- **Writing back.** The kernel thread `writeback` calls `super_ops.writeback` of each mount
+  every 5 seconds. Before the system shuts down, `vfs_stop()` calls `super_ops.stop`, which
+  writes everything and leaves nothing to recover.
 - **Boot image.** `filesystem/` is packed into `build/fs.img`, which run.sh
   attaches as a virtio disk. Programs the build produces are installed in
   `filesystem/bin/`; files added there by hand are packed and left alone.
   `init`'s `run` searches `PATH` (default `/bin:/usr/bin`).
 
-ext4 (journaling, extents, HTree), `mount(2)`, the page cache and cache eviction
-are design targets, not current behaviour.
+`mount(2)`, the page cache and the eviction of dentries and inodes are design targets, not
+current behaviour.

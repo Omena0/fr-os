@@ -14,11 +14,9 @@
  * inode reference; an open file holds a dentry reference. A dentry also holds
  * its parent, so ".." and getcwd stay valid in a directory that was removed.
  *
- * Locking: one lock, vfs_lock(), serializes all of it, driver I/O included. It
- * is a spinlock because the only block driver polls with PIO, which has nothing
- * to sleep on, and because a task preempted while holding a sleeping lock could
- * be killed by a group exit and never release it. It has to become finer once
- * storage I/O is interrupt-driven.
+ * Locking: one lock, vfs_lock(), serializes all of it, driver I/O included. It is a
+ * spinlock because the block drivers poll, so there is nothing to sleep on. Once they
+ * use interrupts it has to become one that sleeps, and finer.
  */
 #include <vfs.h>
 #include <klog.h>
@@ -787,7 +785,7 @@ int vfs_file_release(struct file *f)
 /* The shared file layer every filesystem driver uses. An open file is served
  * entirely through the inode's i_ops, so a driver only has to fill the inode
  * operation table; the file-level read/write/stat/readdir below are the same
- * for ramfs and frfs. The caller holds pos_lock, which orders before
+ * for all of them. The caller holds pos_lock, which orders before
  * vfs_lock(). */
 
 static ssize_t vfs_file_read(struct file *f, void *buf, size_t count)
@@ -1251,6 +1249,62 @@ void vfs_sync(void)
     vfs_unlock();
 }
 
+void vfs_stop(void)
+{
+    struct vfs_mount *m;
+
+    vfs_sync();
+    vfs_lock();
+    list_for_each_entry(m, &vfs_mounts_global, mnt_global) {
+        struct vfs_super *sb = m->mnt_sb;
+        int rc = 0;
+
+        if (sb->s_ops && sb->s_ops->stop && !(sb->s_flags & VFS_RDONLY))
+            rc = sb->s_ops->stop(sb);
+        if (rc < 0)
+            klog_emit(KLOG_ERROR, "vfs", "could not stop %s: %d", sb->s_name, rc);
+    }
+    vfs_unlock();
+}
+
+/* What a program has written is on the disk after this time, even if it does not ask
+ * for it. */
+#define WRITEBACK_INTERVAL_NS (5ULL * NSEC_PER_SEC)
+
+static void vfs_writeback_thread(void *arg)
+{
+    struct waiter w;
+
+    (void)arg;
+    waiter_init(&w);
+    for (;;) {
+        struct vfs_mount *m;
+
+        waiter_reset(&w);
+        waiter_sleep(&w, ktime_mono_ns() + WRITEBACK_INTERVAL_NS);
+        vfs_lock();
+        list_for_each_entry(m, &vfs_mounts_global, mnt_global) {
+            struct vfs_super *sb = m->mnt_sb;
+
+            /* A driver says itself what went wrong. */
+            if (sb->s_ops && sb->s_ops->writeback && !(sb->s_flags & VFS_RDONLY))
+                sb->s_ops->writeback(sb);
+        }
+        vfs_unlock();
+    }
+}
+
+void vfs_start_writeback(void)
+{
+    struct task *t = task_create_kernel(vfs_writeback_thread, NULL, "writeback");
+
+    if (!t) {
+        klog_emit(KLOG_ERROR, "vfs", "no memory for the writeback thread");
+        return;
+    }
+    sched_add(t);
+}
+
 int vfs_truncate_inode(struct vfs_inode *in, u64 size)
 {
     int rc = vfs_may_write(in);
@@ -1381,9 +1435,12 @@ out:
     return rc;
 }
 
-/* Called when the block devices are there: mount the FrFS root at /, a writable RAM
- * filesystem at /tmp and the devices at /dev. main.c calls this; the fs drivers register themselves
- * first so vfs_mount can find them.
+/* The filesystems that can be at /, in the order they are looked for. */
+static const char *const root_types[] = { "ext4", "frfs" };
+
+/* Mount the first disk with a filesystem at /, a writable RAM filesystem at /tmp and
+ * the devices at /dev. main.c calls this when the block devices are there and the
+ * drivers are registered.
  *
  * The first mount is special: there is no root yet, so vfs_path_lookup on the
  * "/" target would fail before the filesystem exists. The root driver builds
@@ -1391,18 +1448,24 @@ out:
  * resolves its mountpoint through it. */
 int vfs_mount_root(void)
 {
-    struct fs_type *fs = vfs_find_type("frfs");
     struct vfs_mount *mnt = NULL;
-    int rc;
+    int rc = -ENODEV;
 
     if (root_mount)
         return 0;
-    if (!fs)
-        return -ENODEV;
 
-    rc = fs->mount(fs, "", &mnt);
-    if (rc < 0)
+    vfs_lock();
+    for (size_t i = 0; i < ARRAY_SIZE(root_types) && rc < 0; i++) {
+        struct fs_type *fs = vfs_find_type(root_types[i]);
+
+        if (fs)
+            rc = fs->mount(fs, "", &mnt);
+    }
+    vfs_unlock();
+    if (rc < 0) {
+        klog_emit(KLOG_ERROR, "vfs", "no disk to mount at /: %d", rc);
         return rc;
+    }
     if (!mnt || !mnt->mnt_root) {
         if (mnt)
             kfree(mnt, sizeof(*mnt));

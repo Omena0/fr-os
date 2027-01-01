@@ -56,7 +56,7 @@ int main(int argc, char* argv[]) {
     extern struct test_suite test_process_syscalls;
     extern struct test_suite test_memory_syscalls;
     extern struct test_suite test_file_syscalls;
-    extern struct test_suite test_frfs;
+    extern struct test_suite test_rootfs;
     extern struct test_suite test_file_data;
     extern struct test_suite test_tty;
     extern struct test_suite test_pty;
@@ -72,7 +72,7 @@ int main(int argc, char* argv[]) {
         &test_process_syscalls,
         &test_memory_syscalls,
         &test_file_syscalls,
-        &test_frfs,
+        &test_rootfs,
         &test_file_data,
         &test_tty,
         &test_pty,

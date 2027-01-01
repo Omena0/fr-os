@@ -1,6 +1,14 @@
 
 # Changelog
 
+## Unreleased
+
+- The root filesystem is ext4, with a journal. After a crash or a power failure the files are intact, and what `fsync` returned for is there. The format is the one of Linux, and `e2fsck` can check `build/fs.img`.
+- Files can be larger than 4 MiB, and volumes larger than 128 MiB with more than 1023 files.
+- Large directories have an index on the disk, and `fallocate` reserves storage without writing zeroes.
+- What programs write gets to the disk within about 5 seconds, also without `fsync`, and `shutdown` writes everything before it turns the machine off.
+- Building needs `e2fsprogs`. `make FS_TYPE=frfs` builds the root filesystem of before and does not.
+
 ## 0C
 
 A complete terminal layer with pseudo-terminals, a `/dev` directory, PCI with fast virtio disks, file times, and support for all the memory of larger machines.

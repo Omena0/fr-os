@@ -368,10 +368,21 @@ $(FS_DIR)/bin/%: $(BUILD)/%.elf
 # the kernel argument init=CMD (see docs/src/build/run-script.md).
 RUN_CMD := $(strip $(RUN_CMD))
 
-# Pack the tree into the raw image QEMU exposes as the second IDE disk.
-$(FS_IMAGE): $(FS_BIN) $(FS_SOURCES) tools/mkfs.py
+# Pack the tree into the raw image that QEMU exposes as the second disk. FS_TYPE is ext4
+# or frfs; another one than before packs the image again.
+FS_TYPE ?= ext4
+FS_PACK_ext4 := python3 tools/mkext4.py $(FS_DIR) --size-mb 64 --out
+FS_PACK_frfs := python3 tools/mkfs.py $(FS_DIR) --size-mb 64 --out
+FS_PACK = $(or $(FS_PACK_$(FS_TYPE)),$(error FS_TYPE has to be ext4 or frfs))
+FS_TYPE_STAMP := $(BUILD)/.fs-type.stamp
+
+$(FS_TYPE_STAMP): FORCE
 	@mkdir -p $(dir $@)
-	python3 tools/mkfs.py $(FS_DIR) --out $@ --size-mb 64
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(FS_TYPE)" ]; then echo "$(FS_TYPE)" > $@; fi
+
+$(FS_IMAGE): $(FS_BIN) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py
+	@mkdir -p $(dir $@)
+	$(FS_PACK) $@
 
 # ----------------------------------------------------------------- top level --
 
@@ -413,7 +424,8 @@ all: $(DISK) $(FS_IMAGE)
 #
 # Each test uses a different machine, so that all of them are covered: boot-smoke a PC
 # with PCI Express and a sound card that plays to nowhere, because CI has no sound
-# server, shell-smoke an IDE disk, and test-runtime the defaults of run.sh.
+# server, shell-smoke an IDE disk with FrFS on it, and test-runtime the defaults of
+# run.sh.
 
 # Boot smoke test: the only check that starts a CPU. It builds the image it
 # boots, so a stale image cannot be mistaken for a boot bug, and reuses run.sh
@@ -434,9 +446,22 @@ boot-smoke: $(DISK) $(FS_IMAGE)
 # Types at the shell prompt: ^C, ^Z, jobs, fg, bg and &. Runs under
 # emulation where there is no KVM, and skips only when there is no QEMU.
 .PHONY: shell-smoke
-shell-smoke: $(DISK) $(FS_IMAGE)
-	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-shell.img
+shell-smoke: $(DISK) $(FS_BIN) $(FS_SOURCES) tools/mkfs.py
+	@$(FS_PACK_frfs) $(BUILD)/fs-shell.img
 	@FS_BUS=$${FS_BUS:-ide} FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
+	@python3 tools/fsck_image.py $(BUILD)/fs-shell.img
+
+# Random operations on ext4 volumes of several layouts, with crashes and power failures,
+# checked by e2fsck. Not in `make check`, because it is only fast with KVM. Arguments for
+# tests/fs_stress.py go in FS_STRESS_ARGS.
+$(BUILD)/fs-stress: tests/fs_stress.c $(INIT_ELF) $(BUILD)/libc.a
+	@mkdir -p $(dir $@)
+	$(HOST_CC_64) $(USER_CFLAGS) $(USER_LDFLAGS) -o $@ tests/fs_stress.c $(BUILD)/libc.a
+	strip --strip-all $@
+
+.PHONY: fs-stress
+fs-stress: $(DISK) $(FS_BIN) $(BUILD)/fs-stress
+	@python3 tests/fs_stress.py $(FS_STRESS_ARGS)
 
 .PHONY: gfx-sound-smoke
 gfx-sound-smoke: $(DISK) $(FS_BIN)
@@ -457,7 +482,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_process_syscalls.c \
 		 tests/runtime/kernel/test_memory_syscalls.c \
 		 tests/runtime/kernel/test_file_syscalls.c \
-		 tests/runtime/kernel/test_frfs.c \
+		 tests/runtime/kernel/test_rootfs.c \
 		 tests/runtime/kernel/test_file_data.c \
 		 tests/runtime/kernel/test_tty.c \
 		 tests/runtime/kernel/test_pty.c \
@@ -538,7 +563,7 @@ test-runtime: $(BUILD)/os-runtime.img build/test-runner $(FS_IMAGE)
 	@echo "=== Booting runtime tests ==="
 	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-test.img
 	@FR_TMPDIR=$(BUILD) AUDIO=0 FS_IMAGE=$(BUILD)/fs-test.img BOOT_SMOKE_TIMEOUT=60 BOOT_SMOKE_ALLOW_TCG=1 python3 tests/boot_smoke.py --image $(BUILD)/os-runtime.img --run-tests
-	@python3 tools/fsck_frfs.py $(BUILD)/fs-test.img
+	@python3 tools/fsck_image.py $(BUILD)/fs-test.img
 	@echo "=== Runtime tests complete ==="
 
 # The parser behind the release workflow, plus this tree's version and changelog.
@@ -574,7 +599,7 @@ dist: $(DISK) $(FS_IMAGE)
 	@rm -rf $(BUILD)/dist
 	@mkdir -p $(DIST_DIR)/build
 	cp --sparse=always $(DISK) $(DIST_DIR)/build/os.img
-	python3 tools/mkfs.py $(FS_DIR) --out $(DIST_DIR)/build/fs.img --size-mb 64
+	$(FS_PACK) $(DIST_DIR)/build/fs.img
 	cp run.sh LICENSE.md $(DIST_DIR)/
 	tar --sparse --owner=0 --group=0 -C $(BUILD)/dist -cJf $(BUILD)/$(DIST_NAME).tar.xz $(DIST_NAME)
 	@rm -rf $(BUILD)/dist

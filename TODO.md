@@ -8,8 +8,7 @@ These are missing entirely or barely stubbed and will cause crashes/compile erro
 
 | Feature | What exists now | What to add | Why it's #1 | Notes |
 | :-- | :-- | :-- | :-- | :-- |
-| **Core filesystem operations** | FrFS at `/` and ramfs at `/tmp`, both writable. | ext4, the spec's primary FS. | Almost every real program writes files, creates temp files, or needs to chdir. | The VFS design is in `docs/src/filesystem/vfs-layer.md`. |
-| **Live access from the host** | The host can only change files in `filesystem/`, which needs a new image and a reboot. | Share a directory of the host (such as `./host`) with the running OS: QEMU's `-virtfs` and a 9P client (`9P2000.L` over virtio) as a filesystem driver, mounted at `/host`, or as `/` for a system that lives in a directory. virtio-fs later. | Look into a running system, and try a new build of one program without a reboot. | After ext4. No daemon of our own: QEMU is the server. |
+| **Live access from the host** | The host can only change files in `filesystem/`, which needs a new image and a reboot. | Share a directory of the host (such as `./host`) with the running OS: QEMU's `-virtfs` and a 9P client (`9P2000.L` over virtio) as a filesystem driver, mounted at `/host`, or as `/` for a system that lives in a directory. virtio-fs later. | Look into a running system, and try a new build of one program without a reboot. | No daemon of our own: QEMU is the server. |
 
 ## P1: High impact for portability
 
@@ -18,8 +17,8 @@ These will unblock a lot of real programs once P0 is done.
 | Feature | What exists now | What to add | Why | Notes |
 | :-- | :-- | :-- | :-- | :-- |
 | **Environment & exec details** | `environ`/`__environ` are set by crt1 from the kernel-built stack, and an `execve` with `envp = { NULL }` is covered by a runtime test. | `prctl` is missing. Consider `PR_SET_NAME`/`PR_GET_NAME` and `PR_SET_PDEATHSIG`, which libraries and babysitting processes use. | Debuggers, service managers, and containers use these. | |
-| **VFS layer & multi-FS support** | A dentry-cache VFS (`vfs.h`, `vfs.c`) with separate `inode_ops`/`file_ops`, `register_filesystem`, path walking with dentry cache and mount-point following, and two writable drivers (frfs at `/`, ramfs at `/tmp`). | A `mount(2)` syscall and runtime mount/unmount; the drivers currently register at boot via `vfs_mount_root`. | Required for ext4, tmpfs, procfs, sysfs, devtmpfs. | Design in `docs/src/filesystem/vfs-layer.md` and `vfs-api.md`. |
-| **Page cache, inode cache, dentry cache** | Dentries and inodes are cached but never evicted. FrFS keeps one block per kind of access and otherwise goes to the block device on every `read()` and `write()`. | Unified page cache (backing `struct address_space`); LRU eviction for the inode and dentry caches. | Critical for filesystem performance; required by VFS design. | See `docs/src/filesystem/page-cache.md`, `inode-cache.md`, `dentry-cache.md`. |
+| **VFS layer & multi-FS support** | A VFS with ext4 or FrFS at `/`, ramfs at `/tmp` and devfs at `/dev`, mounted at boot. | A `mount(2)` syscall and runtime mount/unmount. | Required for procfs, sysfs and a second disk. | Design in `docs/src/filesystem/vfs-layer.md` and `vfs-api.md`. |
+| **Page cache, inode cache, dentry cache** | Dentries and inodes are cached but never evicted. ext4 has a cache of disk blocks with a limited size (`buffer.h`); `mmap` cannot map files. | Unified page cache (backing `struct address_space`); LRU eviction for the inode and dentry caches. | Critical for filesystem performance; required by VFS design. | See `docs/src/filesystem/page-cache.md`, `inode-cache.md`, `dentry-cache.md`. |
 
 ## P2: For more complex programs
 
@@ -46,7 +45,7 @@ These will be needed for bigger software, but you can get a lot done without the
 | **Device management: Hotplug & lazy activation** | Devices probed at boot, always active. | PCI/USB hotplug, udev-like event daemon, driver probe on demand, driver unload when unused. | Laptops, USB devices, dynamic hardware. | Design in `docs/src/drivers/hotplug.md` and `driver-isolation.md`. |
 | **Init system** | A shell in `src/userspace/init/init.c` that runs programs from `PATH`. | Service unit files (`/etc/init/*.unit`), dependency DAG, parallel startup, restart policies, control socket (`epoll`), runlevels/targets, graceful shutdown sequence. | Production OS needs managed services. | Design in `docs/src/userspace/init-system.md`. |
 | **Kernel tracing & observability** | `klog` with severity levels, serial output. | `ftrace`-like function tracer, tracepoints, `perf`-compatible PMU counters, `sys_perf_event_open`, kprobes/uprobes, LTTng-compatible userspace tracepoints. | Debugging, profiling, production monitoring. | Design in `docs/src/debugging/kernel-tracing.md`, `event-logging.md`, `performance-counters.md`, `profiling.md`. |
-| **Filesystem: ext4** | FrFS (read-write, no journal, 4 MiB files). | ext4-compatible implementation: extents, journaling, inline data, delayed allocation, metadata checksums. | Spec's primary filesystem. | Design in `docs/src/filesystem/ext4-overview.md`, `ext4-extents.md`, `ext4-journaling.md`. |
+| **Filesystem: ext4** | Reads and writes what `mkfs.ext4` makes by default. | Delayed allocation, inline data, system calls for extended attributes, and files without extents. | Faster appending, small files, and volumes that were once ext3. | `docs/src/filesystem/ext4-overview.md`. |
 | **Filesystem: mount syscall & hierarchy** | `/`, `/tmp` and `/dev` are mounted at boot, and nothing else can be. | `sys_mount`, `sys_umount`, `sys_pivot_root`, mount propagation (shared/slave/private/unbindable), `/proc` and `/sys`. | Standard Linux filesystem hierarchy. | Design in `docs/src/filesystem/mount-system.md`. |
 | **Scheduler: Real-time class** | MLFQ with 8 levels, deadline scheduler (EDF) exists but not fully integrated. | Full `SCHED_FIFO`/`SCHED_RR` POSIX real-time policies, priority inheritance for futexes, deadline-aware scheduling (`SCHED_DEADLINE`). | Real-time workloads, audio/video. | `docs/src/architecture/performance-mandate.md` and `syscalls/scheduling-syscalls.md`. |
 | **Scheduler: Multi-core enhancements** | Per-CPU runqueues, global migration list, basic load balancing. | Cache-aware task placement, CPU affinity (`sched_setaffinity`/`sched_getaffinity` syscalls), heterogeneous CPU performance awareness (core weighting), work-stealing load distribution. | NUMA, big.LITTLE, optimal scaling. | |
@@ -97,6 +96,6 @@ Tests and tooling:
 - **`make check` runs its parts one after another.** In parallel they take about 20 s.
 - **`shell-smoke` takes about 11 s,** partly fixed sleeps. Wait for the output instead, which is also less flaky.
 - **CI takes about 1m40s:** about 25 s are runtime tests under emulation, and installing packages is a noticeable part.
-- **The ext4 stress test is not in `make check`,** because it may take minutes at full size.
+- **The ext4 stress test is not in `make check`,** because it is slow without KVM: 20 s with it, for the default size. CI runs a smaller one.
 
-**Recommendation:** Tackle in order: **Ext4 → Live access from the host → VFS layer → Page cache → Networking → Security → Module system → Init system → GUI/Shell**.
+**Recommendation:** Tackle in order: **Live access from the host → VFS layer → Page cache → Networking → Security → Module system → Init system → GUI/Shell**.

@@ -1,9 +1,10 @@
 /*
- * test_frfs.c - the writable root filesystem (FrFS), end to end.
+ * test_rootfs.c - the writable root filesystem, end to end. It can be ext4 or FrFS, so
+ * these cases check what both of them do.
  *
  * Each case works under its own directory and removes it, which itself asserts
  * that nothing was left behind (rmdir refuses a non-empty directory). `make
- * test-runtime` then runs tools/fsck_frfs.py on the image, so a leaked block or
+ * test-runtime` then runs tools/fsck_image.py on the image, so a leaked block or
  * a wrong link count fails the run even when every case here passes.
  */
 #include "test_framework.h"
@@ -15,7 +16,8 @@
 #include <uapi/syscall.h>
 
 #define BLOCK      4096
-#define DIR        "/frfs_test"
+#define TOO_FAR    (1L << 50)          /* more than any filesystem here can store */
+#define DIR        "/rootfs_test"
 #define TYPE(mode) ((mode) & 0170000)
 
 static long call(long n, long a, long b, long c)
@@ -160,7 +162,7 @@ static int test_many_entries(void)
 /* 14 blocks: 12 direct ones and two behind the indirect block. */
 static int test_large_file(void)
 {
-    const char *path = "/frfs_large";
+    const char *path = "/rootfs_large";
     struct kstat st;
     int bad = 0;
     long fd = sc_open(path, O_CREAT | O_RDWR);
@@ -179,7 +181,8 @@ static int test_large_file(void)
     TEST_ASSERT_EQ(bad, 0, "every block reads back");
     TEST_ASSERT_EQ(sc_fstat(fd, &st), 0, "fstat");
     TEST_ASSERT_EQ((long)st.size, 14 * BLOCK, "size");
-    TEST_ASSERT_EQ((long)st.blocks, 15 * 8, "the indirect block is counted");
+    TEST_ASSERT(st.blocks >= 14 * 8 && st.blocks <= 15 * 8,
+                "storage of 14 blocks, and maybe one that says where they are");
 
     TEST_ASSERT_EQ(sc_truncate(path, 100), 0, "shrink");
     TEST_ASSERT_EQ(sc_fstat(fd, &st), 0, "fstat");
@@ -191,11 +194,12 @@ static int test_large_file(void)
     TEST_ASSERT(buf[99] == 'a' && buf[100] == 0 && buf[BLOCK - 1] == 0,
                 "old bytes do not come back after growing");
 
-    /* The largest offset is 1036 blocks; one byte there leaves holes. */
+    /* One byte far into the file leaves holes. This is the last one that FrFS can store. */
     TEST_ASSERT_EQ(sc_seek(fd, 1036L * BLOCK - 1), 1036L * BLOCK - 1, "seek");
     TEST_ASSERT_EQ(sc_write(fd, "z", 1), 1, "write the last byte");
-    TEST_ASSERT_EQ(sc_write(fd, "z", 1), -EFBIG, "write past the maximum");
-    TEST_ASSERT_EQ(sc_truncate(path, 1036L * BLOCK + 1), -EFBIG, "or truncate");
+    TEST_ASSERT_EQ(sc_seek(fd, TOO_FAR), TOO_FAR, "seek past the maximum");
+    TEST_ASSERT_EQ(sc_write(fd, "z", 1), -EFBIG, "write there");
+    TEST_ASSERT_EQ(sc_truncate(path, TOO_FAR), -EFBIG, "or truncate");
     TEST_ASSERT_EQ(sc_seek(fd, 500L * BLOCK), 500L * BLOCK, "seek to a hole");
     TEST_ASSERT_EQ(sc_read(fd, buf, sizeof(buf)), BLOCK, "read a hole");
     TEST_ASSERT(buf[0] == 0 && buf[BLOCK - 1] == 0, "a hole is zeroes");
@@ -209,23 +213,23 @@ static int test_unlink_while_open(void)
     struct kstat old, new;
     long fd;
 
-    TEST_ASSERT_EQ(put_file("/frfs_open", "old"), 0, "create");
-    fd = sc_open("/frfs_open", O_RDWR);
+    TEST_ASSERT_EQ(put_file("/rootfs_open", "old"), 0, "create");
+    fd = sc_open("/rootfs_open", O_RDWR);
     TEST_ASSERT(fd >= 0, "open");
-    TEST_ASSERT_EQ(sc_unlink("/frfs_open"), 0, "unlink");
-    TEST_ASSERT_EQ(sc_open("/frfs_open", O_RDONLY), -ENOENT, "the name is gone");
+    TEST_ASSERT_EQ(sc_unlink("/rootfs_open"), 0, "unlink");
+    TEST_ASSERT_EQ(sc_open("/rootfs_open", O_RDONLY), -ENOENT, "the name is gone");
     /* A new file must not be given the blocks or the inode still in use. */
-    TEST_ASSERT_EQ(put_file("/frfs_open", "new"), 0, "create the name again");
+    TEST_ASSERT_EQ(put_file("/rootfs_open", "new"), 0, "create the name again");
     TEST_ASSERT_EQ(sc_fstat(fd, &old), 0, "fstat");
-    TEST_ASSERT_EQ(sc_stat("/frfs_open", &new), 0, "stat");
+    TEST_ASSERT_EQ(sc_stat("/rootfs_open", &new), 0, "stat");
     TEST_ASSERT(old.ino != new.ino, "they are different files");
     TEST_ASSERT_EQ((int)old.nlink, 0, "the open one has no names");
     TEST_ASSERT_EQ(sc_read(fd, buf, sizeof(buf)), 3, "read the open one");
     TEST_ASSERT_EQ(memcmp(buf, "old", 3), 0, "its data is intact");
     TEST_ASSERT_EQ(sc_write(fd, "er", 2), 2, "and it can still be written");
     sc_close(fd);
-    TEST_ASSERT(holds("/frfs_open", "new"), "the new file is unaffected");
-    TEST_ASSERT_EQ(sc_unlink("/frfs_open"), 0, "unlink");
+    TEST_ASSERT(holds("/rootfs_open", "new"), "the new file is unaffected");
+    TEST_ASSERT_EQ(sc_unlink("/rootfs_open"), 0, "unlink");
     return TEST_PASS;
 }
 
@@ -314,24 +318,24 @@ static int test_append_and_attributes(void)
     struct kstat st;
     long fd, rd;
 
-    TEST_ASSERT_EQ(put_file("/frfs_log", "one"), 0, "create");
-    fd = sc_open("/frfs_log", O_WRONLY | O_APPEND);
+    TEST_ASSERT_EQ(put_file("/rootfs_log", "one"), 0, "create");
+    fd = sc_open("/rootfs_log", O_WRONLY | O_APPEND);
     TEST_ASSERT_EQ(sc_write(fd, "two", 3), 3, "append");
     TEST_ASSERT_EQ(sc_seek(fd, 0), 0, "seek");
     TEST_ASSERT_EQ(sc_write(fd, "three", 5), 5, "append ignores the offset");
     sc_close(fd);
-    TEST_ASSERT(holds("/frfs_log", "onetwothree"), "in order");
+    TEST_ASSERT(holds("/rootfs_log", "onetwothree"), "in order");
 
-    rd = sc_open("/frfs_log", O_RDONLY);
+    rd = sc_open("/rootfs_log", O_RDONLY);
     TEST_ASSERT_EQ(call(SYS_ftruncate, rd, 0, 0), -EINVAL, "needs a writable fd");
-    TEST_ASSERT_EQ(call(SYS_chmod, (long)"/frfs_log", 0600, 0), 0, "chmod");
-    TEST_ASSERT_EQ(call(SYS_chown, (long)"/frfs_log", 7, 8), 0, "chown");
+    TEST_ASSERT_EQ(call(SYS_chmod, (long)"/rootfs_log", 0600, 0), 0, "chmod");
+    TEST_ASSERT_EQ(call(SYS_chown, (long)"/rootfs_log", 7, 8), 0, "chown");
     TEST_ASSERT_EQ(sc_fstat(rd, &st), 0, "fstat");
     TEST_ASSERT_EQ((int)st.mode, 0100600, "mode");
     TEST_ASSERT(st.uid == 7 && st.gid == 8, "owner");
     TEST_ASSERT(st.mtime_sec > 1600000000, "a real modification time");
     sc_close(rd);
-    TEST_ASSERT_EQ(sc_unlink("/frfs_log"), 0, "unlink");
+    TEST_ASSERT_EQ(sc_unlink("/rootfs_log"), 0, "unlink");
     return TEST_PASS;
 }
 
@@ -345,7 +349,7 @@ static int test_path_edges(void)
     TEST_ASSERT_EQ((long)up.ino, (long)root.ino, "so .. stays there");
     TEST_ASSERT_EQ(sc_stat("/tmp/../bin/hello", &up), 0, ".. leaves a mount");
     TEST_ASSERT_EQ(sc_stat("/bin/hello/x", &up), -ENOTDIR, "through a file");
-    TEST_ASSERT_EQ(sc_open("/frfs_none/", O_CREAT | O_WRONLY), -EISDIR,
+    TEST_ASSERT_EQ(sc_open("/rootfs_none/", O_CREAT | O_WRONLY), -EISDIR,
                    "a file name cannot end in a slash");
 
     /* A removed working directory stays usable but takes no new entries. */
@@ -364,8 +368,8 @@ static int test_sync(void)
     long fd, tmp;
     int p[2];
 
-    TEST_ASSERT_EQ(put_file("/frfs_sync", "x"), 0, "create");
-    fd = sc_open("/frfs_sync", O_RDONLY);
+    TEST_ASSERT_EQ(put_file("/rootfs_sync", "x"), 0, "create");
+    fd = sc_open("/rootfs_sync", O_RDONLY);
     TEST_ASSERT_EQ(fsync((int)fd), 0, "fsync, even through a read-only fd");
     TEST_ASSERT_EQ(fdatasync((int)fd), 0, "fdatasync");
     sc_close(fd);
@@ -373,16 +377,16 @@ static int test_sync(void)
     fd = sc_open("/", O_RDONLY | O_DIRECTORY);
     TEST_ASSERT_EQ(call(SYS_fsync, fd, 0, 0), 0, "a directory");
     sc_close(fd);
-    tmp = sc_open("/tmp/frfs_sync", O_CREAT | O_WRONLY);
+    tmp = sc_open("/tmp/rootfs_sync", O_CREAT | O_WRONLY);
     TEST_ASSERT_EQ(call(SYS_fsync, tmp, 0, 0), 0, "a ramfs file");
     sc_close(tmp);
-    TEST_ASSERT_EQ(sc_unlink("/tmp/frfs_sync"), 0, "unlink");
+    TEST_ASSERT_EQ(sc_unlink("/tmp/rootfs_sync"), 0, "unlink");
     TEST_ASSERT_EQ(pipe(p), 0, "pipe");
     TEST_ASSERT_EQ(call(SYS_fsync, p[1], 0, 0), -EINVAL, "a pipe has no storage");
     close(p[0]);
     close(p[1]);
     TEST_ASSERT_EQ(call(SYS_sync, 0, 0, 0), 0, "sync");
-    TEST_ASSERT_EQ(sc_unlink("/frfs_sync"), 0, "unlink");
+    TEST_ASSERT_EQ(sc_unlink("/rootfs_sync"), 0, "unlink");
     return TEST_PASS;
 }
 
@@ -437,19 +441,19 @@ static int test_concurrent_writers(void)
     return TEST_PASS;
 }
 
-struct test_suite test_frfs = {
-    .name = "Root Filesystem (FrFS)",
+struct test_suite test_rootfs = {
+    .name = "Root Filesystem",
     .cases = (struct test_case[]) {
-        { "frfs_directories", test_directories, false },
-        { "frfs_many_entries", test_many_entries, false },
-        { "frfs_large_file", test_large_file, false },
-        { "frfs_unlink_while_open", test_unlink_while_open, false },
-        { "frfs_rename", test_rename, false },
-        { "frfs_links", test_links, false },
-        { "frfs_append_and_attributes", test_append_and_attributes, false },
-        { "frfs_path_edges", test_path_edges, false },
-        { "frfs_sync", test_sync, false },
-        { "frfs_concurrent_writers", test_concurrent_writers, false },
+        { "rootfs_directories", test_directories, false },
+        { "rootfs_many_entries", test_many_entries, false },
+        { "rootfs_large_file", test_large_file, false },
+        { "rootfs_unlink_while_open", test_unlink_while_open, false },
+        { "rootfs_rename", test_rename, false },
+        { "rootfs_links", test_links, false },
+        { "rootfs_append_and_attributes", test_append_and_attributes, false },
+        { "rootfs_path_edges", test_path_edges, false },
+        { "rootfs_sync", test_sync, false },
+        { "rootfs_concurrent_writers", test_concurrent_writers, false },
     },
     .num_cases = 10,
 };

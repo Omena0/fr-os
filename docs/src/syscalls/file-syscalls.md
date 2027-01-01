@@ -113,7 +113,7 @@ the file `dirfd`, which is how `futimens` works.
 | `FALLOC_FL_ZERO_RANGE` | Zero the range and reserve storage for it. Can be combined with `FALLOC_FL_KEEP_SIZE` |
 | `FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE` | Zero the range and give back every whole block in it |
 
-Other modes fail with `EOPNOTSUPP`. New storage always reads as zero. On FrFS, a write to
+Other modes fail with `EOPNOTSUPP`. New storage always reads as zero. On ext4 and FrFS, a write to
 reserved storage cannot fail with `ENOSPC`. A ramfs file is a single buffer, so a hole
 there is zeroed but its memory stays in use.
 

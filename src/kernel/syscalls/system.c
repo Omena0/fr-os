@@ -7,6 +7,7 @@
 #include <ktime.h>
 #include <syscall.h>
 #include <version.h>
+#include <vfs.h>
 #include "syscalls.h"
 
 long sc_uname(struct syscall_regs *r)
@@ -50,9 +51,11 @@ long sc_shutdown(struct syscall_regs *r)
 
     switch (fn) {
     case 0: /* Shutdown: pulse the reset register; QEMU exits with -no-reboot. */
+        vfs_stop();
         outb(0xCF9, 0x06);
         break;
     case 1: /* Halt: HLT loop forever. */
+        vfs_stop();
         for (;;)
             __asm__ __volatile__("hlt" ::: "memory");
         break;

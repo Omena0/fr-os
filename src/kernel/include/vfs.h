@@ -155,6 +155,15 @@ struct vfs_mount {
     struct list_head mnt_global;       /* on the global mount list */
 };
 
+/* Optional operations of a mounted filesystem, called under vfs_lock(). */
+struct super_ops {
+    /* Write what has changed. This is called every few seconds. */
+    int (*writeback)(struct vfs_super *sb);
+    /* The machine is about to be turned off: write everything, and leave nothing to
+     * recover or check. The filesystem is read-only afterwards. */
+    int (*stop)(struct vfs_super *sb);
+};
+
 struct vfs_super {
     u32 s_magic;
     u32 s_flags;          /* VFS_RDONLY */
@@ -163,19 +172,22 @@ struct vfs_super {
     struct list_head s_inodes;
     void *s_private;      /* driver-private superblock state */
     const char *s_name;
+    const struct super_ops *s_ops;      /* NULL without any */
 };
 
 /* Driver registration. */
 struct fs_type {
     const char *name;
-    /* Build a superblock for `devname` ("" for RAM drivers) and hang its
-     * root dentry off *mount. Returns 0 or -errno. */
+    /* Build a superblock for `devname` ("" for the first device that has this
+     * filesystem, or for RAM drivers) and hang its root dentry off *mount. Returns 0
+     * or -errno, which is -ENODEV if there is no such device. */
     int (*mount)(struct fs_type *fs, const char *devname,
                  struct vfs_mount **mount);
     struct list_head list;
 };
 
 /* Called early in main(); registers a filesystem driver. */
+void vfs_init_ext4(void);
 void vfs_init_frfs(void);
 void vfs_init_ramfs(void);
 
@@ -186,7 +198,7 @@ struct vfs_mount *vfs_root_mount(void);
 int vfs_register_type(struct fs_type *fs);
 int vfs_mount(const char *fstype, const char *devname, const char *target,
               u32 flags);
-int vfs_mount_root(void);   /* FrFS at /, RAM fs at /tmp, devices at /dev */
+int vfs_mount_root(void);   /* a disk at /, RAM fs at /tmp, devices at /dev */
 bool vfs_mounted(void);
 
 /* Nests on the owning CPU. Not for interrupt handlers. */
@@ -238,6 +250,8 @@ int vfs_link(const char *oldpath, const char *newpath);
 int vfs_readlink(const char *path, char *buf, size_t size);
 int vfs_fsync_inode(struct vfs_inode *in);
 void vfs_sync(void);
+void vfs_stop(void);            /* before the machine is turned off */
+void vfs_start_writeback(void);  /* once there are tasks */
 int vfs_truncate_inode(struct vfs_inode *in, u64 size);
 int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len);
 int vfs_truncate_path(const char *path, u64 size);

@@ -124,7 +124,7 @@ static int test_set_times_errors(void)
     TEST_ASSERT_EQ(err(futimens(fd, bad)), EINVAL, "nanoseconds out of range");
     bad[0] = (struct timespec){ -1, 0 };
     TEST_ASSERT_EQ(err(futimens(fd, bad)), EINVAL, "a time before 1970");
-    bad[0] = (struct timespec){ 1L << 40, 0 };
+    bad[0] = (struct timespec){ 1L << 50, 0 };
     TEST_ASSERT_EQ(err(futimens(fd, bad)), EINVAL, "one that cannot be stored");
     TEST_ASSERT_EQ(err(futimens(-1, ok)), EBADF, "a bad descriptor");
     TEST_ASSERT_EQ(err(futimens(fd, bad_pointer)), EFAULT, "a bad pointer");
@@ -249,25 +249,27 @@ static int test_fallocate_modes(void)
     return TEST_PASS;
 }
 
-/* st_blocks on FrFS, where blocks come and go one at a time. */
+/* st_blocks on the disk, where blocks come and go one at a time. */
 static int test_fallocate_storage(void)
 {
     struct stat st;
     int fd = create("/data_test", 0, 0);
+    long extra;                 /* FrFS has a block that says where the others are */
 
     TEST_ASSERT(fd >= 0, "create");
     TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 14 * BLOCK), 0, "reserve");
     TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
-    TEST_ASSERT_EQ((long)st.st_blocks, 15 * 8, "14 blocks and the indirect one");
+    extra = (long)st.st_blocks - 14 * 8;
+    TEST_ASSERT(extra == 0 || extra == 8, "14 blocks");
     TEST_ASSERT_EQ((long)st.st_size, 0, "of an empty file");
     TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
                              11 * BLOCK, 2 * BLOCK), 0, "punch on both sides");
     TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
-    TEST_ASSERT_EQ((long)st.st_blocks, 13 * 8, "two blocks are free again");
+    TEST_ASSERT_EQ((long)st.st_blocks, 12 * 8 + extra, "two blocks are free again");
     TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
                              BLOCK + 1, BLOCK), 0, "parts of two blocks");
     TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
-    TEST_ASSERT_EQ((long)st.st_blocks, 13 * 8, "free none");
+    TEST_ASSERT_EQ((long)st.st_blocks, 12 * 8 + extra, "free none");
     TEST_ASSERT_EQ(ftruncate(fd, 0), 0, "truncate to the size it has");
     TEST_ASSERT_EQ(posix_fallocate(fd, 0, 1), 0, "posix_fallocate");
     TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
@@ -297,14 +299,14 @@ static int test_fallocate_errors(void)
         TEST_ASSERT_EQ(err(fallocate(fd, 0, -1, 1)), EINVAL, "offset");
         TEST_ASSERT_EQ(err(fallocate(fd, 0, 0, 0)), EINVAL, "length");
         TEST_ASSERT_EQ(err(fallocate(fd, 0, INT64_MAX, 1)), EFBIG, "overflow");
-        TEST_ASSERT_EQ(err(fallocate(fd, 0, 1L << 40, 1)), EFBIG, "too large");
-        TEST_ASSERT_EQ(err(pwrite(fd, "x", 1, 1L << 40)), EFBIG, "or a write");
+        TEST_ASSERT_EQ(err(fallocate(fd, 0, 1L << 50, 1)), EFBIG, "too large");
+        TEST_ASSERT_EQ(err(pwrite(fd, "x", 1, 1L << 50)), EFBIG, "or a write");
         TEST_ASSERT_EQ(err(fallocate(fd, 0x40, 0, 1)), EOPNOTSUPP, "mode");
         TEST_ASSERT_EQ(err(fallocate(fd, FALLOC_FL_PUNCH_HOLE, 0, 1)), EOPNOTSUPP,
                        "a hole that changes the size");
         TEST_ASSERT_EQ(err(fallocate(rd, 0, 0, 1)), EBADF, "a read-only fd");
         TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-                                 1L << 40, 1), 0, "a hole past the end is there");
+                                 1L << 50, 1), 0, "a hole past the end is there");
         TEST_ASSERT(filled(fd, 0, BLOCK, 'a'), "nothing changed");
         close(fd);
         close(rd);

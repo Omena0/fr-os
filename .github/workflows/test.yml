@@ -20,6 +20,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            e2fsprogs \
             nasm \
             qemu-system-x86 \
             python3 \
@@ -34,3 +35,19 @@ jobs:
           # The runners have no /dev/kvm, and the boot test would be skipped.
           BOOT_SMOKE_ALLOW_TCG: "1"
         run: make check
+
+  # Side by side with the other job, and smaller than the default, because the runners
+  # have to emulate.
+  fs-stress:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential e2fsprogs nasm python3 qemu-system-x86
+
+      - name: Put ext4 under stress
+        run: make -j4 fs-stress FS_STRESS_ARGS="--jobs 4 --operations 1000 --kills 2 --powers 1"

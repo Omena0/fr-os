@@ -39,7 +39,7 @@ images. See [Versions and Releases](docs/src/build/releases.md).
 2. Build your program, target either `fr-os` if supported by your language
 or with flags to disable C stdlib. Link with src/stdlib/include. You can use build/libc.a.
 3. Copy your executable to `filesystem/bin/`
-4. Update `fs.img` with `py tools/mkfs.py filesystem --out build/fs.img --size-mb 64`
+4. Update `fs.img` with `make` (this needs `e2fsprogs`; `make FS_TYPE=frfs` does not)
 5. Run the OS: `./run.sh`
 
 ### Frscript

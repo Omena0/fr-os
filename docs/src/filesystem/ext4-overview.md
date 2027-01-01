@@ -2,33 +2,50 @@
 
 ## Design
 
-The OS implements a feature-complete subset of the ext4 filesystem. ext4 is used as the primary on-disk filesystem for the root partition and all data volumes.
+ext4 is the filesystem of the root partition and of all data volumes. The driver is in
+`src/kernel/fs/ext4/`, reads and writes volumes that `mkfs.ext4` makes with its default
+options, and leaves them in a state that Linux and `e2fsck` accept.
+
+| File | Subject |
+|---|---|
+| `disk.h` | The structures on the disk |
+| `super.c` | Mounting, and stopping before the machine is turned off |
+| `journal.c` | Transactions, the log and its recovery. See [ext4-journaling.md](ext4-journaling.md) |
+| `alloc.c` | Block groups: which blocks and inodes are in use |
+| `inode.c` | Inodes in memory and on the disk, and files that have to be deleted after a crash |
+| `extents.c` | Where the blocks of a file are. See [ext4-extents.md](ext4-extents.md) |
+| `file.c` | Reading, writing, truncating and `fallocate` |
+| `dir.c`, `htree.c` | Directories, and the hash tree of large ones |
+
+All blocks go through the cache in `src/kernel/fs/buffer.c`, which takes at most 1/16 of
+the memory and writes neighbouring blocks with one request.
 
 ## Supported Features
 
 | Feature | Status | Notes |
 |---|---|---|
-| Journaling (metadata) | Full | Journal-based crash recovery |
-| Extents | Full | Replaces legacy indirect blocks |
-| HTree (large directories) | Full | B-tree directory indexing |
-| Large files (> 2 GB) | Full | 64-bit file sizes |
-| Extended attributes | Partial | In-inode xattrs; separate xattr block |
-| Inline data | Planned | Small files still use a data block |
-| Sparse files | Full | Holes supported via extent tree |
-| Timestamps (nanosecond) | Full | |
-| `dir_index` (HTree) | Full | |
-| `64bit` feature flag | Full | Required for large volumes |
-| `flex_bg` | Full | Flexible block groups |
-| `has_journal` | Full | |
-| Encryption (`encrypt`) | Not implemented | Future milestone |
-| Checksums (`metadata_csum`) | Partial | Superblock and group descriptor checksums only |
+| Journal (`has_journal`) | Yes | Metadata, in the order of `data=ordered`. Volumes without a journal work too |
+| Extents (`extent`) | Yes | Needed. A file with the older indirect blocks cannot be read: `EOPNOTSUPP` |
+| Holes and unwritten extents | Yes | `fallocate` reserves storage without writing zeroes |
+| Hash trees (`dir_index`, `dir_nlink`) | Yes | Two levels, also splitting and making new trees |
+| Checksums (`metadata_csum`, `uninit_bg`) | Yes | Checked when read, for all metadata and the journal. CRC32C with the SSE4.2 instruction where there is one |
+| Large files and volumes (`64bit`, `huge_file`, `large_file`) | Yes | |
+| `flex_bg`, `sparse_super`, `extra_isize` | Yes | |
+| `orphan_file` | Recovery | Files listed there are deleted at mount; new ones go on the older list |
+| Times with nanoseconds | Yes | Needs inodes of more than 128 bytes |
+| Extended attributes | Kept | They are not lost or leaked, but there are no system calls for them yet |
+| Delayed allocation | No | A block is chosen when it is written |
+| `inline_data`, `encrypt`, `casefold`, `bigalloc`, `meta_bg` | No | Such a volume is not mounted |
+
+A feature that is unknown but allows reading makes the mount read-only. So does a volume
+that is marked as having errors, and the driver marks one itself when it finds a
+contradiction. A read-only disk whose journal needs recovery is not mounted.
 
 ## On-Disk Layout
 
 ```
-Block 0:           Boot sector (unused for ext4)
-Block 1:           Superblock (1024-byte offset, 1 KB)
-Block 2:           Group descriptor table
+Block 0:           Boot sector (unused), and the superblock at byte 1024
+Block 1:           Group descriptor table
 Block groups:
   Each group contains:
     - Group descriptor (in the descriptor table)
@@ -42,8 +59,8 @@ The superblock is the authoritative source for filesystem parameters: block size
 
 ## Block and Inode Sizes
 
-- Block size: 4 KB (default; configurable at mkfs time as 1 KB, 2 KB, 4 KB).
-- Inode size: 256 bytes (ext4 standard; allows inline xattrs in the extra space).
+- Block size: 1, 2 or 4 KiB, which `mkfs.ext4 -b` chooses. The build uses 4 KiB.
+- Inode size: 128 bytes or more; 256 is the default.
 
 ## Inode Structure
 
@@ -64,22 +81,16 @@ struct ext4_inode {
 };
 ```
 
-## Registration with VFS
+## Images and Checks
 
-ext4 registers as a filesystem type with VFS:
-
-```c
-static struct filesystem_type ext4_fs_type = {
-    .name = "ext4",
-    .ops  = &ext4_fs_ops,
-};
-
-void ext4_init(void) {
-    vfs_register_filesystem(&ext4_fs_type);
-}
-```
-
-`ext4_fs_ops.mount()` reads the superblock, validates the magic number (`0xEF53`), and initializes the in-memory superblock representation.
+- `tools/mkext4.py` packs a directory into a volume with `mkfs.ext4` and `debugfs`, which
+  are in the package `e2fsprogs`. `make` uses it for `build/fs.img`. With
+  `make FS_TYPE=frfs` the root filesystem is FrFS, which needs neither.
+- `tools/fsck_image.py` checks a volume with `e2fsck`, after replaying its journal.
+- `make fs-stress` runs random operations on volumes of several layouts and compares them
+  with a model. It also kills the machine and simulates power failures, and then checks
+  the volume, and that data is there for which `fsync` has returned. See
+  `tests/fs_stress.py`, whose options go in `FS_STRESS_ARGS`.
 
 ## Related Documents
 

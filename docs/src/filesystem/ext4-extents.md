@@ -33,7 +33,8 @@ Inode i_block:
 - If `eh_depth == 0`: the inode directly contains extent leaves (actual file→block mappings). This is the common case for small and medium files.
 - If `eh_depth > 0`: the inode contains index nodes (`ext4_extent_idx`) pointing to child tree nodes (loaded from disk blocks).
 
-Maximum depth: 4 levels. Supports files up to 2^48 blocks × 4 KB = 1 EB (exabyte).
+Maximum depth: 5 levels. A file has at most 2^32 blocks, which are 16 TiB with blocks of
+4 KiB.
 
 ## Extent Operations
 
@@ -77,6 +78,13 @@ Logical blocks:  0–99  [extent 1: phys 5000–5099]
 
 read(offset=400KB): returns 4 KB of zeroes, no disk access
 ```
+
+## Unwritten Extents
+
+A length above 32768 means that the storage is reserved and not written: the extent has
+`ee_len - 32768` blocks, and they read as zeroes. `fallocate` makes these. A write turns the
+part it covers into an ordinary extent, which can split one into three. The tree may need
+new blocks for that on a full volume, so 2 % of the blocks are kept for it.
 
 ## Related Documents
 

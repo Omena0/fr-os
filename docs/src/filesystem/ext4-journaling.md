@@ -8,26 +8,38 @@ With journaling, all metadata changes are written to a sequential journal first.
 
 ## Journal Location
 
-The journal is stored in a dedicated inode (inode 8 by convention) on the filesystem. The journal occupies a contiguous region of blocks (default: 128 MB).
+The journal is a file, inode 8 by convention. `mkfs.ext4` chooses its size from that of
+the volume: 4 MiB for the root image of 64 MiB. A journal on a device of its own is not
+supported.
 
-## Journal Modes
+## Order of Writes
 
-| Mode | What is journaled | Performance | Data safety |
-|---|---|---|---|
-| `data=journal` | All metadata + data | Slowest | Highest |
-| `data=ordered` (default) | Metadata only; data written before metadata | Good | High |
-| `data=writeback` | Metadata only; data order not enforced | Fastest | Lower |
+Only metadata goes through the journal, as with `data=ordered` in Linux: the data of a file
+is written before the transaction that makes it part of the file. So after a crash a file
+never has the old contents of blocks that belonged to another one. `data=journal` and
+`data=writeback` do not exist here.
 
-Default mode: `data=ordered`. Data blocks are written to disk before the metadata commit, ensuring that committed metadata always points to valid data.
+A block that is freed is not used again before the commit, because until then a crash
+brings the file back that it was part of.
 
-## Journal Transaction Model
+## Transactions
 
-Changes to filesystem metadata are grouped into **transactions**. A transaction is:
+There is one running transaction, which collects the changes of all operations.
 
-1. **Started**: A handle is obtained (`jbd2_journal_start`).
-2. **Operations**: Metadata blocks are modified in memory. Each modified block is tagged as part of the transaction.
-3. **Committed**: The transaction is submitted (`jbd2_journal_commit`). The journal writes a **commit block** followed by all dirty metadata blocks in a single sequential write.
-4. **Checkpointed**: After the metadata blocks are written to their final on-disk locations, the journal space is marked free.
+1. An operation begins with `ext4_begin`. If the largest one (`EXT4_OP_BLOCKS`) might not fit
+   into the transaction, that is committed first. Something that can change any number of
+   blocks, such as deleting a large file, is done in several operations.
+2. Each block of metadata is announced with `ext4_dirty`. It stays in memory and does not go
+   to its place yet.
+3. `ext4_commit` writes the file data, then the changed blocks to the log, and then the
+   commit block. This happens every 5 seconds, for `fsync` and `sync`, and when the
+   transaction is full. An operation is never cut in two.
+4. A checkpoint writes the blocks to their places, when the log is nearly full or the system
+   stops. Then the log starts again at its first block. It is not used as a ring, which
+   is simpler and which other implementations can replay all the same.
+
+Metadata that is freed and then used for file data gets a revoke record, so that recovery
+does not write the old contents over the data.
 
 ## Journal Data Structures
 
@@ -51,24 +63,25 @@ struct journal_superblock {
 
 ## Recovery
 
-On mount, if the filesystem was not cleanly unmounted (the superblock's `s_state` flag is not clean):
+The superblock has the flag `needs_recovery` while the volume is mounted for writing.
+Shutting down with `SYS_shutdown` clears it. If it is set at mount:
 
-1. Read the journal superblock.
-2. Scan from `journal.start` for valid transactions (valid magic + matching sequence).
-3. Replay each committed transaction: write the journaled metadata blocks to their final locations.
-4. Mark the journal clean.
-5. Mount proceeds normally.
+1. Look for transactions from `start` on. Each has to have the right sequence number,
+   a commit block, and right checksums. The first that does not ends the search.
+2. Collect the revoke records.
+3. Write the blocks of each transaction to their places, unless they are revoked later.
+4. Mark the log as empty, and read the volume again.
+5. Delete the files that were open without a name, and finish truncations.
 
-Recovery is O(journal size), not O(filesystem size).
+This takes time in proportion to the journal, not to the volume.
 
-## Barrier Writes
+## Flushing
 
-To ensure write ordering guarantees (prevent reordering by device firmware), the journal uses **write barriers** (cache flush commands) between:
+A disk may reorder writes until it is flushed. The journal flushes:
 
-1. Data writes and the journal commit.
-2. The journal commit and the checkpoint writes.
-
-On QEMU with virtio-blk, barriers are handled by the virtio driver's flush command.
+1. before the commit block, so that it never describes blocks that are not there,
+2. after it, so that `fsync` can return,
+3. after a checkpoint, before the log is used again.
 
 ## Related Documents
 

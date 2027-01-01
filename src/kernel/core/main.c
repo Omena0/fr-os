@@ -435,11 +435,11 @@ void kmain(uint64_t bootinfo_phys)
     ata_init();
 
     /*
-     * The filesystem drivers and the mount tree: frfs is the root at /, ramfs the
-     * scratch space at /tmp and devfs has the devices at /dev. The
-     * disks above must already be there because the frfs driver looks for a volume
-     * on them.
+     * The filesystem drivers and the mount tree: a disk is the root at /, ramfs the
+     * scratch space at /tmp and devfs has the devices at /dev. The disks above must
+     * already be there, because ext4 and frfs look for a volume on them.
      */
+    vfs_init_ext4();
     vfs_init_frfs();
     vfs_init_ramfs();
     vfs_init_devfs();
@@ -477,6 +477,8 @@ void kmain(uint64_t bootinfo_phys)
     struct task *init = process_create_init();
     if (!init)
         panic("could not create the init process; there is nothing to run");
+
+    vfs_start_writeback();
 
     kprintf("init: pid %u loaded, entering the scheduler\n", init->pid);
 
