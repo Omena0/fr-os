@@ -22,8 +22,6 @@
 
 KLOG_SUBSYSTEM("module");
 
-#define MODULE_DIRECTORY "/lib/modules"
-
 /* A module that is being loaded, and the one that needs it. */
 struct pending {
     const char *name;

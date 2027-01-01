@@ -84,31 +84,37 @@ u8 pci_read8(const struct pci_device *dev, unsigned reg)
 {
     return (u8)config_read(dev, reg, 1);
 }
+EXPORT_SYMBOL(pci_read8);
 
 u16 pci_read16(const struct pci_device *dev, unsigned reg)
 {
     return (u16)config_read(dev, reg, 2);
 }
+EXPORT_SYMBOL(pci_read16);
 
 u32 pci_read32(const struct pci_device *dev, unsigned reg)
 {
     return config_read(dev, reg, 4);
 }
+EXPORT_SYMBOL(pci_read32);
 
 void pci_write8(const struct pci_device *dev, unsigned reg, u8 value)
 {
     config_write(dev, reg, 1, value);
 }
+EXPORT_SYMBOL(pci_write8);
 
 void pci_write16(const struct pci_device *dev, unsigned reg, u16 value)
 {
     config_write(dev, reg, 2, value);
 }
+EXPORT_SYMBOL(pci_write16);
 
 void pci_write32(const struct pci_device *dev, unsigned reg, u32 value)
 {
     config_write(dev, reg, 4, value);
 }
+EXPORT_SYMBOL(pci_write32);
 
 unsigned pci_find_capability(const struct pci_device *dev, u8 id, unsigned after)
 {
@@ -125,6 +131,7 @@ unsigned pci_find_capability(const struct pci_device *dev, u8 id, unsigned after
     }
     return 0;
 }
+EXPORT_SYMBOL(pci_find_capability);
 
 /* ------------------------------------------------- devices ------------------ */
 
@@ -133,6 +140,7 @@ void pci_enable(const struct pci_device *dev)
     pci_write16(dev, PCI_COMMAND, pci_read16(dev, PCI_COMMAND) | PCI_COMMAND_IO |
                                   PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
 }
+EXPORT_SYMBOL(pci_enable);
 
 volatile void *pci_map_bar(const struct pci_device *dev, unsigned bar, u64 offset,
                            size_t size)
@@ -146,6 +154,7 @@ volatile void *pci_map_bar(const struct pci_device *dev, unsigned bar, u64 offse
         return NULL;
     return mmio_map(b->base + offset, size);
 }
+EXPORT_SYMBOL(pci_map_bar);
 
 /* Write ones to a BAR and see which of them stay: those are the address bits. */
 static u32 bar_probe(const struct pci_device *dev, unsigned reg, u32 *value)
@@ -296,4 +305,28 @@ void pci_register_driver(const struct pci_driver *drv)
             klog(KLOG_WARN, "%02x:%02x.%u: %s failed with error %d", dev->bus,
                  dev->slot, dev->func, drv->name, -rc);
     }
+}
+EXPORT_SYMBOL(pci_register_driver);
+
+void pci_unregister_driver(const struct pci_driver *drv)
+{
+    struct pci_device *dev;
+
+    list_for_each_entry(dev, &devices, list)
+        if (dev->driver == drv) {
+            drv->remove(dev);
+            dev->driver = NULL;
+            dev->driver_data = NULL;
+        }
+}
+EXPORT_SYMBOL(pci_unregister_driver);
+
+bool pci_has_free_device(const struct pci_id *id)
+{
+    struct pci_device *dev;
+
+    list_for_each_entry(dev, &devices, list)
+        if (!dev->driver && id_matches(id, dev))
+            return true;
+    return false;
 }

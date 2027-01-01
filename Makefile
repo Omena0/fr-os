@@ -279,8 +279,13 @@ $(BUILD)/gfx_sound_test.elf: $(GFX_TEST_SRC) $(LIBC_OBJ) $(BUILD)/libc.a \
 INITRD_PROGRAMS := init hello
 
 INITRD_MODULE_FILES := $(INITRD_MODULES:%=$(FS_DIR)/lib/modules/%.ko)
-INITRD_MODULE_ARGS := $(foreach m,$(INITRD_MODULES),--program $m.ko=$(FS_DIR)/lib/modules/$m.ko)
-$(INITRD): $(INIT_ELF) $(USERSPACE_ELVES) $(INITRD_MODULE_FILES) tools/initrd.py
+INITRD_MODULE_ARGS := $(foreach m,$(INITRD_MODULES),--program $m.ko=$(FS_DIR)/lib/modules/$m.ko) \
+	--program modules.pci=$(BUILD)/initrd-modules.pci
+# Which devices the modules are for, see src/kernel/module/devices.c.
+$(BUILD)/initrd-modules.pci: $(INITRD_MODULE_FILES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
+	python3 tools/modules_index.py $@ $(INITRD_MODULE_FILES)
+
+$(INITRD): $(INIT_ELF) $(USERSPACE_ELVES) $(INITRD_MODULE_FILES) $(BUILD)/initrd-modules.pci tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ \
 		$(foreach p,$(INITRD_PROGRAMS),--program $(p)=$(BUILD)/$(p).elf) \
@@ -422,6 +427,10 @@ $(MODULES_CHECKED): $(BUILD)/kernel.elf $(FS_MODULES) tools/check_modules.py
 	python3 tools/check_modules.py $(BUILD)/kernel.elf $(FS_MODULES)
 	@touch $@
 
+MODULES_INDEX := $(FS_DIR)/lib/modules/modules.pci
+$(MODULES_INDEX): $(FS_MODULES) tools/modules_index.py $(BUILD_INPUTS_STAMP)
+	python3 tools/modules_index.py $@ $(FS_MODULES)
+
 $(FS_DIR)/bin/%: $(BUILD)/%.elf
 	@mkdir -p $(dir $@)
 	cp -f $< $@
@@ -442,7 +451,7 @@ $(FS_TYPE_STAMP): FORCE
 	@mkdir -p $(dir $@)
 	@if [ "$$(cat $@ 2>/dev/null)" != "$(FS_TYPE)" ]; then echo "$(FS_TYPE)" > $@; fi
 
-$(FS_IMAGE): $(FS_BIN) $(MODULES_CHECKED) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py
+$(FS_IMAGE): $(FS_BIN) $(MODULES_CHECKED) $(MODULES_INDEX) $(FS_SOURCES) $(FS_TYPE_STAMP) tools/mkfs.py tools/mkext4.py
 	@mkdir -p $(dir $@)
 	$(FS_PACK) $@
 
@@ -509,7 +518,7 @@ boot-smoke: $(DISK) $(FS_IMAGE)
 # Types at the shell prompt: ^C, ^Z, jobs, fg, bg and &. Runs under
 # emulation where there is no KVM, and skips only when there is no QEMU.
 .PHONY: shell-smoke
-shell-smoke: $(DISK) $(FS_BIN) $(MODULES_CHECKED) $(FS_SOURCES) tools/mkfs.py
+shell-smoke: $(DISK) $(FS_BIN) $(MODULES_CHECKED) $(MODULES_INDEX) $(FS_SOURCES) tools/mkfs.py
 	@$(FS_PACK_frfs) $(BUILD)/fs-shell.img
 	@FS_BUS=$${FS_BUS:-ide} FS_IMAGE=$(BUILD)/fs-shell.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_smoke.py $(DISK) || [ $$? -eq 77 ]
 	@python3 tools/fsck_image.py $(BUILD)/fs-shell.img
@@ -606,7 +615,7 @@ build/test-runner: $(TEST_MODULES) $(RUNTIME_TESTS) $(INIT_ELF) $(HELLO_ELF) $(B
 		$(RUNTIME_TESTS) $(BUILD)/libc.a
 	strip --strip-all --strip-debug $@
 
-$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) $(INITRD_MODULE_FILES) tools/initrd.py
+$(BUILD)/initrd-runtime.img: $(INIT_ELF) build/test-runner $(HELLO_ELF) $(TEST_MODULES) $(INITRD_MODULE_FILES) $(BUILD)/initrd-modules.pci tools/initrd.py
 	@mkdir -p $(dir $@)
 	python3 tools/initrd.py --out $@ --program init=$(INIT_ELF) \
 		--program runtime-tests=build/test-runner --program hello=$(HELLO_ELF) \

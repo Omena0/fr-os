@@ -7,6 +7,7 @@
 #ifndef PCI_H
 #define PCI_H
 
+#include <irq.h>
 #include <list.h>
 #include <types.h>
 
@@ -51,9 +52,13 @@ struct pci_bar {
 
 struct pci_driver;
 
+enum pci_irq_kind { PCI_IRQ_NONE, PCI_IRQ_LINE, PCI_IRQ_MSI, PCI_IRQ_MSIX };
+
 struct pci_device {
     u8 bus, slot, func;
     u8 irq_line;           /* of the PIC, as the firmware has set it up */
+    u8 irq_vector;         /* of its messages */
+    enum pci_irq_kind irq_kind;         /* how it interrupts now */
     u16 vendor, device;
     u16 subsystem_vendor, subsystem;
     u32 class_code;        /* class << 16 | subclass << 8 | interface */
@@ -78,10 +83,35 @@ struct pci_driver {
     const struct pci_id *ids;
     /* Take over the device. A negative errno leaves it for other drivers. */
     int (*probe)(struct pci_device *dev);
+    /* Stop the device and forget it. Not needed if the driver is never unregistered. */
+    void (*remove)(struct pci_device *dev);
 };
+
+/*
+ * In a module, after the list of its driver: load the module if there is such a device.
+ * tools/modules_index.py reads the lists.
+ */
+#ifdef MODULE
+#define MODULE_PCI_TABLE(list) \
+    extern __typeof__(list) __pci_ids __attribute__((alias(#list)))
+#else
+#define MODULE_PCI_TABLE(list) struct pci_id
+#endif
 
 /* Offer all devices without a driver to this one. `drv` has to stay valid. */
 void pci_register_driver(const struct pci_driver *drv);
+void pci_unregister_driver(const struct pci_driver *drv);
+
+/* Whether there is a device like this that has no driver. */
+bool pci_has_free_device(const struct pci_id *id);
+
+/*
+ * Call `fn` for each interrupt of the device, with a message if it can send one. With a
+ * line it is also called for other devices, so it has to ask its own. After pci_enable().
+ */
+int pci_irq_request(struct pci_device *dev, irq_fn fn, void *arg, const char *name);
+/* When this returns, `fn` will not be called any more. */
+void pci_irq_free(struct pci_device *dev, void *arg);
 
 /* Access to the configuration space. `reg` is aligned to the size of the access. */
 u8 pci_read8(const struct pci_device *dev, unsigned reg);

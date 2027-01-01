@@ -131,6 +131,12 @@ void initcalls_run(void);
 
 /* Load the modules in modules=a,b of the command line. */
 void modules_load_boot(void);
+#define MODULE_DIRECTORY "/lib/modules"
+
+/* The drivers of the devices that are there: those in the initrd, and after the root
+ * filesystem is mounted, all others. */
+void modules_load_early_devices(void);
+void modules_load_devices(void);
 
 /* Load a module from memory, with its parameters as in `a=1 b="x y"`. */
 int module_load(const void *image, size_t size, const char *params);

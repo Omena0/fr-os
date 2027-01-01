@@ -354,7 +354,9 @@ void kmain(uint64_t bootinfo_phys)
      */
     vfs_init();
     initcalls_run();
+    modules_load_early_devices();
     vfs_mount_root();
+    modules_load_devices();
     modules_load_boot();
     vfs_mount_shares();
 

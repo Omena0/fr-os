@@ -41,7 +41,15 @@ static int example_init(void)
 module_init(example_init);
 ```
 
-`module_init()` is all it takes to have a driver: the kernel runs every function that is named that way, after it has found the devices. The driver can also be a [module](../kernel/module-system.md).
+`module_init()` is all it takes to have a driver: the kernel runs every function that is named that way, after it has found the devices.
+
+The driver can also be a [module](../kernel/module-system.md). It then needs a `remove` function that stops the device, `pci_unregister_driver()` in its `module_exit()`, and after the list of devices
+
+```c
+MODULE_PCI_TABLE(ids);
+```
+
+which is enough for the kernel to load it when there is such a device. The build collects the lists of all modules in `/lib/modules/modules.pci`, and those of the modules in the initrd in a file there (`tools/modules_index.py`, `src/kernel/module/devices.c`).
 
 `probe` is called for every matching device that has no driver yet. It returns 0 to take
 the device, or a negative errno to leave it. In `probe`:
@@ -49,8 +57,9 @@ the device, or a negative errno to leave it. In `probe`:
 1. `pci_enable()` lets the device answer to its addresses and access memory.
 2. `pci_map_bar()` maps registers, uncached. Use `volatile` pointers for them. An I/O BAR
    is not mapped: `bars[n].base` is its first port.
-3. `pci_find_capability()` finds entries such as MSI-X in the configuration space.
-4. `pci_dev->driver_data` is for the driver.
+3. `pci_irq_request()` calls a function for each interrupt: see [interrupt-handling.md](../kernel/interrupt-handling.md). The device sends a message if it can, and uses its line if not. `pci_irq_free()` ends that.
+4. `pci_find_capability()` finds other entries in the configuration space.
+5. `pci_dev->driver_data` is for the driver.
 
 Memory for the device comes from `pmm_alloc_pages()`, which gives contiguous pages.
 `page_to_phys()` is the address for the device and `phys_to_virt()` the one for the
@@ -81,8 +90,7 @@ device stops answering, `virtio_reset()` is the only way to get them back.
 
 ## Not Implemented
 
-- Interrupts. Drivers poll. MSI and MSI-X need the local APIC, which the kernel does not
-  use yet. `irq_line` has the line of the PIC for a driver that can do with that.
+- More than one message (MSI, MSI-X) for a device.
 - The configuration space of PCI Express beyond the first 256 bytes. ACPI says where it
   is, and the kernel does not read ACPI. Reads there give all ones.
 - Addresses for devices that the firmware has left without any, and hotplug.
