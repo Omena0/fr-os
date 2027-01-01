@@ -51,6 +51,7 @@
 - Added `/dev/random`, `/dev/urandom`, `getrandom` and `getentropy`.
 - `rm` has `-r`, `-f`, `-i`, `-d` and `-v`. Without `-r` or `-d` it does not remove directories any more, and the new `rmdir` removes empty ones.
 - The libc has `nftw`, `fdopendir`, `execl`, `execlp` and `execle`, and the functions for `/etc/group`.
+- The kernel needs 700 KiB less memory.
 - Fixed the clock: on a busy host it sometimes was wrong by some percent, or only counted in steps of 10 ms, and it was several times too fast or slow on many processors of Intel. KVM now says what the frequency is, so that it does not have to be measured.
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
 - Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.

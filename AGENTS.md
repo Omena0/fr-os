@@ -278,7 +278,7 @@ the process, and stays as a zombie until the last thread is gone.
 
 **Image budget.** `KERNEL_MAX_BYTES = 0x1D0000` in `src/kernel/link.ld` is a
 link-time assert, not a guideline. Keep roughly 16 KiB of headroom. Do not add
-large static per-CPU arrays. A 1.27 MiB magazine array was once the cause.
+large static per-CPU arrays: allocate what a CPU needs when it is there.
 
 **Work that cannot wait here.** An interrupt handler gives it to a kernel thread with
 `worker.h`. All of USB runs in one such thread (`docs/src/drivers/usb.md`). A kernel thread

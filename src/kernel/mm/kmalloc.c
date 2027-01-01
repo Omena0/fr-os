@@ -30,11 +30,8 @@
  * Objects per cache per CPU.
  *
  * This is a batch size, not a correctness constraint: a magazine is a cache in
- * front of the slab lists, and any size works. It is also BSS multiplied by
- * MAX_CPUS * NUM_KCACHE, which is why it is 32 rather than 64: at 64 the array
- * was 1.27 MiB of untouched .bss, over two thirds of the kernel's 1.8 MiB
- * landing-zone budget, spent on 255 CPUs that do not exist on this machine.
- * Halving it buys 640 KiB of image headroom for a slightly higher refill rate.
+ * front of the slab lists, and any size works. All those of a CPU have to fit
+ * into a page.
  */
 #define KMALLOC_MAG_SIZE    32
 
@@ -90,6 +87,7 @@ STATIC_ASSERT(sizeof(struct kmalloc_slab) <= 40,
           "slab header must not grow past the 8-byte-aligned header before it");
 
 struct kmalloc_magazine {
+    spinlock_t lock;
     uint32_t count;
     void *objects[KMALLOC_MAG_SIZE];
 };
@@ -108,14 +106,17 @@ struct kmalloc_cache {
 static struct kmalloc_cache kcaches[NUM_KCACHE];
 
 /*
- * Magazines are indexed [cpu][cache] rather than hanging off struct percpu_data,
- * so this file does not need to reserve fixed space in a shared per-CPU
- * structure that other subsystems are also growing. At MAX_CPUS this is
- * NUM_KCACHE * KMALLOC_MAG_SIZE * 8 * MAX_CPUS bytes of BSS -- about 1.3 MiB,
- * all of it untouched until a CPU actually allocates from that class.
+ * The magazines of a CPU, in a page that it gets when it first needs them. The
+ * boot CPU has to have them from the start, and a CPU without memory for its own
+ * shares those. That only costs speed, because each magazine has a lock.
  */
-static struct kmalloc_magazine kmags[MAX_CPUS][NUM_KCACHE];
-static spinlock_t kmag_lock[MAX_CPUS][NUM_KCACHE];
+struct cpu_magazines {
+    struct kmalloc_magazine of[NUM_KCACHE];
+};
+STATIC_ASSERT(sizeof(struct cpu_magazines) <= PAGE_SIZE, "the magazines of a CPU fit into a page");
+
+static struct cpu_magazines boot_magazines;
+static struct cpu_magazines *cpu_magazines[MAX_CPUS] = { &boot_magazines };
 
 static u64 stat_allocs;
 static u64 stat_frees;
@@ -455,6 +456,37 @@ static int class_for(size_t size)
 
 /* ------------------------------------------------------------------ init ---- */
 
+static void magazines_init(struct cpu_magazines *m)
+{
+    for (size_t i = 0; i < NUM_KCACHE; i++) {
+        spinlock_init(&m->of[i].lock);
+        m->of[i].count = 0;
+    }
+}
+
+/* The magazine of this CPU for a class. */
+static struct kmalloc_magazine *magazine_of(int class)
+{
+    struct cpu_magazines **slot = &cpu_magazines[this_cpu_id()];
+    struct cpu_magazines *m = __atomic_load_n(slot, __ATOMIC_ACQUIRE), *expected = NULL;
+    struct page *page;
+
+    if (m)
+        return &m->of[class];
+    page = pmm_alloc_page(GFP_ATOMIC);
+    if (!page)
+        return &boot_magazines.of[class];
+    m = phys_to_virt(page_to_phys(page));
+    magazines_init(m);
+    /* An interrupt may have done the same in the meantime. */
+    if (!__atomic_compare_exchange_n(slot, &expected, m, false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        pmm_free_pages(page, 0);
+        m = expected;
+    }
+    return &m->of[class];
+}
+
 void kmalloc_init(void)
 {
     for (size_t i = 0; i < NUM_KCACHE; i++) {
@@ -469,15 +501,7 @@ void kmalloc_init(void)
             panic("kmalloc: no slab order fits a %u-byte class", (unsigned)size);
     }
 
-    /*
-     * The magazines are BSS, so a zeroed spinlock is already an unlocked
-     * ticket lock, but they are initialised like the cache locks anyway: a
-     * lock that is usable by accident is a lock whose invariant nobody
-     * wrote down.
-     */
-    for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++)
-        for (size_t i = 0; i < NUM_KCACHE; i++)
-            spinlock_init(&kmag_lock[cpu][i]);
+    magazines_init(&boot_magazines);
 
     /*
      * Last, and only here. Until this assignment the caches are described
@@ -492,7 +516,6 @@ void *kmalloc(size_t size)
 {
     struct kmalloc_magazine *m;
     struct kmalloc_cache *c;
-    unsigned cpu;
     unsigned batch;
     unsigned n = 0;
     int idx;
@@ -516,13 +539,12 @@ void *kmalloc(size_t size)
         return vmalloc(size);
 
     c = &kcaches[idx];
-    cpu = this_cpu_id();
 
     /* Fast path: this CPU has a spare object. */
-    m = &kmags[cpu][idx];
-    flags = spinlock_irqsave(&kmag_lock[cpu][idx]);
+    m = magazine_of(idx);
+    flags = spinlock_irqsave(&m->lock);
     obj = mag_pop(m);
-    spinlock_unlock_irqrestore(&kmag_lock[cpu][idx], flags);
+    spinlock_unlock_irqrestore(&m->lock, flags);
     if (obj) {
         __atomic_fetch_add(&stat_allocs, 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&stat_bytes, c->size, __ATOMIC_RELAXED);
@@ -594,7 +616,6 @@ void kfree(void *ptr, size_t size)
 {
     struct kmalloc_magazine *m;
     struct kmalloc_cache *c = NULL;
-    unsigned cpu;
     int idx;
     u64 flags;
 
@@ -658,11 +679,10 @@ void kfree(void *ptr, size_t size)
     }
 
     idx = (int)(c - kcaches);
-    cpu = this_cpu_id();
 
     /* Fast path: park the object on this CPU. */
-    m = &kmags[cpu][idx];
-    flags = spinlock_irqsave(&kmag_lock[cpu][idx]);
+    m = magazine_of(idx);
+    flags = spinlock_irqsave(&m->lock);
     if (m->count < KMALLOC_MAG_SIZE) {
         /* A double free that lands in a magazine still duplicates the
          * pointer -- the slab path checks its own freelist, but a
@@ -673,18 +693,17 @@ void kfree(void *ptr, size_t size)
             if (m->objects[i] == ptr) {
                 __atomic_fetch_add(&stat_bad_free, 1,
                            __ATOMIC_RELAXED);
-                spinlock_unlock_irqrestore(
-                    &kmag_lock[cpu][idx], flags);
+                spinlock_unlock_irqrestore(&m->lock, flags);
                 return;
             }
         }
         m->objects[m->count++] = ptr;
-        spinlock_unlock_irqrestore(&kmag_lock[cpu][idx], flags);
+        spinlock_unlock_irqrestore(&m->lock, flags);
         __atomic_fetch_add(&stat_frees, 1, __ATOMIC_RELAXED);
         __atomic_fetch_sub(&stat_bytes, c->size, __ATOMIC_RELAXED);
         return;
     }
-    spinlock_unlock_irqrestore(&kmag_lock[cpu][idx], flags);
+    spinlock_unlock_irqrestore(&m->lock, flags);
 
     /* Magazine is full. Return it the slow way so the slab can reclaim. */
     flags = spinlock_irqsave(&c->lock);
