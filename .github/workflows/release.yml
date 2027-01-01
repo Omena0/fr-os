@@ -74,6 +74,9 @@ jobs:
           sudo apt-get install -y build-essential nasm qemu-system-x86 python3 xz-utils
 
       - name: Build and run checks
+        env:
+          # The runners have no /dev/kvm, and the boot test would be skipped.
+          BOOT_SMOKE_ALLOW_TCG: "1"
         run: make check
 
       - name: Package
