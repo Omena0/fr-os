@@ -50,6 +50,7 @@ build/
 | [makefile-structure.md](makefile-structure.md) | Makefile layout and targets |
 | [qemu-setup.md](qemu-setup.md) | QEMU configuration and flags |
 | [run-script.md](run-script.md) | `run.sh`: options, kernel command-line arguments, display and timeout behaviour |
+| [windows.md](windows.md) | Building and running in WSL 2 |
 | [cross-compilation.md](cross-compilation.md) | Sysroot and cross-compilation details |
 | [testing.md](testing.md) | Unit and integration testing |
 | [releases.md](releases.md) | Version numbers, the changelog and automatic releases |
