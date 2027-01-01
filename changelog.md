@@ -25,6 +25,9 @@
 - Interrupts go through the APIC, and the clock is the timer in the processor, where there are such. `noapic` on the command line of the kernel uses the old ones. Added `/proc/interrupts`.
 - Added a driver for Intel High Definition Audio, the sound card of current PCs. `run.sh` uses it, and `AUDIO_CARD=sb16` the Sound Blaster.
 - Added drivers for NVMe and SATA (AHCI) disks, also for the root filesystem: `FS_BUS=nvme` or `FS_BUS=ahci` with `run.sh`.
+- The keyboard has Home, End, Page Up and Down, Insert, Delete, the function keys, the keypad, Caps Lock and Num Lock with their lights, Alt, and Ctrl with the keys around the letters. `keyboard.layout=` on the command line of the kernel chooses `us` or `fi`.
+- Fixed keyboard layouts: `^`, `~` and the backtick do not wait for a letter on a US keyboard, and a Finnish one has the right `´` and `¤`, and `€`, `£`, `µ` and `|` where they belong.
+- The mouse has a wheel. Added `showkey`.
 - Modules for PCI devices are loaded when their device is there.
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).

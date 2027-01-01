@@ -1,7 +1,7 @@
 /*
  * kbd.h — reading keys in games, and keyboard repeat (typematic) control.
  *
- * The PS/2 keyboard repeats a held key by itself. The delay before the first
+ * The kernel repeats a held key. The delay before the first
  * repeat and the rate afterwards are one byte: bits 6-5 select the delay
  * (00 = 250 ms, 01 = 500 ms, 10 = 750 ms, 11 = 1000 ms) and bits 4-0 the rate
  * (0 = about 30 cps, 31 = 2 cps).
@@ -13,7 +13,7 @@
  *     ...
  *     kbd_typematic(saved);
  *
- * This affects the PS/2 keyboard only. A serial terminal's auto-repeat comes
+ * This affects keyboards of this machine only. A serial terminal's auto-repeat comes
  * from the terminal emulator, not the guest.
  */
 #ifndef KBD_H
@@ -38,7 +38,8 @@ extern "C" {
 int kbd_typematic(int value);
 
 /*
- * Copy the held-scancode bitmap out: bit n is set while make code n is down.
+ * Copy the held-scancode bitmap out: bit n is set while key n is down
+ * (KEY_* in <uapi/keys.h>).
  * A game uses this to build its own repeat timing instead of relying on the
  * keyboard's typematic delay, which cannot go below 250 ms.
  *

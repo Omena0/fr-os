@@ -27,6 +27,7 @@ in the boot banner.
 | Argument | Meaning |
 |---|---|
 | `loglevel=N` | Minimum kernel log level while booting: 0 DEBUG (default), 1 INFO, 2 WARN, 3 ERROR, 4 FATAL |
+| `keyboard.layout=L` | What is printed on the keys: `us` or `fi` |
 | `noapic` | Use the PIC and the old timer, as on a machine without an APIC |
 | `postloglevel=N` | Minimum kernel log level once PID 1 is up (default WARN) |
 | `init=CMD` | Command for init to run once after the banner (alias: `autorun=CMD`) |
@@ -56,6 +57,7 @@ with shell-style quoting.
 | `HEADLESS` | unset | Any value forces `-display none` |
 | `AUDIO` | `1` | `0` omits the sound card and its module |
 | `AUDIO_CARD` | `hda` | The sound card: `hda` or `sb16` |
+| `QMP` | unset | The path of a socket for the control protocol of QEMU |
 | `HDA_OPTIONS` | unset | More for QEMU's `intel-hda`, for example `msi=off` |
 | `AUDIO_BACKEND` | `pa` | QEMU `-audiodev` backend (`pa`, `alsa`, `sdl`, `none`, ...) |
 | `RUN_CMD` | unset | Startup command passed as `init=` |

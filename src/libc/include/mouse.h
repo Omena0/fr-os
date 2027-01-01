@@ -23,8 +23,8 @@ extern "C" {
 /*
  * Fill *state with the current pointer position and buttons.
  *
- * Returns 1 if a device has reported at least once, 0 if the position is only
- * the initial centre (no mouse, or none moved yet), and -1 on error with errno
+ * Returns 1 if there is a pointing device, 0 if there is none and the position
+ * is the initial centre, and -1 on error with errno
  * set. A position of (0,0) is a legitimate reading, so the return value, not
  * the coordinates, says whether the device exists.
  */

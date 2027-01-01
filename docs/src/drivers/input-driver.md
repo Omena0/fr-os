@@ -2,45 +2,42 @@
 
 ## Overview
 
-The input driver handles keyboard and mouse (pointer) input from hardware devices, normalizes events into a device-independent format, and delivers them to the GUI and application processes via event queues.
+Drivers say which keys go down and up and how the pointer moves (`src/kernel/include/input.h`). What that means is the same for all devices, and in `src/kernel/input/`:
 
-## Supported Input Sources
+| File | |
+|---|---|
+| `keyboard.c` | Makes characters of keys and gives them to the console. Repeats keys that are held. Shift, Ctrl, Alt, AltGr and the locks, with their lights |
+| `keymap.c` | What is printed on the keys: the layouts `us` and `fi`, and letters with accents |
+| `pointer.c` | The place of the pointer, its buttons and the wheel |
 
-| Device | Interface | QEMU Device |
-|---|---|---|
-| Keyboard | PS/2 (I/O ports 0x60/0x64) | `ps2` (default) |
-| Mouse | PS/2 (I/O port 0x60) | `ps2` (default) |
-| USB keyboard | USB HID (via future USB stack) | `usb-kbd` (planned) |
-| USB mouse | USB HID | `usb-mouse` (planned) |
+Several devices of a kind work as one.
 
-In QEMU, PS/2 keyboard and mouse are available by default with no additional arguments.
+| Driver | Devices |
+|---|---|
+| `ps2` | Keyboard and mouse on the PS/2 controller. Laptops have their own keyboard on it. A [module](../kernel/module-system.md) that is always loaded, because such a controller cannot be found without trying |
 
-## Kernel-Side Input Core
+`showkey` shows what the keyboard sends, and with `-m` also the mouse. `make input-smoke` presses keys and moves the mouse in QEMU.
 
-The kernel handles the PS/2 interrupt (IRQ 1 for keyboard, IRQ 12 for mouse):
+## Keys
 
-**Keyboard ISR** (IRQ 1):
+A key has the number of Linux (`KEY_*` in `uapi/keys.h`), which says where it is and not what is printed on it. A driver calls `keyboard_key(key, down)`.
 
-1. Read scancode from I/O port 0x60.
-2. Handle multi-byte scancode sequences (e.g., extended scancodes with 0xE0 prefix).
-3. Translate scancode to a logical key code (using a built-in scancode→keycode table).
-4. Write a `struct input_event` to the kernel input event ring buffer.
-5. EOI to LAPIC.
-6. Increment `irq_count` in the shared region to wake the userspace input driver.
+- **Characters** come from the layout, in UTF-8. Ctrl makes control characters of `a` to `z` and of `[ \ ] ^ _`, and of Backspace `^W`. The left Alt key puts ESC before the character. A dead key waits for its letter; with a space it is the accent alone.
+- **Other keys** send what xterm does, for example `ESC [ A` for the up arrow, and `ESC [ 1 ; 5 A` together with Ctrl.
+- **The layout** is that of the host when the kernel is built (`KBD_LAYOUT`), and `keyboard.layout=us` or `fi` on the command line of the kernel changes it.
+- **Repeating** starts after 250 ms, with 13 in a second. `kbd_typematic()` changes that.
 
-**Mouse ISR** (IRQ 12):
+Games that want to know which keys are held use `kbd_state()`.
 
-1. Read 3 bytes from I/O port 0x60 (button state + X delta + Y delta).
-2. Write a `struct input_event` of type `INPUT_EV_MOUSE_REL` to the ring buffer.
-3. EOI.
+## The Pointer
 
-## Input Event Format
+A mouse says how far it moves (`pointer_move()`), and a tablet where it is (`pointer_place()`). Programs read the place with `mouse_get()`, in pixels and in characters.
+
+## Input Events
+
+Not implemented. Programs will get each key and each movement as an event from a file, in this form:
 
 ```c
-#define INPUT_EV_KEY        1   // keyboard key press/release
-#define INPUT_EV_MOUSE_REL  2   // relative mouse movement
-#define INPUT_EV_MOUSE_BTN  3   // mouse button press/release
-
 struct input_event {
     uint32_t type;
     uint64_t timestamp_ns;
@@ -133,10 +130,6 @@ The userspace input driver process (`/usr/lib/drivers/input_drv`):
 3. On `irq_count` increment: drains the kernel input event ring buffer.
 4. Translates keycodes to Unicode codepoints (using the active keyboard layout table).
 5. Dispatches events to the GUI event queue (via a Unix domain socket or shared memory to the display server).
-
-## Keyboard Layout
-
-Layout tables are loaded from `/usr/share/keymaps/<layout>.map` at driver startup. The default layout is US-QWERTY. The driver supports modifier key tracking (Shift, Ctrl, Alt, AltGr, CapsLock, NumLock) to produce the correct Unicode output.
 
 ## Event Queue to Applications
 

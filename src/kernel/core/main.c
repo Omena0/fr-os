@@ -25,7 +25,6 @@
 #include <drivers/serial.h>
 #include <vfs.h>
 #include <fw_cfg.h>
-#include <drivers/ps2kbd.h>
 #include <cpu_features.h>
 #include <interrupt.h>
 #include <irq.h>
@@ -396,8 +395,7 @@ void kmain(uint64_t bootinfo_phys)
     kprintf("init: pid %u loaded, entering the scheduler\n", init->pid);
 
     /* Drop verbosity once PID 1 is up: boot chatter is done, unless the
-     * cmdline asked for debug (postloglevel=0) we keep the system quiet.
-     * Enable ps2kbd debug logging so it can be followed during testing. */
+     * cmdline asked for debug (postloglevel=0) we keep the system quiet. */
     klog_set_level(post_loglevel);
 
     sched_start();

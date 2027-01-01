@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`,
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `input/` (what keys and mice mean), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`,
   `virtio/`, `block/` and single files), `module/` (the loader of `.ko` files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`mount-disks`, `machine-smoke`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `machine-smoke`, `input-smoke`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -312,8 +312,8 @@ offsets, not all of them.
   that instruction to "fix" a symptom.
 - 8042 status bit 2 is the self-test flag, set after POST. Auxiliary (mouse) data
   is bit 5 (`0x20`).
-- The PS/2 keyboard has no protocol for its layout, so the scancode tables are
-  compiled in.
+- A keyboard does not say what is printed on its keys. The layouts are in
+  `src/kernel/input/keymap.c`, and `keyboard.layout=` chooses one at boot.
 - The syscall return path reads the user RSP from the struct, and RIP and RFLAGS
   from stack copies. `ret_to_user` does not restore callee-saved registers, so a
   forked child that resumes compiled C code there gets kernel residue.

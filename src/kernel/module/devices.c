@@ -75,11 +75,21 @@ static void load_for_index(const char *text, size_t size)
     }
 }
 
+/* Drivers of devices that cannot be found without trying. They are for everything that PCs
+ * still have; those for older hardware have to be asked for. */
+static const char *const always[] = { "ps2" };
+
 void modules_load_early_devices(void)
 {
     size_t size;
     const char *text = initrd_find(INDEX_NAME, &size);
 
+    for (size_t i = 0; i < ARRAY_SIZE(always); i++) {
+        int rc = module_request(always[i]);
+
+        if (rc < 0)
+            klog(rc == -ENODEV ? KLOG_INFO : KLOG_ERROR, "%s: error %d", always[i], -rc);
+    }
     if (text)
         load_for_index(text, size);
 }

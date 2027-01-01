@@ -1,7 +1,7 @@
 #!/bin/sh
 # detect_kbd_layout.sh — print "fi" or "us".
 #
-# The kernel's PS/2 scancode tables are selected at build time, because the
+# The kernel's keyboard layout is selected at build time, because the
 # guest has no way to ask the host what keyboard it is using. This prints the
 # layout the host is configured with so make can pass a -D flag.
 #

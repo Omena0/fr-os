@@ -1,11 +1,10 @@
 /*
  * console_tty.c - the console as a terminal: the screen and the serial port for
- * output, the PS/2 keyboard and the serial port for input.
+ * output, the keyboard and the serial port for input.
  */
 #include <console.h>
-#include <drivers/ps2kbd.h>
-#include <drivers/ps2mouse.h>
 #include <drivers/serial.h>
+#include <input.h>
 #include <irq.h>
 #include <klog.h>
 #include <tty.h>
@@ -69,9 +68,8 @@ void console_tty_init(void)
     console_tty.winsize.ws_row = (uint16_t)console_rows();
     console_tty.winsize.ws_col = (uint16_t)console_columns();
 
-    ps2kbd_init(typed);
-    /* The keyboard and the mouse share a controller, which ps2kbd_init() sets up. */
-    ps2mouse_init();
+    keyboard_init(typed);
+    pointer_init();
 
     irq_request(IRQ_LINE_COM1, IRQ_EDGE, com1_irq, NULL, "serial");
     serial_enable_receive_irq();

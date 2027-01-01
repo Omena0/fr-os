@@ -25,6 +25,7 @@ CPU="${CPU:-}"
 HEADLESS="${HEADLESS:-}"
 HDA_OPTIONS="${HDA_OPTIONS:-}"
 BOOT_SMOKE_SERIAL_SOCKET="${BOOT_SMOKE_SERIAL_SOCKET:-}"
+QMP="${QMP:-}"
 
 note() {
     if [ "$DEBUG" = 1 ]; then
@@ -110,6 +111,10 @@ qemu_args+=(
     -debugcon "file:${LOG%.log}.debug"
     -device VGA
 )
+
+if [ -n "$QMP" ]; then
+    qemu_args+=(-qmp "unix:${QMP},server=on,wait=off")
+fi
 
 if [ -n "$HEADLESS" ]; then
     qemu_args+=(-display none)

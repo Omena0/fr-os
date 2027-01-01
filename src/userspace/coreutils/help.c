@@ -3,7 +3,7 @@
 static const char *tools[] = {
     "beep", "cat", "clear", "cp", "date", "df", "echo", "env", "false", "free", "head", "help",
     "insmod", "ls", "lscpu", "lsmod", "mem", "mkdir", "modinfo", "mount", "ps", "pwd", "rm",
-    "rmmod", "sleep", "strlen", "tail", "time", "touch", "true", "umount", "uname", "uptime",
+    "rmmod", "showkey", "sleep", "strlen", "tail", "time", "touch", "true", "umount", "uname", "uptime",
     "whoami", NULL
 };
 

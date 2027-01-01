@@ -28,6 +28,6 @@ The API also provides clipped pixel writes, Bresenham lines, and filled
 rectangles. The `triangle` initrd program is a small complete example; at the
 init prompt, run `run triangle`.
 
-Keyboard input continues to use standard input. PS/2 arrow keys are delivered
+Keyboard input continues to use standard input. Arrow keys are delivered
 as the terminal sequences `ESC [ A`, `ESC [ B`, `ESC [ C`, and `ESC [ D`, so a
 game can read movement input with the same interface as a terminal program.

@@ -29,7 +29,8 @@ src/kernel/
 ├── sched/      scheduler, tasks, timekeeping
 ├── console/    console (VGA, framebuffer, ANSI) and tty
 ├── proc/       process lifecycle, file/fd layer, syscall dispatch
-├── drivers/    kernel-side drivers (serial, PS/2 keyboard, font)
+├── input/      keyboard layouts, key repeat, the pointer
+├── drivers/    kernel-side drivers
 ├── include/    kernel headers
 └── link.ld     linker script
 ```

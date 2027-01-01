@@ -130,7 +130,7 @@ int tty_set_foreground(struct tty *tty, int pgrp);
 extern struct tty console_tty;
 
 /*
- * Bring up the console's input: the PS/2 keyboard and mouse, and COM1.
+ * Bring up the console's input: keyboards, whose drivers start later, and COM1.
  *
  * Called after idt_init(), because it installs interrupt handlers, and before the
  * first process exists, because that starts with descriptors for the console.

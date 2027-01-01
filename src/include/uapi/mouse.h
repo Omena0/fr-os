@@ -7,9 +7,9 @@
 /*
  * A snapshot of the pointing device.
  *
- * The kernel owns the pointer position: it starts centred and every PS/2
- * packet moves it by a relative delta, clamped to the display. Programs read
- * it; nobody writes it, so two programs cannot fight over the cursor.
+ * The kernel owns the pointer position: it starts centred, and all pointing
+ * devices move the same one, within the display. Programs read it; nobody
+ * writes it, so two programs cannot fight over the cursor.
  *
  * Both coordinate systems describe the same point. Pixel coordinates index the
  * framebuffer. Character coordinates index the text grid the console draws on:
@@ -28,8 +28,8 @@ struct mouse_state {
     uint32_t char_width;
     uint32_t char_height;
     uint8_t buttons;      /* bit 0 left, bit 1 right, bit 2 middle */
-    uint8_t present;      /* 1 once the device has reported at least once */
-    uint16_t reserved;
+    uint8_t present;      /* whether there is a pointing device */
+    uint16_t wheel;       /* steps it has turned, up being positive. It wraps around */
 };
 
 #endif

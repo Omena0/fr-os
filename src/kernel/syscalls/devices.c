@@ -6,10 +6,9 @@
 #include <process.h>
 #include <syscall.h>
 #include <console.h>
+#include <input.h>
 #include <uapi/graphics.h>
 #include <audio.h>
-#include <drivers/ps2mouse.h>
-#include <drivers/ps2kbd.h>
 #include "syscalls.h"
 
 long sc_screen_claim(struct syscall_regs *r)
@@ -72,60 +71,36 @@ long sc_gfx_present(struct syscall_regs *r)
     return 0;
 }
 
-/*
- * mouse_info(state) — copy the pointer snapshot out.
- *
- * The kernel owns the pointer position; a process only reads it. The return is
- * the number of bytes copied (the struct size) on success, so a future larger
- * struct can be negotiated by `size` without breaking old callers.
- */
-/*
- * kbd_state(mask) — copy the held-scancode bitmap out. A program uses it to
- * implement its own auto-repeat: the keyboard's typematic delay cannot go
- * below 250 ms, which is too long for held movement in a game.
- */
+/* --------------------------------------------------------------- input ----- */
+
+/* kbd_state(mask): which keys below 64 are down. Games repeat them by themselves. */
 long sc_kbd_state(struct syscall_regs *r)
 {
-    u64 mask = ps2kbd_key_mask();
+    u64 mask = keyboard_state();
 
-    if (!arg0(r))
-        return -EFAULT;
     return copy_to_user(arg0(r), &mask, sizeof(mask)) < 0 ? -EFAULT : 0;
 }
 
-/*
- * kbd_typematic(value) — set, or query with a negative value, the keyboard's
- * typematic delay/rate byte. Returns the previous value (or the current one
- * for a query), so a program can restore it when it exits.
- */
+/* kbd_typematic(value): how keys repeat. Returns what it was, and with a negative value
+ * that is all. */
 long sc_kbd_typematic(struct syscall_regs *r)
 {
-    long value = (long)arg0(r);
+    long value = (long)arg0(r), previous = keyboard_repeat();
 
-    if (value < 0)
-        return ps2kbd_get_typematic();
-    if (value > 0x7f)
+    if (value > 0x7F)
         return -EINVAL;
-
-    return ps2kbd_set_typematic((u8)value);
+    if (value >= 0)
+        keyboard_set_repeat((u8)value);
+    return previous;
 }
 
+/* mouse_info(state): where the pointer is. Returns the size of the structure. */
 long sc_mouse_info(struct syscall_regs *r)
 {
     struct mouse_state state;
-    u64 dst = arg0(r);
 
-    if (!dst)
-        return -EFAULT;
-    if (!user_range_ok(syscall_user_mm(), dst, sizeof(state)))
-        return -EFAULT;
-
-    memset(&state, 0, sizeof(state));
-    ps2mouse_get_state(&state);
-    state.size = sizeof(state);
-
-    return copy_to_user(dst, &state, sizeof(state)) < 0 ? -EFAULT
-                                                        : (long)sizeof(state);
+    pointer_get(&state);
+    return copy_to_user(arg0(r), &state, sizeof(state)) < 0 ? -EFAULT : (long)sizeof(state);
 }
 
 /* --------------------------------------------------------------- audio ----- */
