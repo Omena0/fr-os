@@ -95,6 +95,7 @@
 #define SYS_mremap       38u
 #define SYS_mlock        39u
 #define SYS_munlock      40u
+#define SYS_msync        41u
 
 /* Relative-path resolution (openat/fstatat/...). */
 #define AT_FDCWD            -100

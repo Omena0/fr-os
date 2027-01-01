@@ -92,6 +92,7 @@ extern void *sys_mremap(void *addr, size_t old_len, size_t new_len, int flags, v
 extern int sys_madvise(void *addr, size_t len, int advice);
 extern int sys_mlock(const void *addr, size_t len);
 extern int sys_munlock(const void *addr, size_t len);
+extern int sys_msync(void *addr, size_t len, int flags);
 
 extern void sys_exit_group(int status) __attribute__((noreturn));
 
@@ -517,6 +518,11 @@ int madvise(void *addr, size_t len, int advice)
 int mlock(const void *addr, size_t len)
 {
     return sys_mlock(addr, len);
+}
+
+int msync(void *addr, size_t len, int flags)
+{
+    return sys_msync(addr, len, flags);
 }
 
 int munlock(const void *addr, size_t len)

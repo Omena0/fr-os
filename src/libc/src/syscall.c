@@ -603,6 +603,11 @@ int sys_mlock(const void *addr, size_t len)
     return (int)check0(__syscall2(SYS_mlock, (long)addr, (long)len));
 }
 
+int sys_msync(void *addr, size_t len, int flags)
+{
+    return (int)check0(__syscall3(SYS_msync, (long)addr, (long)len, flags));
+}
+
 int sys_munlock(const void *addr, size_t len)
 {
     return (int)check0(__syscall2(SYS_munlock, (long)addr, (long)len));

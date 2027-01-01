@@ -1551,7 +1551,7 @@ long sys_execve(u64 path, u64 argv, u64 envp)
  * Called from the exception handler, i.e. from interrupt context, on the
  * faulting task's own kernel stack.
  */
-void process_terminate_from_fault(struct interrupt_frame *frame)
+void process_terminate_from_fault(struct interrupt_frame *frame, long error)
 {
     struct task *t = current_task();
     int signo;
@@ -1568,8 +1568,9 @@ void process_terminate_from_fault(struct interrupt_frame *frame)
         signo = SIGTRAP;
         break;
     default:
-        /* #GP, #SS, #NP, #AC, and anything else a ring-3 access can raise. */
-        signo = SIGSEGV;
+        /* #GP, #SS, #NP, #AC, and anything else a ring-3 access can raise. A mapping that
+         * is fine, of a file that has no such page or gives an error, is SIGBUS. */
+        signo = error == -ENXIO || error == -EIO || error == -ENOSPC ? SIGBUS : SIGSEGV;
         break;
     }
 

@@ -170,6 +170,26 @@ static int vfs_file_fsync(struct file *f)
     return vfs_fsync_inode(vfs_file_inode(f));
 }
 
+static int vfs_file_mmap(struct file *f, u64 len, bool shared, struct file **out)
+{
+    struct vfs_inode *in = vfs_file_inode(f);
+
+    (void)len, (void)shared;
+    if ((in->mode & VFS_IFMT) != VFS_IFREG ||
+        (!in->i_ops->read_pages && !in->i_ops->make_writable))
+        return -ENODEV;
+    vfs_lock();
+    if (in->i_sb->s_flags & VFS_SHARED) {
+        vfs_refresh(in);
+        pagecache_forget(in);
+    }
+    vfs_accessed(&f->path);
+    vfs_unlock();
+    file_get(f);
+    *out = f;
+    return 0;
+}
+
 const struct file_ops vfs_file_ops = {
     .read    = vfs_file_read,
     .write   = vfs_file_write,
@@ -177,6 +197,7 @@ const struct file_ops vfs_file_ops = {
     .readdir = vfs_file_readdir,
     .size    = vfs_file_size,
     .fsync   = vfs_file_fsync,
+    .mmap    = vfs_file_mmap,
     .release = vfs_file_release,
 };
 

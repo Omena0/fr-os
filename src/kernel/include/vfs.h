@@ -83,6 +83,8 @@ struct inode_ops {
                   struct vfs_inode **out);
     int (*create)(struct vfs_inode *dir, const char *name, u32 mode,
                   struct vfs_inode **out);
+    /* Optional: a regular file without a name, in the filesystem of `dir`. */
+    int (*create_unnamed)(struct vfs_inode *dir, u32 mode, struct vfs_inode **out);
     int (*mkdir)(struct vfs_inode *dir, const char *name, u32 mode);
     int (*rmdir)(struct vfs_inode *dir, const char *name);
     int (*unlink)(struct vfs_inode *dir, const char *name);
@@ -101,6 +103,10 @@ struct inode_ops {
      * written. A filesystem that has these has no other copy of file data. */
     int (*read_pages)(struct vfs_inode *in, struct cached_page **pages, u32 count);
     int (*write_pages)(struct vfs_inode *in, struct cached_page **pages, u32 count);
+    /* A process gets this page of a MAP_SHARED mapping, which is not behind the end of the
+     * file, for writing. Reserve storage, mark the page dirty before that is on the disk,
+     * and set the times. NULL if there are no such mappings. */
+    int (*make_writable)(struct vfs_inode *in, struct cached_page *page);
     int (*truncate)(struct vfs_inode *in, u64 size);
     /* Reserve, zero or give back storage of a regular file. `mode` is one of the
      * combinations of FALLOC_FL_* that fallocate(2) allows. */
@@ -282,6 +288,8 @@ struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d);
 void vfs_dentry_put(struct vfs_dentry *d);
 
 int vfs_open_path(const struct vfs_path *path, u32 flags, struct file **out);
+/* A new file without a name that is only in memory. `name` is for people. */
+int vfs_memory_file(const char *name, u64 size, struct file **out);
 bool vfs_file_is_fs(const struct file *f);
 struct vfs_inode *vfs_file_inode(const struct file *f);
 

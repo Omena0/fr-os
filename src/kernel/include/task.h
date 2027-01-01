@@ -51,6 +51,7 @@
 #include <types.h>
 #include <boot.h>
 #include <list.h>
+#include <mm.h>
 #include <percpu.h>
 #include <spinlock.h>
 #include <uapi/sysinfo.h>
@@ -424,8 +425,7 @@ struct task {
     u32 sleep_cpu;                /* owner of sleep_node while sleeping */
     u64 wake_tick;                /* tick the sleeper becomes runnable */
     struct list_head futex_node;  /* on the global futex wait list */
-    struct address_space *futex_mm;
-    u64 futex_address;
+    struct mm_word futex_word;
     bool futex_waiting;
     struct task *waiter;          /* task blocked on this one changing state */
     struct list_head all_node;    /* on the global task list */

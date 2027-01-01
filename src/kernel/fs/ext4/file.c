@@ -185,6 +185,31 @@ static ssize_t write_run(struct vfs_inode *in, u64 off, const void *buf, size_t 
     return rc < 0 ? rc : n;
 }
 
+/* As write_run(), but what will be written is not known yet. */
+int ext4_make_writable(struct vfs_inode *in, struct cached_page *page)
+{
+    struct ext4_volume *vol = ext4_vol(in);
+    u64 off = page->index << PAGE_SHIFT, end = MIN(in->size, off + PAGE_SIZE);
+    int rc = ext4_begin(vol), stored;
+
+    if (rc < 0)
+        return rc;
+    while (rc == 0 && off < end) {
+        ssize_t n = write_blocks(in, off, (size_t)(end - off));
+
+        if (n < 0)
+            rc = (int)n;
+        else
+            off += (u64)n;
+    }
+    if (rc == 0) {
+        pagecache_dirty(page);
+        vfs_touch(in);
+    }
+    stored = ext4_store(in);
+    return ext4_end(vol, rc < 0 ? rc : stored);
+}
+
 ssize_t ext4_write_data(struct vfs_inode *in, u64 off, const void *buf, size_t len)
 {
     struct ext4_volume *vol = ext4_vol(in);

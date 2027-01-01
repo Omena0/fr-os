@@ -61,6 +61,7 @@ int v9fs_setattr(struct vfs_inode *in, u32 which, const struct p9_attr *attr);
 int v9fs_prepare(struct vfs_inode *in, u32 flags);
 ssize_t v9fs_read(struct vfs_inode *in, u64 off, void *buf, size_t len);
 ssize_t v9fs_write(struct vfs_inode *in, u64 off, const void *buf, size_t len);
+int v9fs_read_pages(struct vfs_inode *in, struct cached_page **pages, u32 count);
 int v9fs_truncate(struct vfs_inode *in, u64 size);
 int v9fs_fsync(struct vfs_inode *in);
 int v9fs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out, size_t cap);

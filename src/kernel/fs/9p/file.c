@@ -74,6 +74,19 @@ ssize_t v9fs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
     return done ? (ssize_t)done : n;
 }
 
+/* For mappings. read(2) asks the server each time, because the file can have changed. */
+int v9fs_read_pages(struct vfs_inode *in, struct cached_page **pages, u32 count)
+{
+    for (u32 i = 0; i < count; i++) {
+        ssize_t n = v9fs_read(in, pages[i]->index << PAGE_SHIFT, pages[i]->data, PAGE_SIZE);
+
+        if (n < 0)
+            return (int)n;
+        memset(pages[i]->data + n, 0, PAGE_SIZE - (size_t)n);
+    }
+    return 0;
+}
+
 ssize_t v9fs_write(struct vfs_inode *in, u64 off, const void *buf, size_t len)
 {
     size_t done = 0;
@@ -86,13 +99,16 @@ ssize_t v9fs_write(struct vfs_inode *in, u64 off, const void *buf, size_t len)
             break;
         done += (size_t)n;
     }
-    in->size = MAX(in->size, done ? off + done : 0);
+    pagecache_update(in, off, buf, done);
     return done ? (ssize_t)done : n;
 }
 
 int v9fs_truncate(struct vfs_inode *in, u64 size)
 {
-    return v9fs_setattr(in, P9_SET_SIZE, &(struct p9_attr){ .size = size });
+    int rc = pagecache_resize(in, size);
+
+    /* If it does not work, this gets the old size back. */
+    return rc < 0 ? rc : v9fs_setattr(in, P9_SET_SIZE, &(struct p9_attr){ .size = size });
 }
 
 /* What was written is with the server, which outlives us. This gets it to the disk. */

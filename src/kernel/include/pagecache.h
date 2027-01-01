@@ -29,6 +29,7 @@ struct vfs_super;
 /* struct cached_page.flags */
 #define CACHED_VALID 0x1u       /* the contents are those of the file */
 #define CACHED_DIRTY 0x2u       /* and the storage has older ones */
+#define CACHED_WRITABLE 0x4u    /* dirty, and a process can write to it at any time */
 
 struct cached_page {
     u8 *data;
@@ -68,6 +69,10 @@ void pagecache_copy_in(struct vfs_inode *in, struct cached_page **pages, u64 off
  * a whole are dropped, so the storage has to read as zeroes before they come back. */
 int pagecache_zero(struct vfs_inode *in, u64 from, u64 to);
 
+/* For a filesystem that writes at once: `len` bytes of the file have changed. This gets
+ * them into the pages that there are, and makes the file longer. */
+void pagecache_update(struct vfs_inode *in, u64 off, const void *buf, size_t len);
+
 /* Change the size of the file, and forget or zero what is behind it. An error is only
  * possible when it gets shorter, and then nothing has changed. */
 int pagecache_resize(struct vfs_inode *in, u64 size);
@@ -85,6 +90,11 @@ int pagecache_get(struct vfs_inode *in, u64 index, struct cached_page **out);
  * forgotten if it does not get dirty. */
 int pagecache_get_new(struct vfs_inode *in, u64 index, struct cached_page **out);
 
+/* The page for an access to a mapping. Behind the end of the file it is -ENXIO. */
+int pagecache_fault(struct vfs_inode *in, u64 index, struct cached_page **out);
+/* A process is about to get the page for writing. */
+int pagecache_make_writable(struct cached_page *p);
+
 void pagecache_put(struct cached_page *p);      /* NULL is allowed */
 void pagecache_dirty(struct cached_page *p);
 
@@ -96,6 +106,9 @@ int pagecache_write_super(struct vfs_super *sb);
 
 /* Forget everything, also what is dirty. Nobody may hold a page. */
 void pagecache_drop(struct vfs_inode *in);
+
+/* The file may have changed without us: forget the pages that nobody has mapped. */
+void pagecache_forget(struct vfs_inode *in);
 
 /* ------------------------------------------------------------- memory -------- */
 

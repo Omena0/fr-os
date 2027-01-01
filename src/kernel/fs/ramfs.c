@@ -225,6 +225,12 @@ static int ramfs_create(struct vfs_inode *dir, const char *name, u32 mode,
     return make(dir, name, mode & VFS_IFMT ? mode : mode | VFS_IFREG, NULL, 0, out);
 }
 
+static int ramfs_create_unnamed(struct vfs_inode *dir, u32 mode, struct vfs_inode **out)
+{
+    *out = inode_create(dir->i_sb, VFS_IFREG | (mode & 07777), NULL);
+    return *out ? 0 : -ENOMEM;
+}
+
 static int ramfs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
 {
     struct ramfs_dir *d = dir_create();
@@ -376,6 +382,15 @@ static ssize_t ramfs_write(struct vfs_inode *in, u64 off, const void *buf, size_
     return done ? (ssize_t)done : rc;
 }
 
+/* The page is its own storage. */
+static int ramfs_make_writable(struct vfs_inode *in, struct cached_page *page)
+{
+    (void)page;
+    count_blocks(in);
+    vfs_touch(in);
+    return 0;
+}
+
 static int ramfs_truncate(struct vfs_inode *in, u64 size)
 {
     int rc;
@@ -433,6 +448,7 @@ static ssize_t ramfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
 static const struct inode_ops ramfs_inode_ops = {
     .lookup    = ramfs_lookup,
     .create    = ramfs_create,
+    .create_unnamed = ramfs_create_unnamed,
     .mkdir     = ramfs_mkdir,
     .rmdir     = ramfs_rmdir,
     .unlink    = ramfs_unlink,
@@ -442,6 +458,7 @@ static const struct inode_ops ramfs_inode_ops = {
     .readlink  = ramfs_readlink,
     .read      = ramfs_read,
     .write     = ramfs_write,
+    .make_writable = ramfs_make_writable,
     .truncate  = ramfs_truncate,
     .fallocate = ramfs_fallocate,
     .readdir   = ramfs_readdir,

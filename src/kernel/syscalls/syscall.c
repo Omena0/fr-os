@@ -81,6 +81,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_mremap] = sc_mremap,
     [SYS_mlock] = sc_mlock,
     [SYS_munlock] = sc_munlock,
+    [SYS_msync] = sc_msync,
     [SYS_open] = sc_open,
     [SYS_close] = sc_close,
     [SYS_read] = sc_read,

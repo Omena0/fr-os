@@ -52,14 +52,11 @@ whole lookup; the design for many CPUs is RCU for readers.
 
 ## `mmap` on Files
 
-Not implemented yet: `mmap` has anonymous memory only. This is the plan.
+1. `file_ops.mmap` says what is mapped. For a file of a filesystem that is the file itself, and for `/dev/zero` it is memory. Without the operation, `mmap` fails with `ENODEV`.
+2. A page fault gets the page from the page cache, which calls `inode_ops.read_pages` if it is missing.
+3. The first write to a page of a shared mapping calls `inode_ops.make_writable`. A filesystem without it has no such mappings (`EINVAL`).
 
-`sys_mmap(..., fd, offset)` for file-backed mappings:
-
-1. Look up `struct file *`.
-2. Call `file_ops.mmap(file, vma)` — filesystem sets the VMA's fault handler to `page_cache_fault`.
-3. On page fault: the fault handler reads the page from the page cache (or disk) and maps it into the process page table.
-4. `MAP_SHARED`: writes go directly to the page cache (dirty bit set). `MAP_PRIVATE`: COW copy on write.
+See [virtual-memory.md](../memory/virtual-memory.md).
 
 ## `ioctl` Path
 

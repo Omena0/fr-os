@@ -726,6 +726,7 @@ const struct inode_ops ext4_inode_ops = {
     .read      = ext4_read,
     .read_pages = ext4_read_pages,
     .write_pages = ext4_write_pages,
+    .make_writable = ext4_make_writable,
     .write     = ext4_write,
     .truncate  = ext4_truncate,
     .fallocate = ext4_fallocate,

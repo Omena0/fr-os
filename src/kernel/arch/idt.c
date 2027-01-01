@@ -433,13 +433,13 @@ static void report_exception(struct interrupt_frame *f, const char *action)
  * here — otherwise the idle task inherits a phantom preemption and this CPU can
  * never be rescheduled again.
  */
-static void terminate_current_user(struct interrupt_frame *f)
+static void terminate_current_user(struct interrupt_frame *f, long error)
 {
     struct percpu_data *cpu_data = this_cpu();
 
     if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) > 0)
         __atomic_sub_fetch(&cpu_data->preempt_count, 1, __ATOMIC_RELEASE);
-    process_terminate_from_fault(f);
+    process_terminate_from_fault(f, error);
     __atomic_add_fetch(&cpu_data->preempt_count, 1, __ATOMIC_ACQ_REL);
 }
 
@@ -478,7 +478,7 @@ static void exception_handler(struct interrupt_frame *f){
          */
         if (from_user && process_terminate_from_fault) {
             report_exception(f, "unrecoverable page fault; raising its fatal signal");
-            terminate_current_user(f);
+            terminate_current_user(f, r);
             return;
         }
         report_exception(f, "unrecoverable page fault");
@@ -504,7 +504,7 @@ static void exception_handler(struct interrupt_frame *f){
          * instruction and take the same exception forever. */
         if (process_terminate_from_fault) {
             report_exception(f, "no signal subsystem; killing process");
-            terminate_current_user(f);
+            terminate_current_user(f, 0);
             return;
         }
         report_exception(f, "no process-control hook; panicking");
@@ -532,7 +532,7 @@ static void exception_handler(struct interrupt_frame *f){
         case VECTOR_DEVICE_NOT_AVAILABLE:
             if (process_terminate_from_fault) {
                 report_exception(f, "killing process");
-                terminate_current_user(f);
+                terminate_current_user(f, 0);
                 return;
             }
             report_exception(f, "no process-control hook; panicking");

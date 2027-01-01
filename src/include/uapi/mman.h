@@ -20,6 +20,11 @@
 #define MAP_HUGETLB         0x40000
 #define MAP_FIXED_NOREPLACE 0x100000    /* exactly there, or EEXIST */
 
+/* msync(2) */
+#define MS_ASYNC        1
+#define MS_INVALIDATE   2
+#define MS_SYNC         4
+
 #define MREMAP_MAYMOVE      1
 #define MREMAP_FIXED        2
 

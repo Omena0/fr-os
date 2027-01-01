@@ -3,7 +3,8 @@
  *
  * The areas say what an address space means, and the page tables what is there now. An
  * area is a promise that a range belongs to the process. A page gets there when it is
- * used for the first time (fault.c), so a stack of 8 MiB costs what was touched of it.
+ * used for the first time (fault.c), so a stack of 8 MiB costs what was touched of it. An
+ * area can be a part of a file (filemap.c).
  *
  * The areas are in a list by address, and do not overlap. Neighbours that are alike are
  * one area. An operation on a range first splits the areas at its ends, and then has to
@@ -12,6 +13,7 @@
  * mm->lock covers the list and the page tables. It is taken with interrupts off, because
  * page faults need it too, and nothing sleeps under it.
  */
+#include <filemap.h>
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
@@ -19,6 +21,7 @@
 #include <mm.h>
 #include <pagecache.h>
 #include <pmm.h>
+#include <process.h>
 #include <spinlock.h>
 #include <types.h>
 #include <uapi/errno.h>
@@ -36,16 +39,37 @@
 
 /* ----------------------------------------------------------------- areas ---- */
 
+/* If this is the last user of a file, that can write to the disk. So not under a lock. */
+static void vma_free(struct vma *v)
+{
+    if (!v)
+        return;
+    file_put(v->file);
+    kfree(v, sizeof(*v));
+}
+
 static void vma_free_list(struct list_head *list)
 {
     struct vma *v, *next;
 
     list_for_each_entry_safe(v, next, list, list)
-        kfree(v, sizeof(*v));
+        vma_free(v);
 }
 
-/* The first area that ends after `addr`, or NULL. */
-static struct vma *vma_at_or_after(struct address_space *mm, virt_addr_t addr)
+/* A copy that is in no list. */
+static struct vma *vma_copy(const struct vma *v)
+{
+    struct vma *copy = kmalloc(sizeof(*copy));
+
+    if (!copy)
+        return NULL;
+    *copy = *v;
+    if (copy->file)
+        file_get(copy->file);
+    return copy;
+}
+
+struct vma *mm_vma_from(struct address_space *mm, virt_addr_t addr)
 {
     struct vma *v;
 
@@ -57,7 +81,7 @@ static struct vma *vma_at_or_after(struct address_space *mm, virt_addr_t addr)
 
 struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr)
 {
-    struct vma *v = mm ? vma_at_or_after(mm, addr) : NULL;
+    struct vma *v = mm ? mm_vma_from(mm, addr) : NULL;
 
     return v && v->start <= addr ? v : NULL;
 }
@@ -75,10 +99,10 @@ static int vma_split(struct address_space *mm, virt_addr_t addr)
 
     if (!v || v->start == addr)
         return 0;
-    upper = kmalloc(sizeof(*upper));
+    upper = vma_copy(v);
     if (!upper)
         return -ENOMEM;
-    *upper = *v;
+    upper->offset = v->file ? vma_file_offset(v, addr) : 0;
     upper->start = addr;
     v->end = addr;
     list_add(&upper->list, &v->list);
@@ -97,17 +121,19 @@ static void vma_join_next(struct address_space *mm, struct vma *v)
 {
     struct vma *next = vma_next(mm, v);
 
-    if (!next || next->start != v->end || next->prot != v->prot || next->flags != v->flags)
+    if (!next || next->start != v->end || next->prot != v->prot ||
+        next->flags != v->flags || next->file != v->file ||
+        (v->file && next->offset != vma_file_offset(v, v->end)))
         return;
     v->end = next->end;
     list_del(&next->list);
-    kfree(next, sizeof(*next));
+    vma_free(next);             /* `v` has the file too, so it is not the last user */
 }
 
 /* Put `v` in its place. Nothing may be there. */
 static void vma_insert(struct address_space *mm, struct vma *v)
 {
-    struct vma *after = vma_at_or_after(mm, v->start);
+    struct vma *after = mm_vma_from(mm, v->start);
 
     list_add_tail(&v->list, after ? &after->list : &mm->vma_list);
     vma_join_next(mm, v);
@@ -124,7 +150,7 @@ static int range_clear(struct address_space *mm, virt_addr_t start, virt_addr_t 
 
     if (rc < 0)
         return rc;
-    for (v = vma_at_or_after(mm, start); v && v->start < end; v = next) {
+    for (v = mm_vma_from(mm, start); v && v->start < end; v = next) {
         next = vma_next(mm, v);
         list_del(&v->list);
         list_add_tail(&v->list, gone);
@@ -136,7 +162,7 @@ static int range_clear(struct address_space *mm, virt_addr_t start, virt_addr_t 
 /* Whether every page of the range is in an area. */
 static bool range_is_mapped(struct address_space *mm, virt_addr_t start, virt_addr_t end)
 {
-    for (struct vma *v = vma_at_or_after(mm, start); v && v->start <= start;
+    for (struct vma *v = mm_vma_from(mm, start); v && v->start <= start;
          v = vma_next(mm, v)) {
         start = v->end;
         if (start >= end)
@@ -203,6 +229,7 @@ struct address_space *mm_create(void)
     mm->stack_top = STACK_TOP;
     mm->mmap_base = mm->mmap_next = MMAP_BASE;
     mm->refcount = 1;
+    filemap_add_mm(mm);
     return mm;
 }
 
@@ -216,6 +243,7 @@ void mm_put(struct address_space *mm)
 {
     if (!mm || __atomic_sub_fetch(&mm->refcount, 1, __ATOMIC_ACQ_REL) != 0)
         return;
+    filemap_remove_mm(mm);
     vmm_unmap_range(mm->pgd, 0, USER_ADDRESS_MAX);
     pt_free(mm->pgd);
     vma_free_list(&mm->vma_list);
@@ -227,12 +255,11 @@ static int copy_areas(struct address_space *to, struct address_space *from)
     struct vma *v;
 
     list_for_each_entry(v, &from->vma_list, list) {
-        struct vma *copy = kmalloc(sizeof(*copy));
+        struct vma *copy = vma_copy(v);
         int rc;
 
         if (!copy)
             return -ENOMEM;
-        *copy = *v;
         list_add_tail(&copy->list, &to->vma_list);
         rc = vmm_share_range(to->pgd, from->pgd, v->start, v->end);
         if (rc < 0)
@@ -283,7 +310,7 @@ static virt_addr_t find_free(struct address_space *mm, size_t len)
     for (size_t i = 0; i < ARRAY_SIZE(from); i++) {
         virt_addr_t start = MAX(from[i], mm->mmap_base);
 
-        for (struct vma *v = vma_at_or_after(mm, start); v && v->start < start + len;
+        for (struct vma *v = mm_vma_from(mm, start); v && v->start < start + len;
              v = vma_next(mm, v))
             start = v->end;
         if (start < MMAP_END && len <= MMAP_END - start)
@@ -292,8 +319,8 @@ static virt_addr_t find_free(struct address_space *mm, size_t len)
     return 0;
 }
 
-long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
-            uint32_t flags)
+long mm_map_file(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
+                 uint32_t flags, struct file *file, u64 offset)
 {
     struct list_head gone = LIST_HEAD_INIT(gone);
     bool fixed = flags & (VM_FIXED | VM_NOREPLACE);
@@ -314,7 +341,7 @@ long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t pro
         return -ENOMEM;
 
     irq = spinlock_irqsave(&mm->lock);
-    there = vma_at_or_after(mm, addr);
+    there = mm_vma_from(mm, addr);
     if (there && there->start < addr + len) {
         if (flags & VM_NOREPLACE)
             rc = -EEXIST;
@@ -335,6 +362,11 @@ long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t pro
         v->end = addr + len;
         v->prot = prot | VM_USER;
         v->flags = flags & ~(uint32_t)(VM_FIXED | VM_NOREPLACE);
+        if (file) {
+            file_get(file);
+            v->file = file;
+            v->offset = offset;
+        }
         vma_insert(mm, v);
     }
     spinlock_unlock_irqrestore(&mm->lock, irq);
@@ -344,6 +376,12 @@ long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t pro
         return rc;
     }
     return (long)addr;
+}
+
+long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
+            uint32_t flags)
+{
+    return mm_map_file(mm, addr, len, prot, flags, NULL, 0);
 }
 
 int mm_unmap(struct address_space *mm, virt_addr_t start, virt_addr_t end)
@@ -361,6 +399,18 @@ int mm_unmap(struct address_space *mm, virt_addr_t start, virt_addr_t end)
     return rc;
 }
 
+/* Whether everything in the range may have this protection. */
+static bool range_may_have(struct address_space *mm, virt_addr_t start, virt_addr_t end,
+                           uint32_t prot)
+{
+    if (!(prot & VM_WRITE))
+        return true;
+    for (struct vma *v = mm_vma_from(mm, start); v && v->start < end; v = vma_next(mm, v))
+        if ((v->flags & VM_SHARED) && !filemap_can_write(v->file))
+            return false;
+    return true;
+}
+
 int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uint32_t prot)
 {
     u64 flags;
@@ -371,12 +421,14 @@ int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uin
     flags = spinlock_irqsave(&mm->lock);
     if (!range_is_mapped(mm, start, end))
         rc = -ENOMEM;
+    else if (!range_may_have(mm, start, end, prot))
+        rc = -EACCES;
     if (rc == 0)
         rc = vma_split_range(mm, start, end);
     if (rc == 0) {
         struct vma *v;
 
-        for (v = vma_at_or_after(mm, start); v && v->start < end; v = vma_next(mm, v))
+        for (v = mm_vma_from(mm, start); v && v->start < end; v = vma_next(mm, v))
             v->prot = prot | VM_USER;
         vmm_protect_range(mm->pgd, start, end, prot | VM_USER);
         /* Backwards, because joining removes the later one. */
@@ -447,7 +499,7 @@ long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t
     if (to && (!range_valid(to, to + new_len) ||
                (to < from + old_len && from < to + new_len)))
         return -EINVAL;
-    moved = kmalloc(sizeof(*moved));
+    moved = kmalloc_zeroed(sizeof(*moved));
     if (!moved)
         return -ENOMEM;
 
@@ -478,6 +530,8 @@ long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t
     if (rc < 0)
         goto out;
     *moved = *mm_find_vma(mm, from);
+    if (moved->file)
+        file_get(moved->file);
     range_clear(mm, from, from + old_len, &gone);
     moved->start = to;
     moved->end = to + new_len;
@@ -487,6 +541,6 @@ long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t
 out:
     spinlock_unlock_irqrestore(&mm->lock, flags);
     vma_free_list(&gone);
-    kfree(moved, sizeof(*moved));
+    vma_free(moved);
     return rc;
 }

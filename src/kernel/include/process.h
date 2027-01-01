@@ -40,6 +40,9 @@ struct file_ops {
     int (*fsync)(struct file *f);       /* NULL means EINVAL */
     /* One directory entry per call; NULL means ENOTDIR. */
     int (*readdir)(struct file *f, struct kdirent *out, size_t cap);
+    /* What mmap(2) of this file maps: a file of a filesystem, with a reference, or memory
+     * with zeroes (NULL). Without this, it is ENODEV. */
+    int (*mmap)(struct file *f, u64 len, bool shared, struct file **out);
     int (*release)(struct file *f);
 };
 

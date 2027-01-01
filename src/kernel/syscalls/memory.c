@@ -2,10 +2,13 @@
  * memory.c - the address space of a process.
  */
 #include <types.h>
+#include <filemap.h>
 #include <mm.h>
 #include <process.h>
 #include <syscall.h>
 #include <uapi/mman.h>
+#include <uapi/mount.h>
+#include <vfs.h>
 #include "syscalls.h"
 
 /* The most that one brk() adds. */
@@ -55,22 +58,88 @@ long sc_brk(struct syscall_regs *r)
     return result;
 }
 
+/* Whether the file can be mapped in this way. */
+static int may_map(const struct file *f, u64 prot, bool shared)
+{
+    u32 access = f->f_flags & O_ACCMODE;
+
+    if (access == O_WRONLY || (shared && (prot & PROT_WRITE) && access != O_RDWR))
+        return -EACCES;
+    if ((prot & PROT_EXEC) && vfs_file_is_fs(f) && (f->path.mnt->mnt_flags & MS_NOEXEC))
+        return -EPERM;
+    return f->ops->mmap ? 0 : -ENODEV;
+}
+
+/* What mmap(2) maps: a file with a reference, or NULL for private memory. */
+static int mapped_file(int fd, u64 len, u64 prot, u64 flags, struct file **out)
+{
+    bool shared = flags & MAP_SHARED;
+    struct file *f;
+    int rc;
+
+    *out = NULL;
+    if (flags & MAP_ANONYMOUS)
+        return shared ? vfs_memory_file("dev/zero", ALIGN_UP(len, PAGE_SIZE), out) : 0;
+    f = fd_get(current_task(), fd);
+    if (!f)
+        return -EBADF;
+    rc = may_map(f, prot, shared);
+    if (rc == 0)
+        rc = f->ops->mmap(f, ALIGN_UP(len, PAGE_SIZE), shared, out);
+    file_put(f);
+    return rc;
+}
+
 /* mmap(addr, len, prot, flags, fd, offset) */
 long sc_mmap(struct syscall_regs *r)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 prot = arg2(r), flags = arg3(r);
+    u64 len = arg1(r), prot = arg2(r), flags = arg3(r), offset = arg5(r);
     u32 how = flags & MAP_FIXED_NOREPLACE ? VM_NOREPLACE : flags & MAP_FIXED ? VM_FIXED : 0;
+    struct file *file;
+    long rc;
 
     if (!mm)
         return -ENOMEM;
-    if (!arg1(r) || !prot_valid(prot))
+    if (!len || !prot_valid(prot) || (offset & (PAGE_SIZE - 1)))
         return -EINVAL;
     if ((flags & MAP_SHARED) && (flags & MAP_PRIVATE))
         return -EINVAL;
-    if (!(flags & MAP_ANONYMOUS))
-        return -ENOSYS;
-    return mm_map(mm, arg0(r), arg1(r), (u32)prot, how);
+    if (len > USER_ADDRESS_MAX)
+        return -ENOMEM;
+    if (offset + len + PAGE_SIZE < offset)
+        return -EOVERFLOW;
+    rc = mapped_file((int)arg4(r), len, prot, flags, &file);
+    if (rc < 0)
+        return rc;
+    if (file && (flags & MAP_SHARED))
+        how |= VM_SHARED;
+    if ((how & VM_SHARED) && (prot & PROT_WRITE) && !filemap_can_write(file))
+        rc = -EINVAL;           /* the filesystem has nothing for it */
+    if (rc == 0)
+        rc = mm_map_file(mm, arg0(r), len, (u32)prot, how, file,
+                         flags & MAP_ANONYMOUS ? 0 : offset);
+    file_put(file);             /* the mapping has its own reference */
+    return rc;
+}
+
+/* msync(addr, len, flags). Without MS_SYNC there is nothing to do: what is written gets to
+ * the disk soon, and everybody sees the same pages. */
+long sc_msync(struct syscall_regs *r)
+{
+    struct address_space *mm = syscall_user_mm();
+    u64 flags = arg2(r), end;
+
+    if (!mm || (flags & ~(u64)(MS_ASYNC | MS_SYNC | MS_INVALIDATE)) ||
+        ((flags & MS_ASYNC) && (flags & MS_SYNC)) || (arg0(r) & (PAGE_SIZE - 1)))
+        return -EINVAL;
+    if (!arg1(r))
+        return 0;
+    if (!range_end(arg0(r), arg1(r), &end))
+        return -ENOMEM;
+    if (!(flags & MS_SYNC))
+        return mm_is_mapped(mm, arg0(r), end) ? 0 : -ENOMEM;
+    return mm_sync(mm, arg0(r), end);
 }
 
 /* A range where nothing is mapped is no mistake. */

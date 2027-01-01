@@ -149,6 +149,7 @@ long sc_mprotect(struct syscall_regs *r);
 long sc_mremap(struct syscall_regs *r);
 long sc_mlock(struct syscall_regs *r);
 long sc_munlock(struct syscall_regs *r);
+long sc_msync(struct syscall_regs *r);
 long sc_madvise(struct syscall_regs *r);
 
 /* poll.c */

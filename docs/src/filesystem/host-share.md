@@ -46,7 +46,8 @@ The server does not tell when something changes. So the superblock has the flag
   `O_APPEND`.
 - `inode_ops.prepare` opens the file on the server when a program opens it. So an error shows
   up there, and the file stays readable after its name is gone.
-- Contents are never cached.
+- `read` and `write` always ask the server. Only `mmap` keeps contents in the page cache, and
+  each new mapping reads them again. Mappings can be private, or shared and only read.
 
 That makes each operation a few round trips to the host. It is meant for
 development; a disk is faster.

@@ -243,6 +243,7 @@ static const struct inode_ops v9fs_inode_ops = {
     .readlink = v9fs_readlink,
     .read     = v9fs_read,
     .write    = v9fs_write,
+    .read_pages = v9fs_read_pages,
     .truncate = v9fs_truncate,
     .store    = v9fs_store,
     .readdir  = v9fs_readdir,

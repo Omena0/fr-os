@@ -1,6 +1,7 @@
 /*
  * pagecache.c - the contents of files that are in memory. See pagecache.h.
  */
+#include <filemap.h>
 #include <kstring.h>
 #include <pagecache.h>
 #include <pmm.h>
@@ -81,18 +82,20 @@ static void free_page(struct cached_page *p)
     kfree(p, sizeof(*p));
 }
 
-/* Drop up to `count` clean pages that nobody uses. */
+/* Drop up to `count` clean pages that nobody uses. What has to stay goes to the end of the
+ * list, and is not looked at again soon. */
 static size_t drop_unused(size_t count)
 {
-    struct cached_page *p, *next;
     size_t freed = 0;
 
-    list_for_each_entry_safe(p, next, &lru, lru) {
-        if (freed == count)
-            break;
-        /* Dropping a page of a process would free nothing. */
-        if ((p->flags & CACHED_DIRTY) || page_is_shared(p->page))
+    for (u64 left = stats.pages; left && freed < count && !list_empty(&lru); left--) {
+        struct cached_page *p = list_entry(lru.next, struct cached_page, lru);
+
+        /* Dropping a page that a process has too would free nothing. */
+        if ((p->flags & CACHED_DIRTY) || page_is_shared(p->page)) {
+            list_move(&p->lru, &lru);
             continue;
+        }
         free_page(p);
         freed++;
     }
@@ -201,7 +204,7 @@ void pagecache_dirty(struct cached_page *p)
     struct page_cache *cache = &p->inode->pages;
 
     p->flags |= CACHED_VALID;
-    if ((p->flags & CACHED_DIRTY) || !has_storage(p->inode))
+    if ((p->flags & CACHED_DIRTY) || !p->inode->i_ops->write_pages)
         return;
     p->flags |= CACHED_DIRTY;
     if (list_empty(&cache->dirty))
@@ -303,6 +306,15 @@ static void read_ahead(struct vfs_inode *in, u64 index, u64 end)
     prefetch(in, from, MIN(to, pages_for(in->size)));
 }
 
+int pagecache_fault(struct vfs_inode *in, u64 index, struct cached_page **out)
+{
+    if (index >= pages_for(in->size))
+        return -ENXIO;
+    if (has_storage(in))
+        read_ahead(in, index, index + 1);
+    return pagecache_get(in, index, out);
+}
+
 ssize_t pagecache_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
 {
     size_t done = 0;
@@ -337,13 +349,46 @@ ssize_t pagecache_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
 
 /* ------------------------------------------------------------ changing ------- */
 
-/* The file gets longer. A mapping can have left something in the page with its end. */
+int pagecache_make_writable(struct cached_page *p)
+{
+    const struct inode_ops *ops = p->inode->i_ops;
+    int rc;
+
+    if (p->flags & CACHED_WRITABLE)
+        return 0;
+    rc = ops->make_writable ? ops->make_writable(p->inode, p) : -EIO;
+    if (rc < 0)
+        return rc;
+    /* The driver can have written it already, in the middle of this. */
+    pagecache_dirty(p);
+    if (p->flags & CACHED_DIRTY)
+        p->flags |= CACHED_WRITABLE;
+    return 0;
+}
+
+/* From now on, a write to one of these pages asks again. */
+static void write_protect(struct cached_page **pages, u32 count)
+{
+    bool needed = false;
+
+    for (u32 i = 0; i < count; i++) {
+        needed |= pages[i]->flags & CACHED_WRITABLE;
+        pages[i]->flags &= ~CACHED_WRITABLE;
+    }
+    if (needed)
+        filemap_write_protect(pages[0]->inode, pages[0]->index, pages[0]->index + count);
+}
+
+/* The file gets longer. A mapping can have left something in the page with its end, and the
+ * new part of that page may need a place on the disk. */
 static void grow(struct vfs_inode *in, u64 size)
 {
     struct cached_page *p = radix_get(&in->pages.pages, in->size >> PAGE_SHIFT);
 
-    if (p && (p->flags & CACHED_VALID))
+    if (p && (p->flags & CACHED_VALID)) {
+        write_protect(&p, 1);
         clear_tail(p);
+    }
     in->size = size;
 }
 
@@ -364,12 +409,30 @@ void pagecache_copy_in(struct vfs_inode *in, struct cached_page **pages, u64 off
     }
 }
 
+void pagecache_update(struct vfs_inode *in, u64 off, const void *buf, size_t len)
+{
+    size_t done = 0;
+
+    if (len && off + len > in->size)
+        grow(in, off + len);
+    while (done < len) {
+        struct cached_page *p = radix_get(&in->pages.pages, (off + done) >> PAGE_SHIFT);
+        size_t within = (size_t)((off + done) & (PAGE_SIZE - 1));
+        size_t n = MIN(len - done, PAGE_SIZE - within);
+
+        if (p && (p->flags & CACHED_VALID))
+            memcpy(p->data + within, (const u8 *)buf + done, n);
+        done += n;
+    }
+}
+
 static int zero_part(struct vfs_inode *in, u64 off, size_t len)
 {
     struct cached_page *p;
     int rc;
 
-    if (!len || (!has_storage(in) && !radix_get(&in->pages.pages, off >> PAGE_SHIFT)))
+    /* If nothing is written back, only a page that is there matters. */
+    if (!len || (!in->i_ops->write_pages && !radix_get(&in->pages.pages, off >> PAGE_SHIFT)))
         return 0;
     rc = pagecache_get(in, off >> PAGE_SHIFT, &p);
     if (rc < 0)
@@ -380,11 +443,17 @@ static int zero_part(struct vfs_inode *in, u64 off, size_t len)
     return 0;
 }
 
-/* Forget the pages [index, end). */
+/* Forget the pages [index, end), for processes that have mapped them too. */
 static void drop_range(struct vfs_inode *in, u64 index, u64 end)
 {
     struct cached_page *p;
 
+    for (u64 i = index; (p = radix_next(&in->pages.pages, &i)) && i < end; i++) {
+        if (page_is_shared(p->page)) {
+            filemap_unmap(in, i, end);
+            break;
+        }
+    }
     for (; (p = radix_next(&in->pages.pages, &index)) && index < end; index++) {
         if (p->refs)
             p->flags &= ~CACHED_VALID;
@@ -432,6 +501,15 @@ void pagecache_drop(struct vfs_inode *in)
     drop_range(in, 0, ~0ULL);
 }
 
+void pagecache_forget(struct vfs_inode *in)
+{
+    struct cached_page *p;
+
+    for (u64 i = 0; (p = radix_next(&in->pages.pages, &i)); i++)
+        if (!p->refs && !(p->flags & CACHED_DIRTY) && !page_is_shared(p->page))
+            free_page(p);
+}
+
 /* -------------------------------------------------------- writing back ------- */
 
 static bool index_before(const struct list_head *a, const struct list_head *b)
@@ -456,10 +534,12 @@ int pagecache_write(struct vfs_inode *in)
 
             if (count && p->index != pages[0]->index + count)
                 break;
-            clear_tail(p);
             pages[count++] = p;
             next = next->next;
         }
+        write_protect(pages, count);
+        for (u32 i = 0; i < count; i++)
+            clear_tail(pages[i]);
         rc = in->i_ops->write_pages(in, pages, count);
         if (rc < 0)
             return rc;

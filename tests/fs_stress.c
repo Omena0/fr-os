@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <uapi/syscall.h>
@@ -222,8 +223,22 @@ static void check_all(void)
 
 /* -------------------------------------------------------------- operations -- */
 
+/* A file that stays mapped while everything else happens to it. */
+static struct entry *mapped;
+static unsigned char *map;
+
+static void unmap(void)
+{
+    if (map)
+        munmap(map, SIZE_MAX_);
+    map = NULL;
+    mapped = NULL;
+}
+
 static void forget(struct entry *e)
 {
+    if (e == mapped)
+        unmap();
     free(e->data);
     *e = (struct entry){ 0 };
 }
@@ -295,6 +310,47 @@ static void op_write(void)
     } else {
         rnd(8);
     }
+}
+
+/* Change a file through a mapping, and look at all of it there. */
+static void op_map(void)
+{
+    uint32_t stamp = rnd(1u << 30);
+    int pieces = (int)rnd(12);
+
+    if (!mapped || rnd(4) == 0) {
+        unmap();
+        mapped = pick(FILE_);
+        if (!mapped)
+            return;
+        if (real) {
+            int fd = open(path_of(mapped), shared ? O_RDONLY : O_RDWR);
+
+            NEED(fd >= 0, "open", path_of(mapped));
+            map = mmap(NULL, SIZE_MAX_, shared ? PROT_READ : PROT_READ | PROT_WRITE,
+                       MAP_SHARED, fd, 0);
+            NEED(map != MAP_FAILED, "mmap", path_of(mapped));
+            close(fd);
+        }
+    }
+    for (int i = 0; i < pieces && mapped->size && !shared; i++) {
+        size_t off = rnd((uint32_t)mapped->size), len = rnd(6000) + 1;
+
+        for (size_t k = off; k < off + len && k < mapped->size; k++) {
+            mapped->data[k] = (unsigned char)((stamp + k) | 1);
+            if (real)
+                map[k] = mapped->data[k];
+        }
+    }
+    for (size_t i = 0; real && i < mapped->size; i++) {
+        if (map[i] != mapped->data[i]) {
+            printf("\nbyte %zu of %zu is %02x and not %02x", i, mapped->size, map[i],
+                   mapped->data[i]);
+            fail("contents of the mapping of", path_of(mapped));
+        }
+    }
+    if (rnd(6) == 0 && real)
+        NEED(msync(map, SIZE_MAX_, MS_SYNC) == 0, "msync", path_of(mapped));
 }
 
 static void op_truncate(void)
@@ -489,8 +545,10 @@ static void step(void)
 
     if (what < 20)
         op_create();
-    else if (what < 50)
+    else if (what < 43)
         op_write();
+    else if (what < 50)
+        op_map();
     else if (what < 58)
         op_truncate();
     else if (what < 68)

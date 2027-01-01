@@ -639,7 +639,8 @@ static ssize_t frfs_read_data(struct vfs_inode *in, u64 off, void *buf,
 }
 
 /* Write file data, allocating blocks as needed, and store the inode. A failure
- * part-way reports the bytes that made it. */
+ * part-way reports the bytes that made it. Nothing is written later, so what the page
+ * cache has of the file is only a copy for readers and mappings. */
 static ssize_t frfs_write_data(struct vfs_inode *in, u64 off, const void *buf,
                                size_t len)
 {
@@ -676,8 +677,7 @@ static ssize_t frfs_write_data(struct vfs_inode *in, u64 off, const void *buf,
         done += n;
     }
 
-    if (off + done > in->size && done)
-        in->size = off + done;
+    pagecache_update(in, off, buf, done);
     vfs_touch(in);
     src = frfs_store_inode(in);
     if (src < 0)
@@ -1119,7 +1119,39 @@ static ssize_t frfs_read(struct vfs_inode *in, u64 off, void *buf, size_t len)
 {
     if ((in->mode & VFS_IFMT) != VFS_IFREG)
         return -EISDIR;
-    return frfs_read_data(in, off, buf, len);
+    return pagecache_read(in, off, buf, len);
+}
+
+static int frfs_read_pages(struct vfs_inode *in, struct cached_page **pages, u32 count)
+{
+    for (u32 i = 0; i < count; i++) {
+        ssize_t n = frfs_read_data(in, pages[i]->index << PAGE_SHIFT, pages[i]->data,
+                                   PAGE_SIZE);
+
+        if (n < 0)
+            return (int)n;
+        memset(pages[i]->data + n, 0, PAGE_SIZE - (size_t)n);
+    }
+    return 0;
+}
+
+/* Only pages of mappings get here. Their blocks are there already. */
+static int frfs_write_pages(struct vfs_inode *in, struct cached_page **pages, u32 count)
+{
+    struct frfs_volume *vol = frfs_vol(in);
+
+    for (u32 i = 0; i < count; i++) {
+        u32 block;
+        int rc = frfs_bmap(in, (u32)pages[i]->index, &block, NULL);
+
+        if (rc == 0 && block) {
+            memcpy(frfs_fetch_zeroed(vol, FRFS_DATA, block), pages[i]->data, PAGE_SIZE);
+            rc = frfs_store(vol, FRFS_DATA);
+        }
+        if (rc < 0)
+            return rc;
+    }
+    return 0;
 }
 
 static ssize_t frfs_write(struct vfs_inode *in, u64 off, const void *buf,
@@ -1160,6 +1192,17 @@ static int frfs_reserve(struct vfs_inode *in, u32 index)
     return frfs_store(frfs_vol(in), FRFS_DATA);
 }
 
+static int frfs_make_writable(struct vfs_inode *in, struct cached_page *page)
+{
+    int rc = frfs_reserve(in, (u32)page->index);
+
+    if (rc < 0)
+        return rc;
+    vfs_touch(in);
+    rc = frfs_store_inode(in);
+    return rc < 0 ? rc : frfs_commit(frfs_vol(in));
+}
+
 static int frfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
 {
     bool punch = mode & FALLOC_FL_PUNCH_HOLE;
@@ -1171,6 +1214,8 @@ static int frfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
             return -EFBIG;
         end = FRFS_MAX_SIZE;
     }
+    if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+        rc = pagecache_zero(in, off, MIN(end, in->size));
     for (u64 pos = off; rc == 0 && pos < end;) {
         u32 index = (u32)(pos / FRFS_BLOCK_SIZE);
         size_t from = (size_t)(pos % FRFS_BLOCK_SIZE);
@@ -1187,7 +1232,7 @@ static int frfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
 
     /* Storage that was reserved before the volume was full stays reserved. */
     if (rc == 0 && !(mode & FALLOC_FL_KEEP_SIZE) && end > in->size)
-        in->size = end;
+        pagecache_resize(in, end);
     vfs_touch(in);
     src = frfs_store_inode(in);
     if (src == 0)
@@ -1197,7 +1242,7 @@ static int frfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
 
 static int frfs_truncate(struct vfs_inode *in, u64 size)
 {
-    size_t tail = (size_t)(size % FRFS_BLOCK_SIZE);
+    bool shrink = size < in->size;
     int rc;
 
     if ((in->mode & VFS_IFMT) != VFS_IFREG)
@@ -1205,31 +1250,15 @@ static int frfs_truncate(struct vfs_inode *in, u64 size)
     if (size > FRFS_MAX_SIZE)
         return -EFBIG;
 
-    if (size < in->size) {
-        /* Growing the file again must not bring the old bytes back. */
-        if (tail) {
-            u32 block;
-            u8 *data;
-
-            rc = frfs_bmap(in, (u32)(size / FRFS_BLOCK_SIZE), &block, NULL);
-            if (rc < 0)
-                return rc;
-            if (block) {
-                rc = frfs_fetch(frfs_vol(in), FRFS_DATA, block, &data);
-                if (rc < 0)
-                    return rc;
-                memset(data + tail, 0, FRFS_BLOCK_SIZE - tail);
-                rc = frfs_store(frfs_vol(in), FRFS_DATA);
-                if (rc < 0)
-                    return rc;
-            }
-        }
+    /* That zeroes the rest of the last block too. */
+    rc = pagecache_resize(in, size);
+    if (rc == 0)
+        rc = pagecache_write(in);
+    if (rc == 0 && shrink)
         rc = frfs_free_blocks_from(in, (u32)((size + FRFS_BLOCK_SIZE - 1) /
                                              FRFS_BLOCK_SIZE));
-        if (rc < 0)
-            return rc;
-    }
-    in->size = size;
+    if (rc < 0)
+        return rc;
     vfs_touch(in);
     rc = frfs_store_inode(in);
     return rc < 0 ? rc : frfs_commit(frfs_vol(in));
@@ -1281,8 +1310,10 @@ static int frfs_readdir(struct vfs_inode *dir, u64 *pos, struct kdirent *out,
 static int frfs_fsync(struct vfs_inode *in)
 {
     struct frfs_volume *vol = frfs_vol(in);
-    int rc = frfs_commit(vol);
+    int rc = pagecache_write_super(in->i_sb);
 
+    if (rc == 0)
+        rc = frfs_commit(vol);
     if (rc < 0)
         return rc;
     return block_flush(vol->dev) < 0 ? -EIO : 0;
@@ -1330,6 +1361,9 @@ static const struct inode_ops frfs_inode_ops = {
     .readlink = frfs_readlink,
     .read     = frfs_read,
     .write    = frfs_write,
+    .read_pages = frfs_read_pages,
+    .write_pages = frfs_write_pages,
+    .make_writable = frfs_make_writable,
     .truncate = frfs_truncate,
     .store    = frfs_attributes_changed,
     .fallocate = frfs_fallocate,
@@ -1461,10 +1495,12 @@ static void frfs_reclaim_orphans(struct vfs_super *sb)
              "shutdown", count);
 }
 
-/* Every operation writes what it changes, so only the cache of the drive is left. */
+/* Every operation writes what it changes, except for changes to mapped files. */
 static int frfs_stop(struct vfs_super *sb)
 {
-    return block_flush(((struct frfs_volume *)sb->s_private)->dev);
+    int rc = pagecache_write_super(sb);
+
+    return rc < 0 ? rc : block_flush(((struct frfs_volume *)sb->s_private)->dev);
 }
 
 static int frfs_statfs(struct vfs_super *sb, struct statfs *out)
@@ -1485,6 +1521,7 @@ static void frfs_release(struct vfs_super *sb)
 }
 
 static const struct super_ops frfs_super_ops = {
+    .writeback = pagecache_write_super,
     .stop = frfs_stop,
     .statfs = frfs_statfs,
     .release = frfs_release,

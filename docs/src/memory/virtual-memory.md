@@ -58,7 +58,19 @@ uses 1 GiB or 2 MiB pages, where no such hazard exists.
 
 `MAP_FIXED` replaces what is in the range. `MAP_FIXED_NOREPLACE` fails with `EEXIST` instead. Nothing can be writable and executable at the same time.
 
-Files cannot be mapped yet, and memory of `MAP_SHARED` is not shared with a child. Both need the page cache.
+## Files and Shared Memory
+
+An area can be a part of a file (`vma.file`, `vma.offset`). `src/kernel/mm/filemap.c` connects it to the [page cache](../filesystem/page-cache.md): a process gets the cached pages themselves, so there is only one copy, and `read` and `write` use it too.
+
+- **Private.** The page is never writable. The first write makes a copy, as after a `fork`.
+- **Shared.** The first write calls `inode_ops.make_writable`, which reserves a place on the disk, and the page is dirty. Before it is written back, all processes lose the permission to write to it. So the next write is noticed again.
+- **A file gets shorter.** All processes lose the pages behind the new end. The next access is `SIGBUS`. A copy that a private mapping has made of such a page is lost only if the page was in the cache too.
+
+To take pages away, the kernel looks through all address spaces. It does that only for pages that have more users than the cache.
+
+Memory that is shared without a file (`MAP_SHARED | MAP_ANONYMOUS`) is a file without a name on a ramfs that is not mounted (`vfs_memory_file()`). Futexes work between processes: a word in shared memory is known by its place in the file (`mm_word_at()`).
+
+A page fault in a file takes `vfs_lock()`, and only then `mm->lock`.
 
 ## Page Faults
 

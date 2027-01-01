@@ -39,12 +39,11 @@ static void futex_unregister(struct task *task)
 {
     list_del(&task->futex_node);
     list_init(&task->futex_node);
-    task->futex_mm = NULL;
-    task->futex_address = 0;
+    task->futex_word = (struct mm_word){ 0 };
     task->futex_waiting = false;
 }
 
-static long futex_wake_key(struct address_space *mm, u64 address, u32 count)
+static long futex_wake_key(struct mm_word word, u32 count)
 {
     struct list_head wake_list = LIST_HEAD_INIT(wake_list);
     long woken = 0;
@@ -64,11 +63,12 @@ static long futex_wake_key(struct address_space *mm, u64 address, u32 count)
              * dead bookkeeping, not a waiter; remove it so the list stays
              * traversable. */
             klog_emit(KLOG_WARN, "futex", "removing corrupt node pid=%u addr=%#lx",
-                      task->pid, (unsigned long)task->futex_address);
+                      task->pid, (unsigned long)task->futex_word.offset);
             futex_unregister(task);
             continue;
         }
-        if (task->futex_mm != mm || task->futex_address != address)
+        if (task->futex_word.object != word.object ||
+            task->futex_word.offset != word.offset)
             continue;
         /*
          * The task is no longer protected by futex_waiters once this lock is
@@ -148,8 +148,7 @@ long futex_wait_user(u64 address, u32 expected)
             continue;
         }
 
-        task->futex_mm = task->mm;
-        task->futex_address = address;
+        task->futex_word = mm_word_at(task->mm, address);
         task->futex_waiting = true;
         list_add_tail(&task->futex_node, &futex_waiters);
         task->state = TASK_BLOCKED;
@@ -193,7 +192,7 @@ long futex_wake_user(u64 address, u32 count)
     if (copy_from_user(&value, address, sizeof(value)) < 0)
         return -EFAULT;
 
-    return futex_wake_key(task->mm, address, count);
+    return futex_wake_key(mm_word_at(task->mm, address), count);
 }
 
 void futex_clear_child_tid(struct task *task)
@@ -209,5 +208,5 @@ void futex_clear_child_tid(struct task *task)
     if (copy_to_mm(task->mm, address, &zero, sizeof(zero)) < 0)
         return;
 
-    (void)futex_wake_key(task->mm, address, 1);
+    (void)futex_wake_key(mm_word_at(task->mm, address), 1);
 }

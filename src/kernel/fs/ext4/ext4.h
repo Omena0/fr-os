@@ -238,6 +238,7 @@ ssize_t ext4_read(struct vfs_inode *in, u64 off, void *buf, size_t len);
 ssize_t ext4_write(struct vfs_inode *in, u64 off, const void *buf, size_t len);
 int ext4_read_pages(struct vfs_inode *in, struct cached_page **pages, u32 count);
 int ext4_write_pages(struct vfs_inode *in, struct cached_page **pages, u32 count);
+int ext4_make_writable(struct vfs_inode *in, struct cached_page *page);
 int ext4_truncate(struct vfs_inode *in, u64 size);
 int ext4_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len);
 int ext4_fsync(struct vfs_inode *in);

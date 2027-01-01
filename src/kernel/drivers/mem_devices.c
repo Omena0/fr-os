@@ -30,6 +30,14 @@ static ssize_t read_zeros(struct file *f, void *buf, size_t count)
     return (ssize_t)count;
 }
 
+/* Each mapping of /dev/zero is memory of its own. */
+static int map_zeros(struct file *f, u64 len, bool shared, struct file **out)
+{
+    (void)f;
+    *out = NULL;
+    return shared ? vfs_memory_file("dev/zero", len, out) : 0;
+}
+
 static ssize_t write_away(struct file *f, const void *buf, size_t count)
 {
     (void)f, (void)buf;
@@ -58,7 +66,7 @@ static const struct file_ops null_ops = {
     .read = read_nothing, .write = write_away, .stat = mem_stat,
 };
 static const struct file_ops zero_ops = {
-    .read = read_zeros, .write = write_away, .stat = mem_stat,
+    .read = read_zeros, .write = write_away, .stat = mem_stat, .mmap = map_zeros,
 };
 static const struct file_ops full_ops = {
     .read = read_zeros, .write = write_full, .stat = mem_stat,

@@ -363,13 +363,14 @@ void process_deliver_signal(int signo, struct interrupt_frame *frame)
 
 /*
  * Terminate the task described by `frame`. Used for exceptions that are fatal to
- * the process when no signal machinery exists to report them more gracefully.
+ * the process when no signal machinery exists to report them more gracefully. `error` is
+ * what mm_handle_fault() returned for a page fault, and 0 for the others.
  *
  * Also weak, for the same reason. If neither hook is present the exception layer
  * panics rather than continuing; see "Exception Handling" in
  * docs/src/kernel/interrupt-handling.md.
  */
-void process_terminate_from_fault(struct interrupt_frame *frame)
+void process_terminate_from_fault(struct interrupt_frame *frame, long error)
     __attribute__((weak));
 
 #endif /* INTERRUPT_H */

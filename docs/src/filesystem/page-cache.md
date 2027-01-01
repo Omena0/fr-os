@@ -22,11 +22,13 @@ All of this is under `vfs_lock()`.
 |---|---|
 | `inode_ops.read_pages` | Fill pages that follow each other, up to `PAGECACHE_RUN` (32) |
 | `inode_ops.write_pages` | Write pages that follow each other |
+| `inode_ops.make_writable` | Prepare for writes of a process that has the page mapped |
 
-ext4 has both. A filesystem without `read_pages` can use the cache as its storage, as ramfs
+ext4 has all of them. A filesystem without `read_pages` can use the cache as its storage, as ramfs
 does for `/tmp`: such pages are never dropped or written, and a hole takes no memory. FrFS
-and 9P do not use the cache. A file of the host can change at any time, without the guest
-hearing of it.
+writes at once, and updates the pages that there are with `pagecache_update()`. 9P uses the
+cache only for mappings that are read, because a file of the host can change at any time
+without the guest hearing of it. `mmap` forgets what was read before.
 
 ## Reading
 
@@ -56,7 +58,7 @@ The cache may use all memory that nobody else needs:
 | Less than 1/16 | Processes that need memory make files give up some, so that the kernel keeps a reserve |
 | None | The same again, until there is memory or nothing left to drop. Then the process gets `SIGSEGV` |
 
-Files in `/tmp` cannot be dropped. They get `ENOSPC` when only 1/4 of the memory is free or
+Pages that a process has mapped are not dropped. Files in `/tmp` cannot be dropped. They get `ENOSPC` when only 1/4 of the memory is free or
 could be.
 
 There is no thread that frees memory in the background. Whoever needs it calls

@@ -9,6 +9,8 @@
 #include <spinlock.h>
 #include <types.h>
 
+struct file;
+
 /* The user half. No address from here on can belong to a process. */
 #define USER_ADDRESS_MAX 0x0000800000000000ULL
 
@@ -23,14 +25,24 @@
 #define VM_FIXED     0x0100u    /* exactly at `addr`, instead of what is there */
 #define VM_NOREPLACE 0x0200u    /* exactly at `addr`, if nothing is there */
 
+/* vma.flags: others see what is written there, and it gets to the file. Needs a file. */
+#define VM_SHARED    0x0400u
+
 /* A range of addresses with the same properties. */
 struct vma {
     virt_addr_t start;
     virt_addr_t end;            /* the first address after it */
     uint32_t prot;              /* VM_READ and so on */
     uint32_t flags;
+    struct file *file;          /* what is there, with a reference. NULL: memory */
+    u64 offset;                 /* of `start` in the file */
     struct list_head list;
 };
+
+static inline u64 vma_file_offset(const struct vma *v, virt_addr_t addr)
+{
+    return v->offset + (addr - v->start);
+}
 
 struct address_space {
     phys_addr_t pgd;            /* the top level of the page tables */
@@ -38,6 +50,7 @@ struct address_space {
     spinlock_t brk_lock;        /* one brk() at a time */
     struct list_head vma_list;  /* by address */
     volatile s32 refcount;      /* tasks that use it */
+    struct list_head all_node;  /* of all address spaces (filemap.c) */
 
     virt_addr_t start_code, end_code;
     virt_addr_t start_data, end_data;
@@ -61,19 +74,27 @@ struct address_space *mm_fork(struct address_space *mm);
 
 /* The area with `addr`, or NULL. The caller holds mm->lock. */
 struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr);
+/* The same, or else the next area after it. */
+struct vma *mm_vma_from(struct address_space *mm, virt_addr_t addr);
 
 /*
  * Ranges. `start` and `end` have to be page aligned (-EINVAL), lengths are rounded up.
  * mm_map() returns the address, and mm_remap() too. Something missing in the range is
- * -ENOMEM, except for mm_unmap().
+ * -ENOMEM, except for mm_unmap(). mm_protect() returns -EACCES if it would make a file
+ * writable that is not.
  */
 long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
             uint32_t flags);
+/* The same for a file, which gets one more reference. `offset` is page aligned. */
+long mm_map_file(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
+                 uint32_t flags, struct file *file, u64 offset);
 int mm_unmap(struct address_space *mm, virt_addr_t start, virt_addr_t end);
 int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uint32_t prot);
 /* Forget the contents. The next access finds zeroes. */
 int mm_discard(struct address_space *mm, virt_addr_t start, virt_addr_t end);
 bool mm_is_mapped(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+/* Write what was changed in shared mappings to their files, all of it. */
+int mm_sync(struct address_space *mm, virt_addr_t start, virt_addr_t end);
 /* Change the length, and move it if that is allowed and needed, or to `to` if that is
  * not 0. All of it has to be one area (-EFAULT). */
 long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t new_len,
@@ -84,7 +105,8 @@ long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t
 /*
  * Get the page for an access: `error_code` says which, as the processor does (PF_*).
  * Returns 0 if the access can be tried again, -EFAULT if nothing is mapped there,
- * -EACCES if that is not allowed, and -ENOMEM.
+ * -EACCES if that is not allowed, and -ENOMEM. If a file is mapped there, also -ENXIO
+ * behind its end, and the error of the filesystem.
  *
  * `mm` need not be the one that is in use: execve() fills a new one.
  */
@@ -92,6 +114,14 @@ long mm_handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_
 
 /* The address space of the running task, if the processor uses it, or NULL. */
 struct address_space *current_mm(void);
+
+/* What a word in memory is, whatever address a process has it at: the same for two
+ * processes if they share the memory. */
+struct mm_word {
+    const void *object;
+    u64 offset;
+};
+struct mm_word mm_word_at(struct address_space *mm, virt_addr_t addr);
 
 /* ------------------------------------------------------------------ user.c --- */
 

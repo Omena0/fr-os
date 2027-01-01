@@ -1,5 +1,9 @@
 # Shared Memory
 
+> **Status:** `mmap` with `MAP_SHARED` works, for files and with `MAP_ANONYMOUS` between a
+> process and its children. See [virtual-memory.md](../memory/virtual-memory.md). Objects
+> with a name (`shm_open`) do not exist yet. A file in `/tmp` does the same.
+
 ## Overview
 
 POSIX shared memory allows two or more processes to share a physical memory region, enabling the fastest possible IPC by eliminating copies entirely. Once the region is mapped, processes communicate by reading and writing to it directly — no syscalls required for the data transfer itself.
