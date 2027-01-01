@@ -40,6 +40,10 @@ struct sig_process {
     int exit_code;
     int term_signal;            /* or 0 */
     struct task *survivor;      /* the thread that ends the others by execve */
+
+    /* Set by prctl(2), on no lock. */
+    int parent_death_signal;    /* to get when the parent ends, or 0 */
+    bool child_subreaper;       /* takes the orphans among its descendants */
 };
 
 /* Give a new task its own state / drop it with the last reference to the task. */
@@ -77,6 +81,11 @@ int signal_exit_locked(struct task *t, struct task *unwanted[2]);
 /* Wake every thread of `parent`'s process that may be waiting for a child.
  * Called with task_all_lock held. */
 void signal_wake_waiters_locked(const struct task *parent);
+
+/* `child` has a new parent, because the thread `old` has ended: send what it asked
+ * for with PR_SET_PDEATHSIG, and tell the new parent if the child has ended already.
+ * Called with task_all_lock held. */
+void signal_parent_ended_locked(struct task *child, const struct task *old);
 
 long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize);
 long sys_rt_sigprocmask(int how, u64 set, u64 oset, u64 sigsetsize);

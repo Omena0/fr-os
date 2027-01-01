@@ -213,6 +213,7 @@ void task_inherit(struct task *child, struct task *parent)
     child->nice = parent->nice;
     child->policy = parent->policy;
     child->cred = parent->cred;
+    child->no_new_privs = parent->no_new_privs;
     memcpy(child->rlim, parent->rlim, sizeof(child->rlim));
     cpumask_copy(&child->cpumask, &parent->cpumask);
     child->affinity_mask = parent->affinity_mask;
@@ -365,37 +366,64 @@ void task_for_each(int (*fn)(struct task *, void *), void *arg)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 
-/*
- * Move every child of a dying parent to new_parent.
- *
- * task_all_lock must be held by the caller: sibling links and parent pointers
- * are one relationship and must change together with wait4() and task exit.
- * Returns true if at least one moved child was already a zombie, so the new
- * parent may need waking after the lock is released.
- */
-bool task_reparent_children_locked(struct task *old_parent,
-                                  struct task *new_parent)
+/* A thread of the process `p` that has not ended, or NULL. */
+static struct task *live_thread_locked(const struct sig_process *p)
 {
-    bool has_zombie = false;
+    struct task *t;
 
-    if (!old_parent || old_parent == new_parent)
-        return false;
+    list_for_each_entry(t, &task_all_list, all_node)
+        if (t->process == p && !t->detached)
+            return t;
+    return NULL;
+}
 
-    while (!list_empty(&old_parent->children)) {
-        struct task *child = list_entry(old_parent->children.next,
-                                        struct task, sibling);
+/* Who takes the children of a process that ends: its closest ancestor that asked for
+ * them with PR_SET_CHILD_SUBREAPER, or else init. NULL if init itself ends. */
+static struct task *reaper_locked(const struct task *t)
+{
+    const struct task *up;
+    struct task *init;
+
+    for (up = t->parent; up && up->parent != up; up = up->parent) {
+        struct task *found = NULL;
+
+        if (up->process != t->process && up->process->child_subreaper)
+            found = live_thread_locked(up->process);
+        if (found)
+            return found;
+    }
+    list_for_each_entry(init, &task_all_list, all_node)
+        if (init->pid == 1 && !init->detached)
+            return init;
+    return NULL;
+}
+
+/*
+ * Move every child of a dying thread to new_parent, which may be NULL.
+ *
+ * Sibling links and parent pointers are one relationship. They change together,
+ * under task_all_lock, with wait4() and task exit.
+ */
+static void reparent_children_locked(struct task *old, struct task *new_parent)
+{
+    while (!list_empty(&old->children)) {
+        struct task *child = list_entry(old->children.next, struct task, sibling);
 
         list_del_init(&child->sibling);
         child->parent = new_parent;
-        child->ppid = new_parent ? new_parent->tgid : 0;
-
         if (new_parent)
             list_add_tail(&child->sibling, &new_parent->children);
-        if (child->state == TASK_ZOMBIE)
-            has_zombie = true;
-    }
 
-    return has_zombie;
+        /* A child can also be a thread of this process, whose parent stays. */
+        if (child->process != old->process) {
+            struct task *t;
+
+            list_for_each_entry(t, &task_all_list, all_node)
+                if (t->process == child->process)
+                    t->ppid = new_parent ? new_parent->tgid : 0;
+        }
+        signal_parent_ended_locked(child, old);
+    }
 }
 
 /* ------------------------------------------------------------- lifecycle ---- */
@@ -526,14 +554,14 @@ __noreturn void task_exit_current(int code)
 
     /*
      * A zombie remains on its parent's child list until wait4() reaps it.
-     * Our own children go to another thread of the process, or to init with the
-     * last one, before this task can be reaped: their parent pointers must not
+     * Our own children go to another thread of the process, or to init or a
+     * subreaper with the last one, before this task can be reaped: their parent pointers must not
      * outlive it.
      *
      * wait4's scan-and-block takes task_all_lock too. A waiter either sees the
      * zombie under the lock or is blocked when it is woken here.
      */
-    struct task *heir = NULL, *other, *init = NULL, *unwanted[2];
+    struct task *heir, *unwanted[2];
     int n;
     u64 flags = spinlock_irqsave(&task_all_lock);
 
@@ -542,20 +570,10 @@ __noreturn void task_exit_current(int code)
     t->reaped = false;
     sched_remove(t);
 
-    list_for_each_entry(other, &task_all_list, all_node) {
-        if (other->detached)
-            continue;
-        if (other->process == t->process) {
-            heir = other;
-            break;
-        }
-        if (other->pid == 1)
-            init = other;
-    }
+    heir = live_thread_locked(t->process);
     if (!heir)
         signal_orphaned_groups_locked(t);
-    if (task_reparent_children_locked(t, heir ? heir : init) && !heir && init)
-        signal_wake_waiters_locked(init);
+    reparent_children_locked(t, heir ? heir : reaper_locked(t));
 
     /* Wake a thread that joins this one, then report the end of the process. */
     if (t->parent && t->parent != t)

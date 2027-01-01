@@ -8,7 +8,6 @@ These will unblock a lot of real programs.
 
 | Feature | What exists now | What to add | Why | Notes |
 | :-- | :-- | :-- | :-- | :-- |
-| **Environment & exec details** | `environ`/`__environ` are set by crt1 from the kernel-built stack, and an `execve` with `envp = { NULL }` is covered by a runtime test. | `prctl` is missing. Consider `PR_SET_NAME`/`PR_GET_NAME` and `PR_SET_PDEATHSIG`, which libraries and babysitting processes use. | Debuggers, service managers, and containers use these. | |
 | **VFS layer & multi-FS support** | A VFS with ext4 or FrFS at `/`, ramfs at `/tmp`, devfs at `/dev` and directories of the host (9P) at `/host`, all mounted at boot. | A `mount(2)` syscall and runtime mount/unmount. | Required for procfs, sysfs and a second disk. | Design in `docs/src/filesystem/vfs-layer.md` and `vfs-api.md`. |
 | **Page cache, inode cache, dentry cache** | Dentries and inodes are cached but never evicted. ext4 has a cache of disk blocks with a limited size (`buffer.h`); `mmap` cannot map files. | Unified page cache (backing `struct address_space`); LRU eviction for the inode and dentry caches. | Critical for filesystem performance; required by VFS design. | See `docs/src/filesystem/page-cache.md`, `inode-cache.md`, `dentry-cache.md`. |
 
@@ -18,7 +17,7 @@ These will be needed for bigger software, but you can get a lot done without the
 
 | Feature | What exists now | What to add | Why | Notes |
 | :-- | :-- | :-- | :-- | :-- |
-| **Full threading support** | Threads with private TLS, create/join, mutexes and condition variables. | Detached threads, cancellation, robust futexes and the remaining POSIX thread APIs. | Needed for multi-threaded programs (runtimes, servers). | |
+| **Full threading support** | Threads with private TLS, create/join, mutexes and condition variables. | Detached threads, cancellation, robust futexes and the remaining POSIX thread APIs, such as `pthread_setname_np`. | Needed for multi-threaded programs (runtimes, servers). | |
 | **Networking** | `socket` syscall number exists but no implementation. | Implement a minimal socket layer (at least `socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`). Even if just loopback/virtio-net, it's needed. | Only needed if you want network clients/servers. | This is the biggest dependency if you go this route (drivers + protocol stack). Design in `docs/src/networking/overview.md`. |
 | **Advanced memory** | `mmap`/`munmap`/`mprotect`/`brk`/`mremap`/`mlock` exist. | `madvise` is partially stubbed (only accepts MADV_NORMAL/DONTNEED), expand it. `munlock`, `msync`. Huge page support (`MAP_HUGETLB`). NUMA-aware allocation policies. Memory compaction daemon, page reclamation subsystem, configurable overcommit policy. | Mostly for performance/correctness of some allocators and programs. | Less critical than P1. |
 | **Process/session features** | Sessions, process groups, job control. | `getsid`. A real `ucontext_t` for signal handlers (it is all zero now). | Shells and language runtimes. | |

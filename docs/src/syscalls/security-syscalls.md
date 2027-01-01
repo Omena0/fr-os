@@ -16,7 +16,7 @@
 | 209 | `sys_setgroups` | `int sys_setgroups(int size, const gid_t *list)` | Set supplementary groups (`CAP_SETGID`) |
 | 210 | `sys_capget` | `int sys_capget(struct cap_header *hdrp, struct cap_data *datap)` | Get capability sets |
 | 211 | `sys_capset` | `int sys_capset(struct cap_header *hdrp, const struct cap_data *datap)` | Set capability sets |
-| 212 | `sys_prctl` | `int sys_prctl(int option, uint64_t arg2, ...)` | Process control (capabilities, name, etc.) |
+| 256 | `sys_prctl` | `int sys_prctl(int option, uint64_t arg2, ...)` | Settings of a process (name, parent-death signal, etc.) |
 | 213 | `sys_seccomp` | `int sys_seccomp(uint32_t op, uint32_t flags, void *uargs)` | Install syscall filter |
 | 214 | `sys_unshare` | `int sys_unshare(int flags)` | Create new namespaces for this process |
 | 215 | `sys_setns` | `int sys_setns(int nsfd, int nstype)` | Join an existing namespace |
@@ -39,16 +39,18 @@ struct cap_data {
 
 ## `sys_prctl` Options
 
-| `option` | Effect |
-|---|---|
-| `PR_SET_NAME` | Set thread name (up to 16 bytes, for debugging) |
-| `PR_GET_NAME` | Get thread name |
-| `PR_SET_NO_NEW_PRIVS` | Prevent any future privilege gain (required before `sys_seccomp`) |
-| `PR_GET_NO_NEW_PRIVS` | Check if no-new-privs is set |
-| `PR_SET_DUMPABLE` | Control if core dumps are produced |
-| `PR_GET_DUMPABLE` | Get dumpable status |
-| `PR_SET_PDEATHSIG` | Set signal sent to process when parent dies |
-| `PR_CAP_AMBIENT_RAISE` | Raise ambient capability (for capability inheritance across exec) |
+Implemented, with the values of Linux (`uapi/prctl.h`):
+
+| `option` | Effect | fork | execve |
+|---|---|---|---|
+| `PR_SET_NAME`, `PR_GET_NAME` | The name of the calling thread, 16 bytes with the terminator. Kernel messages show it. | copied | name of the program |
+| `PR_SET_PDEATHSIG`, `PR_GET_PDEATHSIG` | The signal that the process gets when its parent ends, or 0. | cleared | kept |
+| `PR_SET_CHILD_SUBREAPER`, `PR_GET_CHILD_SUBREAPER` | Descendants that lose their parent become children of this process, and not of init. | cleared | kept |
+| `PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS` | `execve` never gives more privileges. Cannot be taken back. Programs with more privileges do not exist yet, so nothing has to be refused. | copied | kept |
+
+The parent of a process is the thread that forked it. So the parent-death signal is also sent when that thread ends and the rest of its process goes on, as in Linux. The setting belongs to the whole process, where Linux has one for each thread.
+
+Planned: `PR_SET_DUMPABLE` with core dumps, and `PR_CAP_AMBIENT` with capabilities.
 
 ## `sys_seccomp` Operations
 

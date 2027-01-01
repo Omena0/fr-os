@@ -1603,26 +1603,15 @@ int exec_load_and_run(struct task *t, const void *image, size_t size,
      */
     t->fs_base = new_mm->tls_ptr;
 
-    /*
-     * The program name is `name`, the resolved one, and not `t->comm`.
-     * comm is the *task* name, and an exec does not rename the task: PID 1
-     * exec'ing `hello` is still the task called "init", so every execve of
-     * every program from the same PID logged
-     *
-     *     exec: "init" entry 4013e0 sp 7fffffffef10 ...
-     *
-     * for an image that is not init. That is the line an executor reads to
-     * find out which image was loaded, so it has to name the image. It is
-     * `name` here rather than the caller's argv[0] because the container
-     * lookup has already reduced the path to the one name that identifies
-     * the entry, and that is the name that was actually matched.
-     */
+    /* The thread is known by the program it runs. */
+    const char *slash = strrchr(name, '/');
+    strlcpy(t->comm, slash ? slash + 1 : name, sizeof(t->comm));
+
     klog(KLOG_INFO,
-         "exec: \"%s\" for \"%s\" entry %#lx sp %#lx, thread pointer "
-         "%#lx for a %lu-byte TLS block",
-         name, t->comm, (unsigned long)t->user_rip,
-         (unsigned long)t->user_rsp, (unsigned long)t->fs_base,
-         (unsigned long)new_mm->tls_size);
+         "exec: \"%s\" entry %#lx sp %#lx, thread pointer %#lx for a %lu-byte "
+         "TLS block",
+         name, (unsigned long)t->user_rip, (unsigned long)t->user_rsp,
+         (unsigned long)t->fs_base, (unsigned long)new_mm->tls_size);
 
     /*
      * thread_fn is *not* set here.

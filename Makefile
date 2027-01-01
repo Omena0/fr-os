@@ -494,6 +494,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_tty.c \
 		 tests/runtime/kernel/test_pty.c \
 		 tests/runtime/kernel/test_signals.c \
+		 tests/runtime/kernel/test_prctl.c \
 		 tests/runtime/kernel/test_timers.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
 		 tests/runtime/kernel/test_ipc_syscalls.c \

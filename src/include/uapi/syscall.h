@@ -322,6 +322,9 @@ struct iovec {
 #define SYS_kbd_typematic   208u
 #define SYS_kbd_state       209u
 
+/* Security, and settings of a process. */
+#define SYS_prctl       256u
+
 /* Highest number the kernel will accept before returning -ENOSYS without
  * consulting the dispatch table. Bounds-checking this is what keeps a garbage
  * RAX from becoming an arbitrary function-pointer call. */

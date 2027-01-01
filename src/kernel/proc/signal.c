@@ -610,6 +610,35 @@ static int disown_locked(struct task *t, struct task **unwanted)
     return 1;
 }
 
+/* SIGCHLD for a process without a live thread. */
+static void report_exit_locked(const struct task *leader)
+{
+    struct sig_process *p = leader->process;
+
+    if (p->group_exit && p->term_signal)
+        notify_parent_locked(p, CLD_KILLED, p->term_signal);
+    else
+        notify_parent_locked(p, CLD_EXITED, (p->group_exit ? p->exit_code
+                                             : leader->exit_code) & 0xff);
+}
+
+void signal_parent_ended_locked(struct task *child, const struct task *old)
+{
+    struct sig_process *p = child->process;
+    int sig = __atomic_load_n(&p->parent_death_signal, __ATOMIC_ACQUIRE);
+
+    if (child->pid != child->tgid || p == old->process)
+        return;         /* a thread, and not a process */
+    if (!p->live) {
+        if (child->parent && child->parent->process != old->process)
+            report_exit_locked(child);
+    } else if (sig) {
+        struct siginfo_t info = info_from(old, sig, SI_USER);
+
+        send_locked(child, true, &info);
+    }
+}
+
 int signal_exit_locked(struct task *t, struct task *unwanted[2])
 {
     struct sig_process *p = t->process;
@@ -634,11 +663,7 @@ int signal_exit_locked(struct task *t, struct task *unwanted[2])
     leader = leader_locked(p);
     if (!leader || !leader->parent || leader->parent->process == p)
         return n;
-    if (p->group_exit && p->term_signal)
-        notify_parent_locked(p, CLD_KILLED, p->term_signal);
-    else
-        notify_parent_locked(p, CLD_EXITED, (p->group_exit ? p->exit_code
-                                             : leader->exit_code) & 0xff);
+    report_exit_locked(leader);
 
     /* A parent that ignores SIGCHLD does not want to wait for its children. */
     chld = &leader->parent->sighand->actions[SIGCHLD];

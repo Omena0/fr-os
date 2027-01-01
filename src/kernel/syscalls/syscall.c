@@ -53,6 +53,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_getuid] = sc_getuid,
     [SYS_getgid] = sc_getgid,
     [SYS_arch_prctl] = sc_arch_prctl,
+    [SYS_prctl] = sc_prctl,
     [SYS_uname] = sc_uname,
     [SYS_sysinfo] = sc_sysinfo,
     [SYS_getrlimit] = sc_getrlimit,

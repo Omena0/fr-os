@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+- Added `prctl` with `PR_SET_NAME`, `PR_SET_PDEATHSIG`, `PR_SET_CHILD_SUBREAPER` and `PR_SET_NO_NEW_PRIVS`, and `wait`.
+- A process whose parent ended is reported to its new parent with `SIGCHLD`.
+- `getppid` is right in every thread, also after the thread that created it or the parent process ended.
+
 ## 0D
 
 A root filesystem that survives crashes, in the format of Linux, and a directory that the running system shares with the host.

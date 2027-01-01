@@ -41,6 +41,9 @@ long sc_arch_prctl(struct syscall_regs *r);
 long sc_get_tls_base(struct syscall_regs *r);
 long sc_get_tls_size(struct syscall_regs *r);
 
+/* prctl.c */
+long sc_prctl(struct syscall_regs *r);
+
 /* signal.c */
 long sc_rt_sigaction(struct syscall_regs *r);
 long sc_rt_sigprocmask(struct syscall_regs *r);

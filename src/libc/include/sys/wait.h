@@ -12,6 +12,7 @@ struct siginfo_t;                /* <signal.h> */
 typedef int idtype_t;            /* P_ALL, P_PID or P_PGID */
 typedef unsigned int id_t;
 
+extern pid_t wait(int *wstatus);
 extern pid_t waitpid(pid_t pid, int *wstatus, int options);
 extern pid_t wait4(pid_t pid, int *wstatus, int options, void *rusage);
 extern int   waitid(idtype_t idtype, id_t id, struct siginfo_t *infop,

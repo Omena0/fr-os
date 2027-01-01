@@ -379,6 +379,7 @@ struct task {
     /* --- files ------------------------------------------------------------ */
     struct fd_table *fdtable;
     struct cred cred;
+    bool no_new_privs;      /* execve must not raise cred; inherited, never cleared */
     /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
      * fork/clone. Reported and validated; not enforced yet. */
     struct rlimit rlim[RLIMIT_NLIMITS];
@@ -496,11 +497,6 @@ struct task *task_find_by_tid(u32 tid);
 
 /* Iterate the global task list. The callback must not sleep. */
 void task_for_each(int (*fn)(struct task *, void *), void *arg);
-
-/* Reparent a task's children while task_all_lock is held. Returns true if a
- * zombie child was moved and the new parent may need waking after unlock. */
-bool task_reparent_children_locked(struct task *old_parent,
-                                  struct task *new_parent);
 
 /*
  * The global task list and its lock. Exposed because parent/child links are

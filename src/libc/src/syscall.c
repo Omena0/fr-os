@@ -399,6 +399,13 @@ int sys_pselect(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
                                   (long)timeout, (long)sigmask));
 }
 
+int sys_prctl(int option, unsigned long arg2, unsigned long arg3, unsigned long arg4,
+              unsigned long arg5)
+{
+    return (int)check0(__syscall5(SYS_prctl, option, (long)arg2, (long)arg3, (long)arg4,
+                                  (long)arg5));
+}
+
 int sys_eventfd2(unsigned int initval, int flags)
 {
     return (int)check0(__syscall2(SYS_eventfd2, initval, flags));

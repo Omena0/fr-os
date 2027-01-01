@@ -355,6 +355,11 @@ int execvp(const char *file, char *const argv[])
     return execvpe(file, argv, environ);
 }
 
+pid_t wait(int *wstatus)
+{
+    return waitpid(-1, wstatus, 0);
+}
+
 pid_t waitpid(pid_t pid, int *wstatus, int options)
 {
     return wait4(pid, wstatus, options, NULL);
