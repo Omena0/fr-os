@@ -55,94 +55,98 @@ static inline void feat_set(uint64_t *f, uint32_t reg, uint32_t bit, uint64_t id
  * rather than what the kernel was compiled to expect.
  */
 /*
- * Measure the TSC against PIT channel 2.
+ * Measure the TSC against channel 2 of the PIT, for processors that do not say how fast it is
+ * (CPUID leaf 0x15).
  *
- * CPUID leaf 0x15 is the cheap answer and is used when present, but many
- * machines do not implement it. With no frequency, klog's clock is zero and
- * every line reads [    0.000 ...]: the timestamps look present but carry no
- * information, which is worse than not having them.
+ * That channel is the one of the PC speaker. Port 0x61 has its gate in bit 0, which lets it
+ * count, the speaker in bit 1, and its output in bit 5, which is high after the end of the
+ * count in mode 0.
  *
- * Channel 2 is the PIT's spare channel, wired to the PC speaker's gate and to
- * bit 5 of port 0x61. It is programmed in mode 0, so its output goes high when
- * the count reaches zero, and bit 5 of port 0x61 follows it. The wait is
- * bounded by the PIT count, so it cannot hang: if the edge never comes this
- * returns 0 and the caller keeps the "unknown frequency" behaviour.
+ * The count and the TSC are read at two moments. Waiting for the end of the count would not
+ * do: a busy host can stop the guest at any point, and then it comes too late. A reading that
+ * was stopped took long, so it can be told from the good ones.
  */
 #define PIT_INPUT_HZ    1193182ULL
 #define PIT_CH2_PORT    0x42
 #define PIT_CMD_PORT    0x43
 #define PIT_GATE_PORT   0x61
-/* Mode 0, lobyte/hibyte, channel 2, binary. */
-#define PIT_CH2_MODE0   0xB0
-/* ~50 ms at the standard input frequency. */
-#define PIT_CAL_COUNT   59659
-/*
- * Bound the wait by a wall-clock deadline rather than an iteration count of
- * chance: emulated port I/O can make a spin-count loop arbitrarily slow, so a
- * fixed iteration count is not a timeout. The deadline is expressed in TSC
- * ticks using a conservative floor on the TSC rate (100 MHz); real and
- * emulated hardware runs the TSC far faster, so this bound is always loose
- * enough to let a real PIT edge through while still bounding a wedged loop.
- */
-#define PIT_CAL_MAX_SPIN 2000000UL
-#define PIT_CAL_DEADLINE_TICKS 200000000ULL
+#define PIT_GATE        0x01
+#define PIT_SPEAKER     0x02
+#define PIT_OUTPUT      0x20
+#define PIT_CH2_MODE0   0xB0        /* low byte, then high byte, binary */
+#define PIT_CH2_LATCH   0x80        /* keep the count of now for reading */
 
+#define READINGS        8           /* of which the fastest counts */
+#define WINDOW_COUNT    23864u      /* 20 ms, of the 55 ms that the count lasts */
+#define WINDOWS_MAX     8
+/* When to give up. That is 200 ms at 10 GHz, which nothing reaches, and longer otherwise. */
+#define WINDOW_TICKS_MAX 2000000000ULL
+
+struct pit_reading {
+    uint64_t tsc;
+    uint64_t error;                 /* how far off that can be */
+    uint32_t count;
+};
+
+static struct pit_reading pit_read(void)
+{
+    struct pit_reading best = { .error = ~0ull };
+
+    for (int i = 0; i < READINGS; i++) {
+        uint64_t before = rdtsc(), after;
+        uint32_t count;
+
+        outb(PIT_CMD_PORT, PIT_CH2_LATCH);
+        after = rdtsc();
+        count = inb(PIT_CH2_PORT);
+        count |= (uint32_t)inb(PIT_CH2_PORT) << 8;
+        if (after - before < best.error)
+            best = (struct pit_reading){ before + (after - before) / 2, after - before, count };
+    }
+    return best;
+}
+
+/* Two readings with at least WINDOW_COUNT between them. False if the count came to its end,
+ * or does not move. */
+static bool measure_window(struct pit_reading *first, struct pit_reading *second)
+{
+    outb(PIT_CMD_PORT, PIT_CH2_MODE0);
+    outb(PIT_CH2_PORT, 0xFF);
+    outb(PIT_CH2_PORT, 0xFF);
+    *first = pit_read();
+    do {
+        __asm__ volatile("pause");
+        *second = pit_read();
+        if (inb(PIT_GATE_PORT) & PIT_OUTPUT)
+            return false;
+    } while (first->count - second->count < WINDOW_COUNT &&
+             second->tsc - first->tsc < WINDOW_TICKS_MAX);
+    return first->count - second->count >= WINDOW_COUNT && first->count > second->count;
+}
+
+/* Returns kHz, from the best of several windows or the first that is good, or 0. */
 static uint64_t calibrate_tsc_against_pit(void)
 {
-    uint8_t gate;
-    uint64_t tsc_before, tsc_after, elapsed_us, delta;
-    uint64_t deadline;
-    unsigned long spin;
-    bool timed_out = false;
+    uint8_t port = inb(PIT_GATE_PORT);
+    uint64_t ticks = 0, count = 1, best = ~0ull;
 
-    /*
-     * Port 0x61 bit 0 is GATE2 and must be low for the channel to count, and
-     * bit 1 is the PC speaker enable and must be left as it was. Saving and
-     * restoring the whole byte is what keeps this from muting the speaker
-     * permanently on a machine that has one.
-     */
-    gate = inb(PIT_GATE_PORT);
-    outb(PIT_GATE_PORT, (uint8_t)((gate & ~0x01) | 0x02));
+    outb(PIT_GATE_PORT, (uint8_t)((port & ~PIT_SPEAKER) | PIT_GATE));
+    for (int i = 0; i < WINDOWS_MAX && best > ticks / 2000; i++) {
+        struct pit_reading first, second;
 
-    outb(PIT_CMD_PORT, PIT_CH2_MODE0);
-    outb(PIT_CH2_PORT, (uint8_t)(PIT_CAL_COUNT & 0xFF));
-    outb(PIT_CH2_PORT, (uint8_t)((PIT_CAL_COUNT >> 8) & 0xFF));
-
-    tsc_before = rdtsc();
-    deadline = tsc_before + PIT_CAL_DEADLINE_TICKS;
-
-    /* The channel is already running, so the only wait is for the edge. */
-    for (spin = 0; spin < PIT_CAL_MAX_SPIN; spin++) {
-        /* Read the whole port: it is a read-back register, and only bit 5
-         * carries OUT2. */
-        if (inb(PIT_GATE_PORT) & 0x20)
-            break;
-        /* Emulated port I/O can make a spin-count loop arbitrarily
-         * slow, so also bound the wait by wall-clock time. */
-        if (rdtsc() >= deadline) {
-            timed_out = true;
-            break;
+        if (!measure_window(&first, &second)) {
+            if (second.count == first.count)
+                break;                      /* there is no PIT */
+            continue;
         }
-        __asm__ volatile("pause");
+        if (first.error + second.error < best) {
+            best = first.error + second.error;
+            ticks = second.tsc - first.tsc;
+            count = first.count - second.count;
+        }
     }
-    tsc_after = rdtsc();
-
-    outb(PIT_GATE_PORT, gate);
-
-    if (spin == PIT_CAL_MAX_SPIN || timed_out)
-        return 0;    /* no edge: say "unknown" rather than guess */
-
-    delta = tsc_after - tsc_before;
-    if (!delta)
-        return 0;
-
-    /* The PIT's own clock is the reference, so the window's length is known
-     * exactly in microseconds and the TSC rate follows from the ratio. */
-    elapsed_us = (uint64_t)PIT_CAL_COUNT * 1000000ULL / PIT_INPUT_HZ;
-    if (!elapsed_us)
-        return 0;
-
-    return delta * 1000ULL / elapsed_us;
+    outb(PIT_GATE_PORT, port);
+    return ticks * PIT_INPUT_HZ / (count * 1000);
 }
 
 void cpu_features_init(void)
