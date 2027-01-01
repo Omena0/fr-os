@@ -101,9 +101,8 @@ behaviour.
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
-  `main` and on pull requests. It does not guarantee `/dev/kvm`, so check for a
-  SKIPPED line in its log. Update: It will use TCG because kvm isn't available on
-  GitHub actions runners.
+  `main` and on pull requests. The runners have no `/dev/kvm`, so everything runs
+  under emulation there (`BOOT_SMOKE_ALLOW_TCG=1`), and slower.
 
 - `test-runtime` boots the OS with `build/test-runner` as the initrd program.
   The suites print `=== Suite ... ===` and a `Tests:` summary on the console.

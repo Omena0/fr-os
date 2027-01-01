@@ -30,4 +30,7 @@ jobs:
             xorriso
 
       - name: Build and run checks
+        env:
+          # The runners have no /dev/kvm, and the boot test would be skipped.
+          BOOT_SMOKE_ALLOW_TCG: "1"
         run: make check
