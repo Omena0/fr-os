@@ -137,7 +137,11 @@ trap 'cleanup; exit 143' TERM
 trap cleanup EXIT
 
 if [ "$RUN_TIMEOUT" -gt 0 ] 2>/dev/null; then
-    ( sleep "$RUN_TIMEOUT"
+    # A sleep that outlives this script would keep its output open.
+    ( sleep "$RUN_TIMEOUT" &
+      sleep_pid=$!
+      trap 'kill "$sleep_pid" 2>/dev/null; exit' TERM
+      wait "$sleep_pid"
       : > "$watchdog_marker"
       kill -TERM "$qemu_pid" 2>/dev/null || true ) &
     watchdog_pid=$!
