@@ -5,6 +5,7 @@
  */
 #include <cmdline.h>
 #include <cpu_features.h>
+#include <irq.h>
 #include <ktime.h>
 #include <pagecache.h>
 #include <pmm.h>
@@ -193,7 +194,8 @@ void proc_add_system_files(void)
         void (*show)(struct textbuf *out);
     } files[] = {
         { "cmdline", show_cmdline }, { "cpuinfo", show_cpuinfo },
-        { "filesystems", vfs_show_types }, { "meminfo", show_meminfo },
+        { "filesystems", vfs_show_types }, { "interrupts", irq_show },
+        { "meminfo", show_meminfo },
         { "stat", show_stat }, { "uptime", show_uptime }, { "version", show_version },
     };
 

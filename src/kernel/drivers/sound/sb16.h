@@ -6,7 +6,6 @@
 
 #define SB16_BASE           0x220
 #define SB16_IRQ            5
-#define SB16_IRQ_VECTOR     VECTOR_IRQ_PARALLEL
 
 #define SB16_MIXER_INDEX    (SB16_BASE + 0x4)
 #define SB16_MIXER_DATA     (SB16_BASE + 0x5)

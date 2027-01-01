@@ -48,9 +48,8 @@ loader appeared to die at a random point with no diagnostic.
 *during* the call, and the firmware's own `iret` restores IF.
 
 Stage 2 is single-threaded and has no interrupt handler worth re-entering, so
-nothing is lost. The kernel remaps and unmasks the PICs itself in
-`pic_remap()`. Note the consequence: until a timer driver exists, **no interrupt
-of any kind is ever delivered**.
+nothing is lost. The kernel sets up its interrupt controllers
+itself, see [interrupt-handling.md](../kernel/interrupt-handling.md).
 
 ### Step 1 — Enable A20 Line
 

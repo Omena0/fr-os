@@ -27,6 +27,7 @@ in the boot banner.
 | Argument | Meaning |
 |---|---|
 | `loglevel=N` | Minimum kernel log level while booting: 0 DEBUG (default), 1 INFO, 2 WARN, 3 ERROR, 4 FATAL |
+| `noapic` | Use the PIC and the old timer, as on a machine without an APIC |
 | `postloglevel=N` | Minimum kernel log level once PID 1 is up (default WARN) |
 | `init=CMD` | Command for init to run once after the banner (alias: `autorun=CMD`) |
 
@@ -49,6 +50,7 @@ with shell-style quoting.
 | `LOG` | `build/serial.log` | Serial log destination (and `<LOG>.debug` for port 0xE9) |
 | `RUN_TIMEOUT` | unset | Seconds before a bounded non-interactive run stops QEMU; `0` or unset is interactive |
 | `DEBUG` | `0` | `1` enables run.sh diagnostics and tails the log |
+| `CPU` | `host`, or `max` with TCG | The model for `-cpu`, for example `host,-x2apic` |
 | `FORCE_TCG` | unset | Any value pins `-cpu max` (TCG) instead of KVM |
 | `HEADLESS` | unset | Any value forces `-display none` |
 | `AUDIO` | `1` | `0` omits the sound card and its module |

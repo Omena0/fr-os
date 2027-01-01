@@ -6,18 +6,13 @@
 #include <drivers/ps2kbd.h>
 #include <drivers/ps2mouse.h>
 #include <drivers/serial.h>
-#include <interrupt.h>
+#include <irq.h>
 #include <klog.h>
 #include <tty.h>
 #include <uapi/device.h>
 #include "ldisc.h"
 
 KLOG_SUBSYSTEM("tty");
-
-#define IRQ_COM1 4
-
-_Static_assert(VECTOR_IRQ_COM1 == VECTOR_IRQ_BASE + IRQ_COM1,
-               "the interrupt controller delivers IRQ n at VECTOR_IRQ_BASE + n");
 
 struct tty console_tty;
 
@@ -56,14 +51,14 @@ static void typed(char c)
 
 /* Empty the receive buffer: the interrupt comes again only after it has been below
  * the trigger level. */
-static void com1_irq(struct interrupt_frame *frame)
+static void com1_irq(void *arg)
 {
     /* More than the 16 bytes that the device can hold. A loop over a device needs a
      * limit, or a missing one hangs the machine. */
     unsigned int limit = 64;
     char c;
 
-    (void)frame;
+    (void)arg;
     while (limit-- && serial_getc(&c))
         typed(c);
 }
@@ -74,17 +69,12 @@ void console_tty_init(void)
     console_tty.winsize.ws_row = (uint16_t)console_rows();
     console_tty.winsize.ws_col = (uint16_t)console_columns();
 
-    pic_remap();
     ps2kbd_init(typed);
     /* The keyboard and the mouse share a controller, which ps2kbd_init() sets up. */
     ps2mouse_init();
 
-    /* The handler first: a line that is not masked needs one. */
-    idt_set_handler(VECTOR_IRQ_COM1, com1_irq, IST_NONE, 0);
+    irq_request(IRQ_LINE_COM1, IRQ_EDGE, com1_irq, NULL, "serial");
     serial_enable_receive_irq();
-    pic_unmask(IRQ_COM1);
-
-    klog(KLOG_INFO, "tty: console %ux%u, keyboard on vector %u, COM1 on vector %u\n",
-         console_tty.winsize.ws_col, console_tty.winsize.ws_row,
-         VECTOR_IRQ_KEYBOARD, VECTOR_IRQ_COM1);
+    klog(KLOG_INFO, "console with %u columns and %u rows", console_tty.winsize.ws_col,
+         console_tty.winsize.ws_row);
 }

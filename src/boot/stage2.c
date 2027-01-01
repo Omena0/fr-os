@@ -1691,7 +1691,7 @@ static void stage2_main(uint32_t entry_addr)
      *
      * The 8259s come out of the BIOS identity-mapped with IRQ0 (the PIT)
      * *unmasked* -- IMR 0x21 reads 0xFE, one bit clear, and that bit is
-     * IRQ0. Nothing is remapped until the kernel does it in pic_remap(), so
+     * IRQ0. Nothing is remapped until the kernel does it (arch/pic.c), so
      * for the whole of stage2 a timer tick is vector 0x08.
      *
      * That vector is fatal here, and the reason is the trampoline rather than
@@ -1721,8 +1721,7 @@ static void stage2_main(uint32_t entry_addr)
      *
      * The loader is single-threaded and wants no interrupts at all, so
      * masking every line is both the cheapest and the correct answer. The
-     * kernel remaps and unmasks the PIC itself (src/kernel/idt.c
-     * pic_remap), so nothing is lost by leaving them masked here.
+     * kernel sets up its interrupt controllers itself.
      */
     outb(0x21, 0xFF);        /* master: all IRQs masked */
     outb(0xA1, 0xFF);        /* slave:  all IRQs masked */

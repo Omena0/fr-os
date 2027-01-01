@@ -1,49 +1,47 @@
 # Interrupt Handling
 
-## Architecture
+## Vectors
 
-The OS uses a fully preemptible interrupt architecture with per-CPU routing via the Advanced Programmable Interrupt Controller (APIC)[^intel-sdm-interrupts][^amd-apm-interrupts][^acpi-apic].
+Every interrupt has a vector, a number from 0 to 255, and the interrupt descriptor table (IDT) says what runs for it[^intel-sdm-interrupts]. `src/kernel/arch/idt.c` makes the table.
 
-## Interrupt Descriptor Table (IDT)
-
-The IDT has 256 entries (vectors 0–255)[^intel-sdm-interrupts]:
-
-| Vector Range | Usage |
+| Vectors | |
 |---|---|
-| 0–31 | CPU exceptions (fault/trap/abort types per Intel spec) |
-| 32–47 | Legacy IRQ remapping (if using 8259A PIC in compatibility mode) |
-| 48–239 | APIC-routed device interrupts |
-| 240–254 | Inter-processor interrupts (IPIs) — scheduler, TLB shootdown, etc. |
-| 255 | Spurious interrupt vector |
+| 0–31 | Exceptions of the processor |
+| 32–47 | The 16 lines of the old PC |
+| 48–223 | Messages of PCI devices |
+| 238 | The timer of the local APIC |
+| 240–254 | Kept for interrupts between processors |
+| 255 | Spurious interrupts: the APIC has nothing to report after all |
 
-Each IDT entry specifies:
+## Interrupts of Devices
 
-- Handler address (64-bit)
-- Privilege level required (ring 0 for all except software interrupts used by legacy code)
-- Interrupt Stack Table (IST) slot (for NMI and double-fault, which use dedicated stacks)
+`irq.h` is the interface for drivers, and `arch/irq.c` keeps who wants which interrupt.
 
-## APIC Configuration
+```c
+int irq_request(unsigned line, enum irq_trigger trigger, irq_fn fn, void *arg, const char *name);
+void irq_free(unsigned line, void *arg);
+```
 
-Each CPU has a Local APIC (LAPIC)[^intel-sdm-interrupts][^acpi-apic]. The I/O APIC routes external interrupt lines to LAPIC vectors on specific CPUs[^acpi-apic].
+The function runs with interrupts off and must not sleep. Several devices can share a line; each of their functions is called then and has to ask its device. `irq_vector_request()` and `irq_message()` are for devices that send messages (MSI).
 
-**LAPIC initialization** (per CPU, during SMP bring-up):
+`/proc/interrupts` shows how often each one came, and for whom.
 
-1. Enable LAPIC (`SVR` register, bit 8).
-2. Set spurious interrupt vector (255).
-3. Configure LAPIC timer for scheduler tick (periodic mode, calibrated against HPET/TSC).
-4. Set task priority register (TPR = 0, accept all interrupt priorities).
+## Controllers
 
-**I/O APIC routing** (CPU 0 during early boot):
+| File | Controller | Used |
+|---|---|---|
+| `arch/apic.c` | The local APIC in the processor, as x2APIC if it can, and the I/O APIC for the lines[^acpi-apic] | Normally |
+| `arch/pic.c` | The two 8259 PICs | Without an APIC, or with `noapic` on the command line of the kernel |
 
-- Each interrupt source is assigned a fixed vector in the 48–239 range.
-- Routing is set to the BSP (CPU 0) initially; per-CPU affinity is configured by the interrupt affinity subsystem.
+Each is a `struct irq_chip` (`arch/irq_chip.h`) that can let a line through, stop it, and be told that an interrupt is over. Nothing else knows which one it is.
 
-## Per-CPU Interrupt Routing
+The addresses of the APICs are those that every PC has. Without the tables of ACPI, the kernel does not know of machines where a line is connected differently.
 
-Device interrupts can be routed to specific CPUs using I/O APIC redirection table entries. The interrupt affinity subsystem distributes interrupt load across CPUs:
+## The Tick
 
-- Default: interrupts distributed round-robin across online CPUs.
-- Override: device driver or admin can pin an interrupt to a specific CPU via the `irq_set_affinity()` kernel API.
+`time/tick.c` interrupts 100 times a second, for the scheduler and the timers. It uses the timer of the local APIC, which is set again each time: with a deadline in the time of the TSC if the processor knows those, and otherwise with a counter. `arch/pit.c` has the old 8254 timer for machines without an APIC.
+
+`make machine-smoke` boots machines with each of these and counts the ticks.
 
 ## Interrupt Entry and Exit
 
@@ -96,51 +94,27 @@ The last five words are the `IRETQ` frame the CPU pushed[^intel-sdm-interrupts],
 
 `interrupt_dispatch` must not modify the CPU-saved half of the frame (`rip` through `ss`) in place. A handler that wants to change where the interrupted code resumes — delivering a signal, for instance — records the new values in the task structure; rewriting the frame here would be invisible to the scheduler, which reloads the frame from that structure on the next switch.
 
-The static assertions in `interrupt.h` (lines 244–257) pin these offsets at compile time against the assembly stubs in `interrupt_entry.S`.
+The static assertions in `interrupt.h` pin these offsets at compile time against the assembly stubs in `interrupt_entry.S`.
 
 **`interrupt_dispatch`** (C):
 
-1. Increment per-CPU preemption depth.
-2. Look up handler for vector.
-3. Call handler.
-4. Send End-Of-Interrupt (EOI) to LAPIC.
-5. Decrement preemption depth.
-6. If preemption depth == 0 and reschedule flag set: call scheduler.
-7. Return to interrupted context.
-
-Step 5 must happen even if the handler does not return: every exception that can panic unwinds through here, and leaving the depth incremented would make the panic path think it is nested in an interrupt and skip the final diagnostics.
+1. Increment the preemption depth of the processor.
+2. Call `exception_handler()`, or `irq_handle()`, which calls the functions for the vector and then tells the controller that it is over.
+3. Decrement the preemption depth.
+4. Deliver signals, if the interrupt came from a program.
+5. If this is the outermost interrupt and the tick asked for it, call the scheduler. It may switch to another task, which is why the controller is told before.
 
 **Exit**: `iretq` restores the registers and returns to the interrupted code, user or kernel. Nothing is popped in C; the whole frame is consumed by the instruction that ends the stub, which is why the stub restores the stack pointer it saved before switching rather than relying on anything the C code left behind.
 
 Between `interrupt_dispatch` and the restore, the stub calls `signal_apply_resume(frame)`. That is the only place a redirect recorded during dispatch (a signal handler being entered, for example) is written into the CPU-saved frame. It copies the record from `struct task` and does nothing when no record is pending, so ordinary interrupts pay one comparison.
 
-## Kernel Interfaces
+## Setting Up
 
-```c
-void idt_init(void);       /* build the IDT, install the IST stacks, load IDTR */
-void exceptions_init(void);/* install handlers for vectors 0-31 */
-void idt_set_handler(uint8_t vector, irq_handler_t handler, uint8_t ist, uint8_t dpl);
-void idt_request_reschedule(void);
-```
+`main.c` calls `idt_init()` first, so that a mistake in what follows is reported, and once more when the TSS has the stacks for the vectors below. `irq_init()` then finds the controller, and `tick_init()` starts the timer.
 
-Both init calls come from `main.c`, `exceptions_init()` first, so that the table is fully populated before the `IDTR` is loaded. An `IDTR` pointing at half-filled entries is not a hazard on its own, but there is no reason to expose one.
+Programs can only raise vector 3 (`int3`) by themselves.
 
-`idt_request_reschedule` is the timer driver's side of the dispatch step above: it sets a per-CPU request that the dispatch path consumes once the preemption depth is back to zero. Keeping it a function rather than a flag the driver pokes directly means the per-CPU indexing and the outermost-level check live in one place.
-
-Step 4 of `interrupt_dispatch` acknowledges the 8259. The LAPIC EOI is a single MMIO write in the sequence. The 32–47 range acknowledgement is load-bearing for the timer interrupt path.
-
-## Handler Registration
-
-```c
-void idt_set_handler(uint8_t vector, void (*handler)(struct interrupt_frame *),
-                     uint8_t ist, uint8_t dpl);
-```
-
-Vectors 0–31 are filled by `exceptions_init()`, which is separate from `idt_init()` so that the table's policy — which exception is fatal, which is deliverable — is in one place rather than spread through the installer. Hardware IRQs are registered by the driver that owns the device; a vector with no handler installed is counted and otherwise ignored, so an unregistered device does not crash the machine.
-
-`dpl` is 0 for everything except vector 3, which is 3 so a user process can raise `int3` for a breakpoint. Nothing else is callable from ring 3: a `DPL=3` entry for a device vector would let any process interrupt any other at will.
-
-### IST Assignment
+### Stacks of Their Own
 
 Two vectors are *meant* to get a dedicated stack, because a fault on the current stack leaves nothing to fault onto:
 
@@ -161,7 +135,7 @@ CPU exceptions are handled according to their type[^intel-sdm-interrupts]:
 
 | Exception | Type | Handler |
 |---|---|---|
-| Page fault (#PF) | Fault | `page_fault_handler` — may allocate page or kill process |
+| Page fault (#PF) | Fault | `mm_handle_fault` — gives the page, or the process gets a signal |
 | General protection fault (#GP) | Fault | Kill faulting process (user) or kernel panic |
 | Double fault (#DF) | Abort | Kernel panic, always; uses IST stack |
 | Division by zero (#DE) | Fault | Send SIGFPE to process |
@@ -191,23 +165,6 @@ defined (`nm build/kernel.elf | grep process_terminate_from_fault` should say
 
 Signal delivery for these faults follows [ipc/signals.md](../ipc/signals.md). The
 implementation status of that spec is recorded there.
-
-## Inter-Processor Interrupts (IPIs)
-
-IPIs are sent via LAPIC ICR (Interrupt Command Register)[^intel-sdm-interrupts][^acpi-apic]. Used for:
-
-| Vector | Purpose |
-|---|---|
-| 240 | TLB shootdown (page table update propagation) |
-| 241 | Scheduler reschedule request |
-| 242 | CPU halt (system shutdown or panic broadcast) |
-| 243–254 | Reserved for future IPI types |
-
-## Fast Path
-
-- IDT lookup: array access by vector number — O(1).
-- LAPIC EOI: single MMIO write — no bus contention on fast path.
-- Interrupt handler dispatch: direct function pointer call, no dynamic dispatch overhead.
 
 ## Related Documents
 

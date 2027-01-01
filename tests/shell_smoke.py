@@ -41,9 +41,10 @@ def plain(text):
 
 
 class Guest:
-    """A booted image with its serial port on a socket."""
+    """A booted image with its serial port on a socket. `arguments` are for the kernel,
+    and `settings` for run.sh."""
 
-    def __init__(self, image, scratch, **settings):
+    def __init__(self, image, scratch, *arguments, **settings):
         pid = os.getpid()
         self.log = os.path.join(scratch, f"shell-{pid}.log")
         self.image = os.path.join(scratch, f"shell-{pid}.img")
@@ -57,7 +58,7 @@ class Guest:
             "BOOT_SMOKE_SERIAL_SOCKET": self.path,
         } | settings
         self.proc = subprocess.Popen(
-            ["./run.sh"], cwd=boot.ROOT, env=env, stdin=subprocess.DEVNULL,
+            ["./run.sh", *arguments], cwd=boot.ROOT, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def connect(self):

@@ -15,6 +15,7 @@ It is mounted at boot. `mount -t proc proc DIRECTORY` shows it at another place 
 | `modules` | The [modules](../kernel/module-system.md) in the kernel: size, users, state and address |
 | `mounts` | A link to `self/mounts` |
 | `self`, `thread-self` | Links to the directory of the process, or the thread, that reads them |
+| `interrupts` | How often each interrupt came, and for which drivers |
 | `kallsyms` | The address and name of each function of the kernel and its modules |
 | `stat` | CPU time of each processor in hundredths of a second, task switches (`ctxt`) and the time of the boot (`btime`) |
 | `uptime` | Seconds since the boot, and of that without anything to do |

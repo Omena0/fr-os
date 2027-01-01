@@ -50,12 +50,11 @@
 #define PS2_CFG_TRANSLATE 0x40   /* translate set 2 into set 1 scancodes */
 
 #define PS2_WAIT_US    1000
-#define PIC1_DATA_PORT 0x21
-#define PIC1_IRQ_KEYBOARD_BIT 0x02
 
 #include <drivers/ps2kbd.h>
 #include <drivers/ps2mouse.h>
 #include <io.h>
+#include <irq.h>
 #include <klog.h>
 #include <cpu_features.h>
 #include <wait.h>
@@ -530,14 +529,13 @@ static void keyboard_scancode(uint8_t sc)
 }
 
 /* IRQ1 handler. Drains the 8042 output buffer to avoid losing keystrokes. */
-void ps2kbd_irq(struct interrupt_frame *frame)
+static void ps2kbd_irq(void *arg)
 {
     uint8_t status;
     unsigned guard;
 
-    UNUSED(frame);
+    UNUSED(arg);
 
-    klog(KLOG_DEBUG, "ps2kbd: IRQ1 fired\n");
     for (guard = 0; guard < 32; guard++) {
         status = inb(PS2_STATUS);
 
@@ -674,13 +672,7 @@ void ps2kbd_init(ps2kbd_callback_t cb)
         }
     }
 
-    /* Install the IRQ1 handler before unmasking. */
-    idt_set_handler(VECTOR_IRQ_KEYBOARD, ps2kbd_irq, IST_NONE, 0);
-
-    /* Unmask keyboard line in PIC. */
-    config = inb(PIC1_DATA_PORT);
-    config &= (uint8_t)~PIC1_IRQ_KEYBOARD_BIT;
-    outb(PIC1_DATA_PORT, config);
+    irq_request(IRQ_LINE_KEYBOARD, IRQ_EDGE, ps2kbd_irq, NULL, "ps2kbd");
 
     irq_restore(flags);
 }

@@ -20,7 +20,7 @@
 #include <klog.h>
 #include <types.h>
 #include <stdbool.h>
-#include <interrupt.h>
+#include <irq.h>
 #include <wait.h>
 #include <drivers/ps2mouse.h>
 #include <drivers/ps2kbd.h>
@@ -48,8 +48,6 @@ KLOG_SUBSYSTEM("ps2mouse");
 #define MOUSE_CMD_ENABLE       0xF4
 #define MOUSE_ACK              0xFA
 
-#define PIC1_DATA 0x21
-#define PIC2_DATA 0xA1
 
 #define PS2_WAIT_US 1000
 
@@ -159,9 +157,9 @@ void ps2mouse_handle_byte(u8 byte)
     }
 }
 
-void ps2mouse_irq(struct interrupt_frame *frame)
+static void ps2mouse_irq(void *arg)
 {
-    UNUSED(frame);
+    UNUSED(arg);
 
     for (unsigned guard = 0; guard < 32; guard++) {
         u8 status = inb(PS2_STATUS);
@@ -223,12 +221,7 @@ void ps2mouse_init(void)
     else
         klog(KLOG_INFO, "mouse: PS/2 auxiliary device reporting\n");
 
-    idt_set_handler(VECTOR_IRQ_BASE + 12, ps2mouse_irq, IST_NONE, 0);
-
-    /* IRQ12 is on the slave, so the cascade on the master has to be open as
-     * well as the line itself. */
-    outb(PIC1_DATA, (u8)(inb(PIC1_DATA) & ~(1u << 2)));
-    outb(PIC2_DATA, (u8)(inb(PIC2_DATA) & ~(1u << 4)));
+    irq_request(IRQ_LINE_MOUSE, IRQ_EDGE, ps2mouse_irq, NULL, "ps2mouse");
 
     irq_restore(flags);
 }

@@ -3,7 +3,7 @@
  *
  * Two clocks:
  *   ktime_mono_ns()      monotonic since ktime_init(), TSC-backed when the
- *                        CPU frequency was measured, PIT ticks otherwise.
+ *                        CPU frequency was measured, ticks otherwise.
  *   ktime_realtime_ns()  Unix time: the CMOS RTC read once at init plus the
  *                        monotonic delta since then.
  *

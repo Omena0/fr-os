@@ -28,6 +28,8 @@
 #include <drivers/ps2kbd.h>
 #include <cpu_features.h>
 #include <interrupt.h>
+#include <irq.h>
+#include <tick.h>
 #include <klog.h>
 #include <kstring.h>
 #include <ktime.h>
@@ -316,65 +318,17 @@ void kmain(uint64_t bootinfo_phys)
     kmain_report_memory();
 
     /*
-     * Privilege and interrupts.
-     *
-     * The IDT goes in before the GDT, not after.
-     *
-     * This used to be the other way round, with the reasoning that the TSS
-     * must exist before any ring-3 interrupt can arrive, because a CPU taking
-     * such an interrupt with no TSS would load RSP0 from nothing and fault
-     * inside the fault handler. That is sound -- and it is a hazard from
-     * *ring 3*, which cannot happen yet: there are no user processes and no
-     * syscall entry installed at this point.
-     *
-     * The ordering cost far more than it bought. Everything that faults between
-     * here and `idt_init()` is delivered through the *bootloader's* IDT, which
-     * is still installed and whose entries are 16/32-bit stage2 stubs. Run
-     * against a 64-bit frame those decode as something else entirely, so the
-     * machine triple-faulted into a non-canonical RIP and RDX=0xE9 rather than
-     * reporting anything:
-     *
-     *     IDT=000000000000b120 00000fff   <- stage2's, not ours
-     *     RIP=66ee75b003f8ba66  RDX=0xe9
-     *
-     * That is what made this fault so hard to read: a bug in the kernel was
-     * being reported by the bootloader, in the bootloader's own instruction
-     * set, as an address that belonged to neither.
-     *
-     * The TSS still has to exist before anything arrives from ring 3, so
-     * `tss_set_kernel_stack()` stays between the two. A fault inside
-     * `gdt_reload` now lands in a real 64-bit handler and is reported.
+     * The table of interrupts comes first, so that a mistake in what follows is reported:
+     * the table of the boot loader has 32-bit code. It is made again when there is a TSS,
+     * which has the stacks for some of the vectors. No interrupt may come in between, so
+     * the devices are last.
      */
     idt_init();
-
-    /*
-     * Interrupts off across the GDT reload, and the timer does not start until
-     * it is back on.
-     *
-     * idt_init() installs the PIT and unmasks IRQ0, so from here on a tick can
-     * arrive at any instruction -- including between gdt_flush pushing a
-     * three-word far-return frame and the `lretq` that consumes it. The CPU
-     * pushes its own frame onto the same stack, runs the handler, and pops it;
-     * if anything in that path is not exactly balanced the frame underneath has
-     * moved, and the `lretq` then pops a RIP that was never pushed.
-     *
-     * That is a much better explanation for this fault than anything in the
-     * frame itself: gdb single-stepping shows the frame laid out correctly --
-     * RIP at rsp+16, CS at rsp+8, RFLAGS at rsp -- and the fault is still
-     * #GP(0) with a non-canonical RIP. A correct frame that is read from the
-     * wrong place is exactly what an interleaved interrupt produces, and it is
-     * also why the fault address was never anything recognisable.
-     *
-     * The hazard the original ordering was worried about -- ring 3 arriving
-     * before the TSS exists -- cannot happen yet: there is no user code and no
-     * syscall entry at this point. This is the ordering that is actually
-     * needed.
-     */
-    asm volatile("cli" ::: "memory");
     gdt_reload(0);
     tss_set_kernel_stack((void *)__kernel_stack_top);
-    exceptions_init();
     idt_init();
+    irq_init();
+    tick_init();
 
     /*
      * Syscall entry. Installed after the IDT so that a user process cannot

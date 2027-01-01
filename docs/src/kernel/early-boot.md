@@ -97,7 +97,7 @@ The ring buffer, serial sink, and framebuffer sink are activated. `early_printk`
 ### Step 10 — IDT and Interrupts
 
 ```c
-    idt_init();           // Set up all 256 IDT entries, install PIT, unmask IRQ0
+    idt_init();           // Set up all 256 IDT entries
 ```
 
 The IDT is initialized before the GDT so that faults during GDT reload are caught by the kernel's own handlers, not the bootloader's.
@@ -105,13 +105,14 @@ The IDT is initialized before the GDT so that faults during GDT reload are caugh
 ### Step 11 — GDT and TSS (per CPU 0)
 
 ```c
-    asm volatile("cli");
     gdt_reload(0);        // Load kernel GDT, TSS
     tss_set_kernel_stack(__kernel_stack_top);
-    exceptions_init();    // Install exception handlers
+    idt_init();           // Again, now that there are stacks for some vectors
+    irq_init();           // Find the interrupt controller
+    tick_init();          // Start the timer
 ```
 
-Interrupts are disabled across the GDT reload to prevent a timer tick from interleaving with the far-return frame. `tss_set_kernel_stack` sets RSP0 for ring-3 transitions.
+No interrupt can come during the GDT reload, because the devices are set up after it. `tss_set_kernel_stack` sets RSP0 for ring-3 transitions.
 
 ### Step 12 — Syscall Entry
 

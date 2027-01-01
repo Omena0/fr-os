@@ -102,7 +102,7 @@ file. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
 `make check` runs, in order: `release-test`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
-`mount-disks`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
+`mount-disks`, `machine-smoke`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
 - `.github/workflows/test.yml` runs `make check` on `ubuntu-latest` on pushes to
@@ -168,7 +168,7 @@ you claim a kernel change works, run it and read the output.
 - Run gdb and QEMU in one bounded shell command (`qemu ... -S -s & sleep 4; gdb
   ...; kill %1`). Backgrounding them separately gives no output.
 - A breakpoint on a standalone symbol does not prove a call did not happen: the
-  compiler inlines `pic_eoi` into `interrupt_dispatch`.
+  compiler may have inlined it.
 - Print the status byte an interrupt handler reads. Do not infer device state
   from the fact that the IRQ fired.
 

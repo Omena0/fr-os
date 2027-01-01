@@ -30,6 +30,5 @@ u8 ps2kbd_get_typematic(void);
 u64 ps2kbd_key_mask(void);
 
 /* IRQ handler for keyboard interrupt (IRQ1 / VECTOR_IRQ_KEYBOARD). */
-void ps2kbd_irq(struct interrupt_frame *frame);
 
 #endif /* DRIVERS_PS2KBD_H */

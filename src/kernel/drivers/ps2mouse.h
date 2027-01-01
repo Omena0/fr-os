@@ -19,7 +19,6 @@
 void ps2mouse_init(void);
 
 /* IRQ12 handler (VECTOR_IRQ_BASE + 12). */
-void ps2mouse_irq(struct interrupt_frame *frame);
 
 /*
  * Feed one byte read from the 8042 output buffer that the status byte marked

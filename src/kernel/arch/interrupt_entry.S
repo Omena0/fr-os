@@ -29,63 +29,21 @@
     .section .text
 
 /*
- * GAS macros rather than cpp ones. This is an assembler file, and the cpp form
- * needs its continuations to survive whatever last touched the source; a
- * silently collapsed macro here turns 64 stubs into one unparseable line. GAS
- * has its own macro facility for exactly this, so the file uses it.
- *
- * In a GAS macro a backslash interpolates a parameter, so the stubs are spelled
- * \exception_\vec and $\vec. Every macro emits its own label, so the
- * invocation lines below are bare.
+ * The stub of a vector, and its address in interrupt_stubs[]. The CPU pushes an error code
+ * for some exceptions; the others get a zero in its place, so that the frame is always the
+ * same. The vector comes last, as FRAME_VECTOR is below FRAME_ERROR_CODE.
  */
-
-/* Vectors the CPU pushes an error code for: one word on the stack already. */
-.macro    err_stub vec
-    .globl    exception_\vec
-exception_\vec:
-    pushq    $\vec
-    jmp    interrupt_common
-.endm
-
-/*
- * Vectors with nothing on the stack. A zero goes in the error-code slot so the
- * frame is the same size for every vector.
- *
- * The order is the one that puts the *vector* at the lower address, because
- * that is what FRAME_VECTOR and FRAME_ERROR_CODE require: a push decrements
- * RSP before storing, so the register pushed last ends up lowest. Error code
- * first, vector second. err_stub gets the same layout for free, since the CPU
- * has already placed the real error code above the point where the stub's
- * vector will land.
- *
- * This was "corrected" once to the opposite order, on the reasoning that a
- * frame with a zero at FRAME_VECTOR must be swapped. It was not: the swap
- * broke it, and the symptom was a divide error reported with error code 0x20 --
- * vector 0 reading the zero, error code reading 32, which is IRQ0's vector.
- * Every IRQ was arriving mislabelled as vector 0.
- */
-.macro    noerr_stub vec
-    .globl    exception_\vec
-exception_\vec:
+.macro    stub vec
+.Lstub_\vec:
+    .if \vec == 8 || (\vec >= 10 && \vec <= 14) || \vec == 17 || \vec == 21
+    .else
     pushq    $0
+    .endif
     pushq    $\vec
     jmp    interrupt_common
-.endm
-
-/*
- * The legacy PIC lines at the remapped base, plus everything up to 63. The
- * whole range is generated even though only 16 of the lines exist, so that the
- * stub number equals the vector number across the range and the dispatcher's
- * indexing by vector holds.
- */
-.macro    irq_stub vec
-    .globl    interrupt_\vec
-interrupt_\vec:
-    pushq    $0            /* error-code slot, so the frame is the
-                     * same size for every vector */
-    pushq    $\vec            /* vector, which therefore lands *below*
-                     * the error code and at FRAME_VECTOR */
-    jmp    interrupt_common
+    .pushsection .rodata
+    .quad    .Lstub_\vec
+    .popsection
 .endm
 
 /*
@@ -134,71 +92,19 @@ interrupt_\vec:
     popq    %r11
 .endm
 
-    noerr_stub 0
-    noerr_stub 1
-    noerr_stub 2
-    noerr_stub 3
-    noerr_stub 4
-    noerr_stub 5
-    noerr_stub 6
-    noerr_stub 7
-    err_stub 8
-    noerr_stub 9
-    err_stub 10
-    err_stub 11
-    err_stub 12
-    err_stub 13
-    err_stub 14
-    noerr_stub 15
-    noerr_stub 16
-    err_stub 17
-    noerr_stub 18
-    noerr_stub 19
-    noerr_stub 20
-    err_stub 21
-    noerr_stub 22
-    noerr_stub 23
-    noerr_stub 24
-    noerr_stub 25
-    noerr_stub 26
-    noerr_stub 27
-    noerr_stub 28
-    noerr_stub 29
-    noerr_stub 30
-    noerr_stub 31
+    .pushsection .rodata
+    .balign    8
+    .globl    interrupt_stubs
+interrupt_stubs:
+    .popsection
 
-    irq_stub 32
-    irq_stub 33
-    irq_stub 34
-    irq_stub 35
-    irq_stub 36
-    irq_stub 37
-    irq_stub 38
-    irq_stub 39
-    irq_stub 40
-    irq_stub 41
-    irq_stub 42
-    irq_stub 43
-    irq_stub 44
-    irq_stub 45
-    irq_stub 46
-    irq_stub 47
-    irq_stub 48
-    irq_stub 49
-    irq_stub 50
-    irq_stub 51
-    irq_stub 52
-    irq_stub 53
-    irq_stub 54
-    irq_stub 55
-    irq_stub 56
-    irq_stub 57
-    irq_stub 58
-    irq_stub 59
-    irq_stub 60
-    irq_stub 61
-    irq_stub 62
-    irq_stub 63
+    .altmacro
+    .set    vector, 0
+    .rept    256
+    stub    %vector
+    .set    vector, vector + 1
+    .endr
+    .noaltmacro
 
 /*
  * The one body, shared by all 64 stubs.

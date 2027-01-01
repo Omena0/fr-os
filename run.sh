@@ -19,6 +19,7 @@ RUN_CMD="${RUN_CMD:-}"
 AUDIO="${AUDIO:-1}"
 AUDIO_BACKEND="${AUDIO_BACKEND:-pa}"
 FORCE_TCG="${FORCE_TCG:-}"
+CPU="${CPU:-}"
 HEADLESS="${HEADLESS:-}"
 BOOT_SMOKE_SERIAL_SOCKET="${BOOT_SMOKE_SERIAL_SOCKET:-}"
 
@@ -71,13 +72,13 @@ if [ "$AUDIO" = 1 ]; then
 fi
 
 if [ -n "$FORCE_TCG" ]; then
-    qemu_args+=(-cpu max)
+    qemu_args+=(-cpu "${CPU:-max}")
     note "FORCE_TCG=1, using TCG emulation"
 elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-    qemu_args+=(-enable-kvm -cpu host)
-    note "using KVM (-cpu host); FORCE_TCG=1 to compare under emulation"
+    qemu_args+=(-enable-kvm -cpu "${CPU:-host}")
+    note "using KVM; FORCE_TCG=1 to compare under emulation"
 else
-    qemu_args+=(-cpu max)
+    qemu_args+=(-cpu "${CPU:-max}")
     note "/dev/kvm not usable, falling back to TCG emulation"
 fi
 

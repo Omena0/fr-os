@@ -175,7 +175,7 @@ u64 sched_now_ticks(void)
 
 u64 sched_now_ns(void)
 {
-    /* PIT runs at 100 Hz, so a tick is 10 ms. */
+    /* A tick is 10 ms. */
     return now_ticks() * 10000000ULL;
 }
 
@@ -281,11 +281,6 @@ static __noreturn void idle_thread(void *arg)
          * the CPU wakes for nothing and the halt is permanent. The two
          * must be in one asm block: written separately the compiler can
          * sink sti past hlt, leaving the halt with IF still clear.
-         *
-         * This is measured, not assumed. With hlt alone the CPU sat at
-         * RIP=0xffffffff8000bf76 with RFLAGS=0x46 (IF clear) while
-         * pic0 showed IRQ0 pending and unmasked. Forcing IF on at that
-         * exact point made pit_irq fire immediately with no other change.
          */
         __asm__ volatile("sti; hlt" ::: "memory");
 
@@ -1701,7 +1696,7 @@ void sched_tick(void)
  * caller holds this CPU's sleep_lock. */
 static void sched_queue_sleep_locked(struct task *t, u64 ns)
 {
-    /* wake_tick is in PIT ticks of 10 ms. Round up to a whole tick. */
+    /* wake_tick is in ticks of 10 ms. Round up to a whole tick. */
     u64 wake = now_ticks() + MAX((ns + 9999999ULL) / 10000000ULL, 1ULL);
     struct list_head *queue = &sleep_queue[this_cpu_id()];
     struct list_head *pos = queue->next;

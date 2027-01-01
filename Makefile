@@ -545,6 +545,12 @@ sound-smoke: $(DISK) $(FS_IMAGE)
 	@echo "== sound =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/sound_smoke.py $(DISK) || [ $$? -eq 77 ]
 
+# Boot machines with other hardware.
+.PHONY: machine-smoke
+machine-smoke: $(DISK) $(FS_IMAGE)
+	@echo "== machines =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/machine_smoke.py $(DISK) || [ $$? -eq 77 ]
+
 # Stop the kernel in several ways, and check its report.
 .PHONY: panic-smoke
 panic-smoke: $(DISK) $(FS_IMAGE) $(BUILD)/test-modules/test_crash.ko
@@ -668,7 +674,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks machine-smoke sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -783,6 +789,7 @@ help:
 	@echo "make shell-smoke type at the shell prompt and check job control"
 	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
+	@echo "make machine-smoke boot machines with other hardware"
 	@echo "make sound-smoke play tones on each sound card, and measure them"
 	@echo "make panic-smoke stop the kernel in several ways, and check its report"
 	@echo "make clean      remove build/"

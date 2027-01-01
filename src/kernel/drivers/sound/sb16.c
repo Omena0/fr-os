@@ -7,8 +7,8 @@
  */
 #include "sb16.h"
 #include <audio.h>
-#include <interrupt.h>
 #include <io.h>
+#include <irq.h>
 #include <klog.h>
 #include <module.h>
 #include <pmm.h>
@@ -128,9 +128,9 @@ static struct audio_device card = {
     .stop = sb16_stop,
 };
 
-static void sb16_irq(struct interrupt_frame *frame)
+static void sb16_irq(void *arg)
 {
-    (void)frame;
+    (void)arg;
     (void)inb(SB16_DSP_RSTAT);          /* this acknowledges it */
     audio_period_done(&card);
 }
@@ -155,15 +155,15 @@ static int sb16_init(void)
     rc = audio_register(&card);
     if (rc < 0)
         return rc;
-    idt_set_handler(SB16_IRQ_VECTOR, sb16_irq, IST_NONE, 0);
-    pic_unmask(SB16_IRQ);
-    return 0;
+    rc = irq_request(SB16_IRQ, IRQ_EDGE, sb16_irq, &card, "sb16");
+    if (rc < 0)
+        audio_unregister(&card);
+    return rc;
 }
 
 static void sb16_exit(void)
 {
-    pic_mask(SB16_IRQ);
-    idt_clear_handler(SB16_IRQ_VECTOR);
+    irq_free(SB16_IRQ, &card);
     audio_unregister(&card);
 }
 

@@ -12,7 +12,7 @@
  * traceable to the PIT's 1.193182 MHz oscillator; the TSC only supplies the
  * resolution. TSC is not advertised invariant on this QEMU, but it is a
  * constant-rate counter under both TCG and KVM, which is what the conversion
- * assumes. If no frequency was measured, PIT ticks (10 ms) remain the source.
+ * assumes. If no frequency was measured, ticks (10 ms) remain the source.
  */
 #include <types.h>
 #include <io.h>
