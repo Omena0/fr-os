@@ -9,6 +9,7 @@ These are missing entirely or barely stubbed and will cause crashes/compile erro
 | Feature | What exists now | What to add | Why it's #1 | Notes |
 | :-- | :-- | :-- | :-- | :-- |
 | **Core filesystem operations** | FrFS at `/` and ramfs at `/tmp`, both writable. | ext4, the spec's primary FS. | Almost every real program writes files, creates temp files, or needs to chdir. | The VFS design is in `docs/src/filesystem/vfs-layer.md`. |
+| **Live access from the host** | The host can only change files in `filesystem/`, which needs a new image and a reboot. | Mount the filesystem of the running OS in a directory of the host (such as `./host`), to read and change it while the OS runs. A file server in Fr OS and a FUSE program on the host, over a virtio channel. The disk image itself cannot be mounted twice. | Look into a running system, and try a new build of one program without a reboot. | After ext4. Works for every mounted filesystem, because it goes through the VFS. |
 
 ## P1: High impact for portability
 
