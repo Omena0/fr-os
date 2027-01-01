@@ -18,17 +18,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            e2fsprogs \
-            nasm \
-            qemu-system-x86 \
-            python3 \
-            python3-pip \
-            genisoimage \
-            mtools \
-            grub-pc-bin \
-            xorriso
+          sudo apt-get install -y build-essential e2fsprogs python3 qemu-system-x86
 
       - name: Build and run checks
         env:
@@ -47,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential e2fsprogs nasm python3 qemu-system-x86
+          sudo apt-get install -y build-essential e2fsprogs python3 qemu-system-x86
 
       - name: Put ext4 under stress
         run: make -j4 fs-stress FS_STRESS_ARGS="--jobs 4 --operations 1000 --kills 2 --powers 1"

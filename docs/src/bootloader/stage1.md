@@ -51,13 +51,7 @@ No recovery is possible; the system halts.
 
 ## Build
 
-Stage 1 is assembled with NASM:
-
-```
-nasm -f bin -o stage1.bin src/boot/stage1.asm
-```
-
-Output is exactly 512 bytes. The build system verifies this with `wc -c`.
+`src/boot/stage1.S` is assembled by gcc and linked with `src/boot/stage1.ld` to `build/stage1.bin`. The build stops if that is not exactly 512 bytes.
 
 ## Handoff
 
