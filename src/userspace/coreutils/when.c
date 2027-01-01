@@ -151,3 +151,34 @@ bool cu_parse_time(const char *text, struct timespec *when)
     }
     return !__builtin_add_overflow(when->tv_sec, p.add, &when->tv_sec);
 }
+
+bool cu_parse_duration(const char *text, struct timespec *duration)
+{
+    static const struct { char letter; long seconds; } letters[] = {
+        { 's', 1 }, { 'm', 60 }, { 'h', 3600 }, { 'd', 86400 },
+    };
+    long seconds = 0, nanoseconds = 0, unit = 1000000000, factor = 1;
+    bool any = false;
+
+    for (; isdigit((unsigned char)*text); text++, any = true)
+        if (__builtin_mul_overflow(seconds, 10, &seconds) ||
+            __builtin_add_overflow(seconds, *text - '0', &seconds))
+            return false;
+    if (*text == '.')
+        for (text++; isdigit((unsigned char)*text); text++, any = true) {
+            unit /= 10;
+            nanoseconds += (*text - '0') * unit;
+        }
+    if (*text) {
+        factor = 0;
+        for (size_t i = 0; i < sizeof(letters) / sizeof(*letters); i++)
+            if (*text == letters[i].letter && !text[1])
+                factor = letters[i].seconds;
+    }
+    if (!any || !factor || __builtin_mul_overflow(seconds, factor, &seconds))
+        return false;
+    nanoseconds *= factor;
+    duration->tv_sec = seconds + nanoseconds / 1000000000;
+    duration->tv_nsec = nanoseconds % 1000000000;
+    return true;
+}

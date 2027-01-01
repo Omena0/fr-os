@@ -6,15 +6,16 @@ They follow POSIX, with the options of GNU that people use. Options can be combi
 
 | For | Programs |
 |---|---|
-| Files | `ls` `cp` `mv` `ln` `rm` `mkdir` `rmdir` `touch` `chmod` `chown` `chgrp` `readlink` `realpath` `mktemp` `cmp` |
-| Text | `cat` `head` `tail` `grep` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `xargs` `basename` `dirname` |
-| The system | `ps` `df` `free` `mount` `umount` `date` `uptime` `uname` `lscpu` `lsusb` `lsmod` `insmod` `rmmod` `modinfo` `poweroff` |
+| Files | `ls` `cp` `mv` `ln` `rm` `mkdir` `rmdir` `touch` `chmod` `chown` `chgrp` `readlink` `realpath` `mktemp` `cmp` `find` `stat` `du` |
+| Text | `cat` `head` `tail` `grep` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `basename` `dirname` |
+| Running others | `env` `timeout` `time` `xargs` `kill` `sleep` `which` |
+| The system | `ps` `df` `free` `mount` `umount` `sync` `date` `uptime` `uname` `tty` `lscpu` `lsusb` `lsmod` `insmod` `rmmod` `modinfo` `poweroff` |
 
 Accounts have [programs of their own](accounts.md).
 
 ## Writing one
 
-Every `.c` file whose name is not that of a library becomes a program. What several of them need is in `util.c`, `files.c` (copying and removing), `mode.c` (permissions), `owner.c` and `when.c` (times).
+Every `.c` file whose name is not that of a library becomes a program. What several of them need is in `util.c`, `files.c` (copying and removing), `mode.c` (permissions), `owner.c` and `when.c` (times and durations).
 
 Options are a table, which `args.h` of the libc reads:
 

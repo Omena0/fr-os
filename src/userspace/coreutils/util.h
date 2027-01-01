@@ -38,6 +38,8 @@ int cu_change_owner(const char *name, bool only_group, int argc, char **argv);
 /* when.c: a time such as "2027-01-02 15:04:05", "15:04", "@seconds", "now", "yesterday", "2 days
  * ago" or "+1 hour". Returns whether it is one. */
 bool cu_parse_time(const char *text, struct timespec *when);
+/* How long, such as 2, 0.5, 3m, 1h or 1d. */
+bool cu_parse_duration(const char *text, struct timespec *duration);
 /* mode.c: read a mode such as 755 or u+x,g=, for a file that has `old`. `mask` is that of the
  * process. Returns whether it is one. And write one as "-rwxr-xr-x". */
 bool cu_parse_mode(const char *text, mode_t old, bool is_directory, mode_t mask, mode_t *mode);

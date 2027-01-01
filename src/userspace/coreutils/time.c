@@ -1,16 +1,45 @@
-#include <stdio.h>
-#include <time.h>
+/*
+ * time.c - how long a command takes.
+ */
+#include "util.h"
+#include <args.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
-int main(void)
+static const struct arg_program program = {
+    .name = "time", .operands = "command [argument...]",
+    .summary = "Run a command, and print how long it took.",
+    .command = true, .min = 1, .failure = 125,
+};
+
+int main(int argc, char **argv)
 {
-    struct timespec mono, real;
+    struct timespec start, end;
+    long milliseconds;
+    int status;
+    pid_t pid;
 
-    if (clock_gettime(CLOCK_MONOTONIC, &mono) < 0 ||
-        clock_gettime(CLOCK_REALTIME, &real) < 0) {
-        perror("time");
-        return 1;
+    args_parse(&program, argc, &argv);
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    pid = fork();
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        cu_perror("time", argv[0]);
+        _exit(errno == ENOENT ? 127 : 126);
     }
-    printf("realtime:   %ld.%09ld\n", (long)real.tv_sec, (long)real.tv_nsec);
-    printf("monotonic:  %ld.%09ld\n", (long)mono.tv_sec, (long)mono.tv_nsec);
-    return 0;
+    if (pid < 0) {
+        cu_perror("time", "fork");
+        return 125;
+    }
+    /* ^C is for the command, and the time until then is still of interest. */
+    signal(SIGINT, SIG_IGN);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    milliseconds = (long)(end.tv_sec - start.tv_sec) * 1000 +
+                   (long)(end.tv_nsec - start.tv_nsec) / 1000000;
+    fprintf(stderr, "real %ld.%03ld\n", milliseconds / 1000, milliseconds % 1000);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }

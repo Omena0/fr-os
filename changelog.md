@@ -55,7 +55,7 @@
 - The libc has `nftw`, `fdopendir`, `execl`, `execlp` and `execle`, and the functions for `/etc/group`.
 - The libc has `fdopen`, `freopen`, `fseek`, `ftell`, `popen`, `crypt`, `getpass` and `getspnam`. `setenv`, `unsetenv` and `system` work, which always failed before, and files that are open when a program ends are written completely.
 - Options of programs can be combined, have long names, and can come after the files, as in `ls /tmp -lA`. Each program explains itself with `--help`.
-- New programs: `grep`, `sort`, `uniq`, `cut`, `tr`, `wc`, `tee`, `seq`, `xargs`, `basename`, `dirname`, `mv`, `ln`, `readlink`, `realpath`, `mktemp` and `cmp`.
+- New programs: `grep`, `find`, `sort`, `uniq`, `cut`, `tr`, `wc`, `tee`, `seq`, `xargs`, `basename`, `dirname`, `mv`, `ln`, `stat`, `du`, `readlink`, `realpath`, `mktemp`, `cmp`, `kill`, `timeout`, `which`, `tty` and `sync`. `time` now times a command and `env` can run one, `sleep` takes parts of seconds, and `mem` and `strlen` are gone.
 - `ls` has columns, colours and most of the usual options, `cp` copies directories, and `mkdir -p`, `tail -f`, `head -c`, `cat -n`, `touch -d` and `date -d` work.
 - Directories in `/tmp`, `/dev` and `/proc` list `.` and `..` too.
 - The libc has regular expressions, `realpath`, `mkstemp`, `mkdtemp`, `getdelim`, `scandir`, `wctype.h`, and `args.h` for the options of a program. Reading large blocks with `fread` is much faster, and an error while reading is no longer taken for the end of the file.

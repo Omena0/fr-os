@@ -1,15 +1,24 @@
 /*
- * rmdir.c - remove empty directories: rmdir [-p] directory...
- *
- *   -p  and then those that they are in: with a/b/c, also a/b and a
+ * rmdir.c - remove empty directories.
  */
 #include "util.h"
-#include <getopt.h>
-#include <stdbool.h>
+#include <args.h>
 #include <string.h>
 #include <unistd.h>
 
-static bool remove_with_parents(char *path, bool parents)
+static bool parents;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('p', "parents", &parents, "and those that they are in: with a/b/c, also a/b and a"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "rmdir", .operands = "directory...", .summary = "Remove empty directories.",
+    .options = options, .min = 1, .failure = 1,
+};
+
+static bool remove_directory(char *path)
 {
     for (;;) {
         size_t length = strlen(path);
@@ -34,20 +43,10 @@ static bool remove_with_parents(char *path, bool parents)
 
 int main(int argc, char **argv)
 {
-    bool parents = false;
-    int opt, rc = 0;
+    int count = args_parse(&program, argc, &argv);
+    bool ok = true;
 
-    while ((opt = getopt(argc, argv, "p")) != -1) {
-        if (opt != 'p')
-            return 2;
-        parents = true;
-    }
-    if (optind == argc) {
-        fprintf(stderr, "usage: rmdir [-p] directory...\n");
-        return 2;
-    }
-    for (int i = optind; i < argc; i++)
-        if (!remove_with_parents(argv[i], parents))
-            rc = 1;
-    return rc;
+    for (int i = 0; i < count; i++)
+        ok &= remove_directory(argv[i]);
+    return !ok;
 }

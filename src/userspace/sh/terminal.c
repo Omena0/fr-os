@@ -20,7 +20,7 @@ static const char *const colours[] = { "black", "red", "green", "yellow", "blue"
 static const char *add_colour(struct text *out, const char *s, int base)
 {
     const char *end = *s == '{' ? strchr(s, '}') : NULL;
-    char sequence[24];
+    char sequence[40];
     long number = -1;
 
     if (!end)

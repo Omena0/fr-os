@@ -9,7 +9,7 @@ In this order, except that the programs can be improved at any time.
 | Feature | What exists now | What to add | Notes |
 | :-- | :-- | :-- | :-- |
 | **A shell from elsewhere** | Only our own programs, and those of frscript, were ever built for Fr OS. | Build an existing shell with Fr Libc and run it, first a small one such as `dash`, and later one such as `zsh`. Fix what that reveals. | Needs a way to build programs from outside the tree. Programs that find AVX with `cpuid` need `xsave` in the context switch. |
-| **Better programs** | Those for files and text are compared with GNU, and read their options with `args.h`. | The same for the others: `args.h` in all of them, and `env`, `uname`, `sleep`, `uptime`, `time`, `mem` and `strlen` are poor or not needed. New ones: `find`, `sed`, `stat`, `du`, `kill`, `which`, `timeout`, `nohup`, `tty`, `stty`, `dmesg`, `sha256sum`, `less`, `diff`. | `docs/src/userspace/programs.md`. |
+| **Better programs** | Most are compared with GNU, and read their options with `args.h`. | `args.h` also in `df`, `free`, `ps`, `mount`, `umount`, the programs for modules and those in `accounts/`. New ones: `sed`, `stty`, `dmesg`, `nohup`, `sha256sum`, `less`, `diff`. The time of the processor in `time`, which the kernel has to count first. | `docs/src/userspace/programs.md`. |
 | **Benchmarks** | Measurements by hand. | Programs that measure system calls, context switches, pipes, `fork` and `exec`, page faults, memory and files, and run on Linux as well. A script that runs them in both, with Linux in the same kind of virtual machine, and compares. | `docs/src/architecture/performance-mandate.md`. |
 
 ## P2: For more complex programs
