@@ -47,6 +47,7 @@
 - Scripts that start with `#!` can be run like programs.
 - The libc has `glob`, `fnmatch`, `setjmp`, `strsignal` and `getpwnam`, and `fopen` knows `e`.
 - Fixed `realloc`: making a block smaller by 16 or 32 bytes damaged the memory after it.
+- Added `chmod`, `chown` and `chgrp`, and `umask` in the shell. `ls -l` shows names of users, and the special permissions.
 - Users and groups count: each process acts for some, files have an owner and permissions, and the kernel checks them. There are the set-user-ID, set-group-ID and sticky bits, `umask`, and `setuid`, `setgroups` and the like. `/proc` and signals are limited in the same way.
 - Added `/dev/random`, `/dev/urandom`, `getrandom` and `getentropy`.
 - `rm` has `-r`, `-f`, `-i`, `-d` and `-v`. Without `-r` or `-d` it does not remove directories any more, and the new `rmdir` removes empty ones.

@@ -107,9 +107,9 @@ static bool test_unary(struct condition *c, char operator, const char *s)
     case 'o': return option_set(s);
     case 'v': return var_get(s) != NULL;
     case 't': return isatty((int)number(c, s));
-    case 'r': return access(s, R_OK) == 0;
-    case 'w': return access(s, W_OK) == 0;
-    case 'x': return access(s, X_OK) == 0;
+    case 'r': return eaccess(s, R_OK) == 0;
+    case 'w': return eaccess(s, W_OK) == 0;
+    case 'x': return eaccess(s, X_OK) == 0;
     }
     if ((operator == 'h' || operator == 'L' ? lstat : stat)(s, &st) < 0)
         return false;

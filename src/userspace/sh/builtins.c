@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 #include "sh.h"
@@ -835,6 +836,73 @@ static bool describe(const char *name, bool briefly)
     return true;
 }
 
+/* One of the parts of "u=rwx,g=rx,o=": what each of them may do, which is the opposite of the
+ * mask. Returns what follows, or NULL. */
+static const char *change_allowed(const char *s, mode_t *allowed)
+{
+    mode_t who = 0, bits = 0;
+    char operator;
+
+    for (; *s && strchr("ugoa", *s); s++)
+        who |= *s == 'u' ? 0700 : *s == 'g' ? 0070 : *s == 'o' ? 0007 : 0777;
+    if (!who)
+        who = 0777;
+    operator = *s++;
+    if (!operator || !strchr("+-=", operator))
+        return NULL;
+    for (; *s && strchr("rwx", *s); s++)
+        bits |= *s == 'r' ? 0444 : *s == 'w' ? 0222 : 0111;
+    bits &= who;
+    if (operator == '=')
+        *allowed &= ~who;
+    *allowed = operator == '-' ? *allowed & ~bits : *allowed | bits;
+    return !*s || (*s == ',' && s[1]) ? s + (*s == ',') : NULL;
+}
+
+static void print_allowed(mode_t allowed)
+{
+    for (int i = 0; i < 3; i++) {
+        unsigned bits = allowed >> (6 - 3 * i) & 7;
+
+        printf("%s%c=%s%s%s", i ? "," : "", "ugo"[i], bits & 4 ? "r" : "", bits & 2 ? "w" : "",
+               bits & 1 ? "x" : "");
+    }
+    putchar('\n');
+}
+
+static int run_umask(int argc, char **argv)
+{
+    bool letters = argc > 1 && !strcmp(argv[1], "-S");
+    const char *s = argv[1 + letters];
+    mode_t mask = umask(0), allowed = ~mask & 0777;
+    char *end;
+
+    umask(mask);
+    if (1 + letters >= argc) {
+        if (letters)
+            print_allowed(allowed);
+        else
+            printf("%04o\n", mask);
+        return 0;
+    }
+    if (isdigit((unsigned char)*s)) {
+        unsigned long number = strtoul(s, &end, 8);
+
+        s = *end || number > 0777 ? NULL : end;
+        allowed = ~(mode_t)number & 0777;
+    } else {
+        do
+            s = change_allowed(s, &allowed);
+        while (s && *s);
+    }
+    if (!s) {
+        complain("umask: %s: this is not a mode", argv[1 + letters]);
+        return 1;
+    }
+    umask(~allowed & 0777);
+    return 0;
+}
+
 static int run_type(int argc, char **argv)
 {
     int result = 0;
@@ -918,6 +986,7 @@ static const struct builtin list[] = {
     { "trap", builtin_trap, true },
     { "true", run_true, false },
     { "type", run_type, false },
+    { "umask", run_umask, false },
     { "unalias", run_unalias, false },
     { "unset", run_unset, true },
     { "wait", builtin_wait, false },

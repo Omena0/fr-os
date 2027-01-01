@@ -8,6 +8,8 @@
 #include "util.h"
 #include <dirent.h>
 #include <getopt.h>
+#include <grp.h>
+#include <pwd.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,26 +52,47 @@ static int by_name(const void *a, const void *b)
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-static char type_letter(mode_t mode)
+/* Files of a directory mostly belong to the same user, so the last name is kept. */
+static const char *user_name(uid_t uid)
 {
-    switch (mode & S_IFMT) {
-    case S_IFDIR: return 'd';
-    case S_IFLNK: return 'l';
-    case S_IFCHR: return 'c';
-    case S_IFBLK: return 'b';
-    default:      return '-';
+    static char name[33];
+    static uid_t last;
+    const struct passwd *p;
+
+    if (!*name || uid != last) {
+        p = getpwuid(uid);
+        if (p)
+            snprintf(name, sizeof(name), "%s", p->pw_name);
+        else
+            snprintf(name, sizeof(name), "%u", uid);
+        last = uid;
     }
+    return name;
+}
+
+static const char *group_name(gid_t gid)
+{
+    static char name[33];
+    static gid_t last;
+    const struct group *g;
+
+    if (!*name || gid != last) {
+        g = getgrgid(gid);
+        if (g)
+            snprintf(name, sizeof(name), "%s", g->gr_name);
+        else
+            snprintf(name, sizeof(name), "%u", gid);
+        last = gid;
+    }
+    return name;
 }
 
 static void print_long(const char *path, const char *name, const struct stat *st)
 {
-    char mode[11] = "?rwxrwxrwx", size[24], when[32], target[256];
+    char mode[11], size[24], when[32], target[256];
     struct tm tm;
 
-    mode[0] = type_letter(st->st_mode);
-    for (int bit = 0; bit < 9; bit++)
-        if (!(st->st_mode & (0400 >> bit)))
-            mode[1 + bit] = '-';
+    cu_format_mode(st->st_mode, mode);
     if (S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode))
         snprintf(size, sizeof(size), "%u,%u", (unsigned)major(st->st_rdev),
                  (unsigned)minor(st->st_rdev));
@@ -77,8 +100,8 @@ static void print_long(const char *path, const char *name, const struct stat *st
         snprintf(size, sizeof(size), "%llu", (unsigned long long)st->st_size);
     localtime_r(&st->st_mtime, &tm);
     strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
-    printf("%s %2u %3u %3u %8s %s %s", mode, (unsigned)st->st_nlink,
-           (unsigned)st->st_uid, (unsigned)st->st_gid, size, when, name);
+    printf("%s %2u %-5s %-5s %8s %s %s", mode, (unsigned)st->st_nlink,
+           user_name(st->st_uid), group_name(st->st_gid), size, when, name);
     if (S_ISLNK(st->st_mode)) {
         ssize_t n = readlink(path, target, sizeof(target) - 1);
 

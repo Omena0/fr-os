@@ -240,3 +240,7 @@ E
 read a <&4; read b <&4; echo "$b $a"; exec 4<&-
 
 echo a; exit 9; echo b
+
+umask 022; umask; umask -S; (umask 077; umask); umask; umask g+w,o-rx; umask -S; umask u=rwx,go=; umask
+
+umask 027; echo x >umask-file; [ -r umask-file ] && ls -l umask-file | { read mode rest; echo $mode; }; rm -f umask-file; umask 999 2>/dev/null || echo bad; umask z 2>/dev/null || echo bad
