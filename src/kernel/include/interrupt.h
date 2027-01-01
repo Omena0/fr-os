@@ -273,6 +273,13 @@ static inline bool frame_from_user(const struct interrupt_frame *f)
     return (f->cs & 3) == 3;
 }
 
+/* The rbp of the interrupted code, which is not in the frame: interrupt_dispatch(), which
+ * was called right below it, has pushed it first of all. */
+static inline uint64_t frame_interrupted_rbp(const struct interrupt_frame *f)
+{
+    return ((const uint64_t *)f)[-2];
+}
+
 /* Return the interrupted context's RSP. For ring-3 this is the saved user RSP;
  * for ring-0 it is the kernel RSP at the point of interrupt, which equals the
  * frame pointer plus the ring-0 frame size (112). */

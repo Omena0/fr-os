@@ -133,7 +133,7 @@ NO_HOST_HEADERS := -nostdinc -isystem $(shell $(HOST_GCC) -print-file-name=inclu
 KERNEL_CFLAGS := \
     $(NO_HOST_HEADERS) -std=gnu11 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
     -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
-    -fno-strict-aliasing -fno-common -fomit-frame-pointer \
+    -fno-strict-aliasing -fno-common -fno-omit-frame-pointer -fno-optimize-sibling-calls \
     -m64 -mcmodel=kernel -mno-red-zone \
     -mbmi -mbmi2 -madx -mrdrnd -mclwb -mclflushopt \
     -mpopcnt \

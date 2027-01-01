@@ -61,9 +61,8 @@ context_switch:
     popq    %rbx
     popq    %rbp
 
-    /* Control transfers to the address the frame was built with. The kernel
-     * is compiled with -fomit-frame-pointer, so the frame we are abandoning
-     * has no rbp chain: the return address is the only link back. */
+    /* Control transfers to the address the frame was built with. stack_walk_task()
+     * starts from it and from rbp. */
     ret
     .size    context_switch, .-context_switch
 

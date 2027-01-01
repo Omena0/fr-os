@@ -397,6 +397,12 @@ static u64 console_acquire(void)
     return spinlock_irqsave(&console_lock);
 }
 
+/* For a panic: whoever holds the lock will not go on. */
+void console_break_lock(void)
+{
+    spinlock_init(&console_lock);
+}
+
 static void console_release(u64 flags)
 {
     spinlock_unlock_irqrestore(&console_lock, flags);

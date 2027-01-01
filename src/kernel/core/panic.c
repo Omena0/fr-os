@@ -1,217 +1,220 @@
 /*
- * panic.c — the kernel's failure path.
+ * panic.c - the end, and everything that helps to find out why.
  *
- * Everything here is written to work when the rest of the kernel does not. The
- * rules that follow from that:
- *
- *   - No allocation. The message is formatted into a static buffer with
- *     ksnprintf, which touches no allocator.
- *   - No locks. The console lock may well be held by the context that panicked;
- *     taking it again would deadlock instead of reporting.
- *   - No interrupts disabled. A panic raised inside an interrupt handler, or
- *     from a CPU that already had IF clear, must still get its message out.
- *     Instead the handler stops other CPUs with a global flag so only one of
- *     them writes the dump.
- *   - Direct serial writes, and a direct VGA text dump if the buffer is
- *     readable. Both are polled, so neither depends on an interrupt.
+ * All of it goes to the serial port and to the screen. It works when the rest of the
+ * kernel does not: it takes no locks and allocates nothing, and if it fails itself, it
+ * says so on the serial port only and stops.
  */
-
-#include <panic.h>
+#include <console.h>
+#include <drivers/serial.h>
+#include <export.h>
+#include <interrupt.h>
+#include <io.h>
 #include <kprintf.h>
 #include <kstring.h>
-#include <io.h>
-#include <drivers/serial.h>
-#include <vmm.h>
+#include <ktime.h>
+#include <panic.h>
+#include <percpu.h>
+#include <pmm.h>
+#include <symbols.h>
+#include <task.h>
+#include <version.h>
 
-struct panic_state panic_state;
+#define MAX_TASKS_SHOWN 40
+#define CODE_BEFORE     16
+#define CODE_BYTES      32
 
-/*
- * Only one CPU may run the panic handler. A triple fault on a second CPU would
- * reset the machine before the diagnostic reached the serial port, which is the
- * one output that survives. The flag is deliberately a plain volatile write
- * rather than an atomic: the losing CPUs only need to observe it eventually,
- * and they are about to halt anyway.
- */
-static volatile int panic_lock;
-static volatile int panic_cpu = -1;
+static volatile int depth;      /* how many panics have begun */
 
-void panic_regs(struct panic_state *out);
-void panic_regs(struct panic_state *out);
-
-static void panic_stop_other_cpus(uint32_t cpu)
+static void __attribute__((format(printf, 1, 2))) say(const char *fmt, ...)
 {
-    /*
-     * The full implementation broadcasts a stop IPI through the local APIC
-     * and waits for acknowledgements. Until the APIC driver exists, the
-     * single-CPU boot path can rely on the fact that only the boot CPU is
-     * running; the second CPU to enter panic() spins here forever instead
-     * of interleaving its half-dumped state with the first.
-     */
-    if (panic_cpu >= 0 && (uint32_t)panic_cpu != cpu) {
-        for (;;)
-            __asm__ volatile("cli; hlt");
-    }
-    panic_cpu = (int)cpu;
-}
-
-/*
- * Dump the frame to serial.
- *
- * ksnprintf writes into a static buffer and panic_emit writes that buffer a
- * line at a time, so the dump cannot interleave with itself even though the
- * console lock is not held.
- */
-static char panic_buf[320];
-
-/*
- * Whether `addr` has a present, writable, supervisor page in the address space
- * we are running in right now.
- *
- * This exists because panic_emit cannot know whether the VGA text buffer is
- * mapped. Whether it is depends on how the kernel was brought up, and this code
- * runs precisely when something has already gone wrong, so it has to ask the
- * hardware rather than assume.
- *
- * The version this replaces was `if ((uintptr_t)0xB8000 < 0x100000)`, a
- * comparison of two constants: always true, and the store always happened.
- * 0xB8000 is not mapped as a virtual address in this kernel -- only its
- * direct-map alias 0xffff800000b8000 is -- so **every** panic faulted on its
- * first character, died half-written, and re-faulted. The machine never reached
- * the `hlt` at the end of panic_common() and never stopped. That is where the
- * thousands of identical `unrecoverable page fault` / `kernel panic` lines in
- * every log came from: not a loop in the fault path, but a panic that could not
- * finish printing.
- *
- * A bare walk, deliberately: no locks, no allocation, no calls, no dependence
- * on the vmm, because it has to work from inside an exception handler with the
- * address space in an unknown state. If the walk itself cannot be trusted --
- * an entry with the huge-page or reserved bit set, or an absent level -- it
- * returns false and the mirror is skipped. A missing mirror costs one line of
- * diagnostics; a panicking panic costs all of them.
- */
-static bool panic_addr_writable(uint64_t addr)
-{
-    static const unsigned shifts[4] = { 39, 30, 21, 12 };
-    uint64_t table;
-
-    __asm__ volatile("mov %%cr3, %0" : "=r"(table));
-    table &= ~0xFFFULL;    /* the low 12 bits are PCID, not an address */
-
-    for (unsigned level = 0; level < 4; level++) {
-        uint64_t entry;
-        unsigned index = (unsigned)((addr >> shifts[level]) & 0x1FF);
-
-        if (!table)
-            return false;
-        entry = ((volatile uint64_t *)(uintptr_t)phys_to_virt(table))[index];
-        /* Absent, or a huge page where a table was expected: either way
-         * this walk cannot continue and must not guess. */
-        if (!(entry & 1) || (entry & 0x80))
-            return false;
-        table = entry & 0x000FFFFFFFFFF000ULL;
-    }
-
-    /* The leaf has to be writable as well as present: a read-only VGA
-     * mapping would fault on the store just the same. */
-    return (table & 0x000FFFFFFFFFF000ULL) &&
-           (((volatile uint64_t *)(uintptr_t)phys_to_virt(table))[
-            (addr >> 12) & 0x1FF] & 2) != 0;
-}
-
-static bool panic_vga_usable = false;
-static bool panic_vga_probed = false;
-
-static void panic_emit(const char *s)
-{
-    for (; *s; s++) {
-        char c = *s;
-
-        serial_putc_blocking(c);
-
-        if (!panic_vga_probed) {
-            panic_vga_usable = panic_addr_writable(0xB8000);
-            panic_vga_probed = true;
-        }
-        if (panic_vga_usable) {
-            volatile uint16_t *vga =
-                (volatile uint16_t *)(uintptr_t)(0xB8000 +
-                                  (2 * 80 * 24) - 2);
-            *vga = (uint16_t)(0x4C00 | (uint8_t)c);
-        }
-    }
-}
-
-static void panic_print(const char *fmt, ...)
-{
+    static char line[512];
     __builtin_va_list ap;
 
     __builtin_va_start(ap, fmt);
-    kvsnprintf(panic_buf, sizeof(panic_buf), fmt, ap);
+    kvsnprintf(line, sizeof(line), fmt, ap);
     __builtin_va_end(ap);
-    panic_emit(panic_buf);
+    if (depth == 1) {
+        console_write(line);
+        return;
+    }
+    for (const char *c = line; *c; c++) {
+        if (*c == '\n')
+            serial_putc_blocking('\r');
+        serial_putc_blocking(*c);
+    }
 }
 
-static __noreturn void panic_common(const char *fmt, va_list ap,
-                    uint32_t cpu)
+static __noreturn void halt(void)
 {
-    panic_stop_other_cpus(cpu);
-
-    panic_regs(&panic_state);
-    panic_state.cpu_id = cpu;
-
-    kvsnprintf(panic_state.message, sizeof(panic_state.message), fmt, ap);
-
-    panic_emit("\r\n\r\n");
-    panic_emit("==================================================\r\n");
-    panic_emit("           KERNEL PANIC\r\n");
-    panic_emit("==================================================\r\n");
-    panic_emit(panic_state.message);
-
-    if (panic_state.message[0] &&
-        panic_state.message[strlen(panic_state.message) - 1] != '\n')
-        panic_emit("\r\n");
-
-    panic_emit("\r\ncpu ");
-    panic_print("%u\r\n", cpu);
-    panic_print("rip %p  cs %p  rflags %p\r\n",
-            (void *)(uintptr_t)panic_state.rip,
-            (void *)(uintptr_t)panic_state.cs,
-            (void *)(uintptr_t)panic_state.rflags);
-    panic_print("rsp %p  rbp %p\r\n",
-            (void *)(uintptr_t)panic_state.rsp,
-            (void *)(uintptr_t)panic_state.rbp);
-    panic_print("rax %p  rbx %p  rcx %p  rdx %p\r\n",
-            (void *)(uintptr_t)panic_state.rax,
-            (void *)(uintptr_t)panic_state.rbx,
-            (void *)(uintptr_t)panic_state.rcx,
-            (void *)(uintptr_t)panic_state.rdx);
-    panic_print("rsi %p  rdi %p\r\n",
-            (void *)(uintptr_t)panic_state.rsi,
-            (void *)(uintptr_t)panic_state.rdi);
-    panic_print("r8  %p  r9  %p  r10 %p  r11 %p\r\n",
-            (void *)(uintptr_t)panic_state.r8,
-            (void *)(uintptr_t)panic_state.r9,
-            (void *)(uintptr_t)panic_state.r10,
-            (void *)(uintptr_t)panic_state.r11);
-    panic_print("r12 %p  r13 %p  r14 %p  r15 %p\r\n",
-            (void *)(uintptr_t)panic_state.r12,
-            (void *)(uintptr_t)panic_state.r13,
-            (void *)(uintptr_t)panic_state.r14,
-            (void *)(uintptr_t)panic_state.r15);
-    panic_print("cr2 %p  cr3 %p  cr4 %p\r\n",
-            (void *)(uintptr_t)panic_state.cr2,
-            (void *)(uintptr_t)panic_state.cr3,
-            (void *)(uintptr_t)panic_state.cr4);
-    panic_emit("system halted\r\n");
-
-    /*
-     * Halt with interrupts disabled. `hlt` with IF clear stops permanently,
-     * which is what a panic wants: a spinning CPU in a QEMU window produces
-     * no useful signal and steals the machine's attention.
-     */
     cli();
     for (;;)
         __asm__ volatile("hlt");
+}
+
+/* ------------------------------------------------------------- sections ----- */
+
+/* Before percpu_setup() there is no such thing. */
+static const struct percpu_data *this_cpu_or_null(void)
+{
+    const struct percpu_data *cpu = this_cpu();
+
+    return cpu >= percpu_data && cpu < percpu_data + MAX_CPUS ? cpu : NULL;
+}
+
+static void show_where(u64 rip, bool is_return)
+{
+    const struct percpu_data *cpu = this_cpu_or_null();
+    const struct task *t = cpu ? cpu->current : NULL;
+    char text[SYMBOL_TEXT_MAX];
+    u64 now = ktime_mono_ns() / 1000000;
+
+    say("In:      %s\n", symbol_text(text, sizeof(text), rip, is_return));
+    if (t && address_is_mapped((u64)(uintptr_t)t))
+        say("Process: %s, pid %u%s\n", t->comm, t->pid,
+            t->pid == t->tgid ? "" : ", a thread");
+    say("Kernel:  %s %s (%s), cpu %u, up %llu.%03llu s\n", FR_CORE_NAME, KERNEL_VERSION,
+        KERNEL_GIT_REV, cpu ? cpu->cpu_id : 0, (unsigned long long)now / 1000,
+        (unsigned long long)now % 1000);
+}
+
+static void show_registers(const struct interrupt_frame *f, u64 rbp)
+{
+    const struct {
+        const char *name;
+        u64 value;
+    } r[] = {
+        { "rip", f->rip }, { "rsp", f->rsp }, { "rbp", rbp },
+        { "rax", f->rax }, { "rcx", f->rcx }, { "rdx", f->rdx },
+        { "rsi", f->rsi }, { "rdi", f->rdi }, { "r8", f->r8 },
+        { "r9", f->r9 }, { "r10", f->r10 }, { "r11", f->r11 },
+        { "cr2", read_cr2() }, { "cr3", read_cr3() }, { "flags", f->rflags },
+    };
+
+    say("\nRegisters:\n");
+    for (size_t i = 0; i < ARRAY_SIZE(r); i++)
+        say("  %-5s %016llx%s", r[i].name, (unsigned long long)r[i].value,
+            i % 3 == 2 ? "\n" : "");
+}
+
+/* What a disassembler wants. The instruction itself is in brackets. */
+static void show_code(u64 rip)
+{
+    say("Code:");
+    for (u64 at = rip - CODE_BEFORE; at < rip - CODE_BEFORE + CODE_BYTES; at++) {
+        if (!address_is_mapped(at))
+            say(" ??");
+        else
+            say(at == rip ? " [%02x]" : " %02x", *(const u8 *)(uintptr_t)at);
+    }
+    say("\n");
+}
+
+/* GCC makes no frame for a function that calls nothing, and there is none yet where a call
+ * went to a bad address. Then the top of the stack still has where the call came from.
+ * Otherwise it can be anything, also an old address, so it gets a question mark. */
+static void show_last_call(u64 rsp, u64 next)
+{
+    char text[SYMBOL_TEXT_MAX];
+    struct symbol s;
+    u64 address;
+
+    if (rsp & 7 || !address_is_mapped(rsp))
+        return;
+    address = *(const u64 *)(uintptr_t)rsp;
+    if (address != next && symbol_find(address - 1, &s))
+        say("? %016llx  %s\n", (unsigned long long)address,
+            symbol_text(text, sizeof(text), address, true));
+}
+
+/* `f` is NULL if this is not about an exception. */
+static void show_calls(const struct interrupt_frame *f, u64 frame_pointer)
+{
+    u64 calls[STACK_DEPTH_MAX];
+    char text[SYMBOL_TEXT_MAX];
+    size_t n = stack_walk(frame_pointer, calls, ARRAY_SIZE(calls));
+
+    say("\nCalled from:\n");
+    if (f)
+        show_last_call(f->rsp, n ? calls[0] : 0);
+    for (size_t i = 0; i < n; i++)
+        say("  %016llx  %s\n", (unsigned long long)calls[i],
+            symbol_text(text, sizeof(text), calls[i], true));
+}
+
+/* The function that waits, and not those of the scheduler that it waits with. */
+static u64 waits_in(const struct task *t)
+{
+    u64 calls[8];
+    size_t n = stack_walk_task(t, calls, ARRAY_SIZE(calls));
+    struct symbol s;
+
+    for (size_t i = 0; i < n; i++)
+        if (symbol_find(calls[i] - 1, &s) && (s.module || strncmp(s.file, "sched/", 6)))
+            return calls[i];
+    return n ? calls[0] : 0;
+}
+
+static void show_tasks(void)
+{
+    static const char *const states[] = {
+        [TASK_NEW] = "new", [TASK_RUNNABLE] = "ready", [TASK_RUNNING] = "running",
+        [TASK_BLOCKED] = "sleeps", [TASK_STOPPED] = "stopped", [TASK_ZOMBIE] = "zombie",
+        [TASK_DEAD] = "dead",
+    };
+    const struct list_head *pos = task_all_list.next;
+    char text[SYMBOL_TEXT_MAX];
+
+    say("\nTasks:\n");
+    for (int i = 0; pos && pos != &task_all_list; pos = pos->next, i++) {
+        const struct task *t = list_entry(pos, const struct task, all_node);
+        bool waits;
+
+        if (!address_is_mapped((u64)(uintptr_t)t) || i == MAX_TASKS_SHOWN) {
+            say("  ...\n");
+            break;
+        }
+        waits = t->state == TASK_BLOCKED || t->state == TASK_STOPPED;
+        say("  %5u %-15s %-8s %s\n", t->pid, t->comm,
+            (size_t)t->state < ARRAY_SIZE(states) ? states[t->state] : "?",
+            waits ? symbol_text(text, sizeof(text), waits_in(t), true) : "");
+    }
+    say("Memory: %llu of %llu KiB are free\n", (unsigned long long)pmm_free_bytes() / 1024,
+        (unsigned long long)pmm_total_bytes() / 1024);
+}
+
+/* --------------------------------------------------------------- panics ----- */
+
+static __noreturn void panic_common(const char *fmt, __builtin_va_list ap,
+                                    const struct interrupt_frame *f, u64 frame_pointer)
+{
+    static char message[256];
+    int nth;
+
+    cli();
+    nth = __atomic_add_fetch(&depth, 1, __ATOMIC_ACQ_REL);
+    if (nth > 2)
+        halt();
+    if (nth == 1)
+        console_break_lock();
+    kvsnprintf(message, sizeof(message), fmt, ap);
+    if (nth == 2) {
+        say("\n*** and another one while it was reported: %s\n", message);
+        if (f)
+            show_where(f->rip, false);
+        halt();
+    }
+
+    say("\n\033[0;97;41m KERNEL PANIC \033[0;1m %s\033[0m\n\n", message);
+    show_where(f ? f->rip : ((const u64 *)(uintptr_t)frame_pointer)[1], !f);
+    if (f) {
+        show_registers(f, frame_pointer);
+        show_code(f->rip);
+    }
+    show_calls(f, frame_pointer);
+    show_tasks();
+    say("\nThe system has stopped.\n");
+    halt();
 }
 
 void panic(const char *fmt, ...)
@@ -219,15 +222,14 @@ void panic(const char *fmt, ...)
     __builtin_va_list ap;
 
     __builtin_va_start(ap, fmt);
-    panic_common(fmt, ap, 0);
-    __builtin_va_end(ap);
+    panic_common(fmt, ap, NULL, (u64)(uintptr_t)__builtin_frame_address(0));
 }
+EXPORT_SYMBOL(panic);
 
-void panic_on_cpu(uint32_t cpu, const char *fmt, ...)
+void panic_exception(const struct interrupt_frame *f, u64 frame_pointer, const char *fmt, ...)
 {
     __builtin_va_list ap;
 
     __builtin_va_start(ap, fmt);
-    panic_common(fmt, ap, cpu);
-    __builtin_va_end(ap);
+    panic_common(fmt, ap, f, frame_pointer);
 }

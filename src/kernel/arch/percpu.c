@@ -140,8 +140,7 @@ void percpu_install_gs_base(uint32_t cpu_id)
          * function exists to catch. 3 = it landed and GS-relative addressing
          * disagrees about where this CPU's data is.
          */
-        panic_on_cpu(cpu_id,
-                 "percpu: GS base install failed at check %d: "
+        panic("percpu: GS base install failed at check %d: "
                  "wrote %#lx, IA32_GS_BASE %#lx, this_cpu() %#lx, "
                  "gs-relative cpu_id %u",
                  c.step, c.want, c.msr, c.fast, c.via_gs);

@@ -419,19 +419,16 @@ static const char *exception_name(uint64_t vector)
  */
 static void report_exception(struct interrupt_frame *f, const char *action)
 {
-    kprintf("#EXC %-28s vector=%lu cs=0x%04lx rpl=%lu rip=0x%016lx "
-        "err=0x%lx rsp=0x%016lx -> %s\n",
-        exception_name(f->vector), (unsigned long)f->vector,
-        (unsigned long)f->cs, (unsigned long)(f->cs & 3),
-        (unsigned long)f->rip, (unsigned long)f->error_code,
-        (unsigned long)frame_user_rsp(f), action);
+    const struct task *t = this_cpu()->current;
 
-    kprintf("     rdi=0x%016lx rsi=0x%016lx rdx=0x%016lx rcx=0x%016lx "
-        "r8=0x%016lx r9=0x%016lx r10=0x%016lx r11=0x%016lx\n",
-        (unsigned long)f->rdi, (unsigned long)f->rsi,
-        (unsigned long)f->rdx, (unsigned long)f->rcx,
-        (unsigned long)f->r8, (unsigned long)f->r9,
-        (unsigned long)f->r10, (unsigned long)f->r11);
+    kprintf("#EXC %s, rpl=%lu, in %s (pid %u) at 0x%lx, rsp 0x%lx",
+            exception_name(f->vector), (unsigned long)(f->cs & 3),
+            t ? t->comm : "?", t ? t->pid : 0, (unsigned long)f->rip,
+            (unsigned long)frame_user_rsp(f));
+    if (f->vector == VECTOR_PAGE_FAULT)
+        kprintf(": %s of 0x%lx", f->error_code & 16 ? "execution" :
+                f->error_code & 2 ? "write" : "read", (unsigned long)read_cr2());
+    kprintf(" -> %s\n", action);
 }
 
 /*
@@ -490,7 +487,6 @@ static void exception_handler(struct interrupt_frame *f){
             terminate_current_user(f, r);
             return;
         }
-        report_exception(f, "unrecoverable page fault");
         goto fatal;
     }
 
@@ -516,7 +512,6 @@ static void exception_handler(struct interrupt_frame *f){
             terminate_current_user(f, 0);
             return;
         }
-        report_exception(f, "no process-control hook; panicking");
         goto fatal;
     }
 
@@ -544,7 +539,6 @@ static void exception_handler(struct interrupt_frame *f){
                 terminate_current_user(f, 0);
                 return;
             }
-            report_exception(f, "no process-control hook; panicking");
             goto fatal;
         default:
             break;
@@ -552,35 +546,15 @@ static void exception_handler(struct interrupt_frame *f){
     }
 
 fatal:
-    /*
-     * Not survivable. panic() writes the full register set through its own
-     * serial path without touching the scheduler or the allocator, because
-     * either of those may be the thing that broke.
-     *
-     * CS and the ring go into the message, and that is not decoration. CS
-     * cannot be a MOV destination in 64-bit mode, so there is no instruction
-     * here that could read it, and panic.S's comment claims a "caller-side
-     * stub" records it — this is that stub, and the only honest way to get
-     * the value is the one the CPU already put in the frame. It goes in the
-     * message rather than in panic_state.cs because panic_common() calls
-     * panic_regs() first and that overwrites the whole tail of the struct;
-     * the message is formatted after it and survives.
-     *
-     * The "cs %p" field that panic_common() prints from panic_state is NOT
-     * that CS, and it cannot be made to be from here: panic.S's field
-     * numbering has no cs slot at all, so it stores RFLAGS into the cs
-     * offset and everything after it is one slot short. See the report. Until
-     * panic.S is fixed, read CS and RPL off this line and off the #EXC line
-     * above it, both of which are read from the real frame.
-     */
-    report_exception(f, from_user ? "kernel panic (user exception)"
-                       : "kernel panic");
-    panic("unhandled exception: %s (vector %lu) at rip 0x%lx, cs 0x%04lx "
-          "rpl %lu, entered from %s",
-          exception_name(f->vector), (unsigned long)f->vector,
-          (unsigned long)f->rip, (unsigned long)f->cs,
-          (unsigned long)(f->cs & 3),
-          from_user ? "ring 3" : "ring 0");
+    if (f->vector == VECTOR_PAGE_FAULT)
+        panic_exception(f, frame_interrupted_rbp(f), "page fault: %s of 0x%016lx, which %s",
+                        f->error_code & 16 ? "execution" : f->error_code & 2 ? "write"
+                                                                             : "read",
+                        (unsigned long)read_cr2(),
+                        f->error_code & 1 ? "is not allowed" : "is not mapped");
+    panic_exception(f, frame_interrupted_rbp(f), "%s (vector %lu, error 0x%lx) in ring %lu",
+                    exception_name(f->vector), (unsigned long)f->vector,
+                    (unsigned long)f->error_code, (unsigned long)(f->cs & 3));
 }
 
 /* ------------------------------------------------- 8259 PIC --------------- */

@@ -27,6 +27,19 @@ const char *module_file_info(const struct module_file *file, const char *tag);
 int module_place(const struct module_file *file, struct module *const *needs,
                  size_t need_count, struct module **out);
 
+/* Give back what module_place() made. */
+void module_discard(struct module *m);
+
+/* The functions of a module, by address. The names come after the last one. */
+struct module_functions {
+    size_t size;                /* of all of this */
+    u32 count;
+    struct module_function {
+        u64 start;
+        u32 size, name;         /* `name` is from the start of this */
+    } of[];
+};
+
 /* The address of a symbol of the kernel or of one of `needs`, or NULL. */
 const void *module_find_symbol(const char *name, struct module *const *needs,
                                size_t need_count);

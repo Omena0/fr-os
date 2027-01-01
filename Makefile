@@ -308,13 +308,32 @@ $(BUILD)/libc.a: $(LIBC_OBJ)
 	@rm -f $@
 	$(HOST_AR) rcs $@ $^
 
-# The kernel archive. Kept separate from libc so a kernel-only change does not
-# relink the userspace images. It is linked with --whole-archive, because nothing
-# refers to a driver that starts by itself (module.h).
-$(BUILD)/libk.a: $(KERNEL_OBJ)
+# The kernel has a table of its own functions, for panics and /proc/kallsyms. It comes from
+# the kernel, which is therefore linked with an empty one first. tools/symbols.py.
+SYMBOLS_PY := tools/symbols.py
+$(OBJ)/symbols/empty.c: $(SYMBOLS_PY)
 	@mkdir -p $(dir $@)
-	@rm -f $@
-	$(HOST_AR) rcs $@ $^
+	python3 $(SYMBOLS_PY) empty $@
+
+$(OBJ)/symbols/table.c: $(OBJ)/symbols/kernel.elf
+	python3 $(SYMBOLS_PY) make $< $<.map $@
+
+$(OBJ)/symbols/%.o: $(OBJ)/symbols/%.c $(BUILD_INPUTS_STAMP)
+	$(HOST_CC_64) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(OBJ)/symbols/kernel.elf: $(KERNEL_OBJ) $(OBJ)/symbols/empty.o $(OBJ)/kernel/initrd.c.o src/kernel/link.ld
+	$(HOST_LD_64) $(KERNEL_LDFLAGS) -Map $@.map -o $@ $(filter %.o,$^)
+
+# $(call kernel_rules,NAME,INITRD) links build/NAME.elf with that initrd in it.
+# The initrds have no code, so the table is right for all of them.
+define kernel_rules
+$(BUILD)/$1.elf: $(KERNEL_OBJ) $(OBJ)/symbols/table.o $(OBJ)/kernel/$2.c.o src/kernel/link.ld \
+                 $(OBJ)/symbols/kernel.elf $(VERIFY_ISA_PY)
+	@mkdir -p $$(dir $$@)
+	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $$@ $$(filter %.o,$$^)
+	python3 $(SYMBOLS_PY) check $(OBJ)/symbols/kernel.elf $$@
+	@$$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$$@
+endef
 
 # The initrd blob is turned into a C array and compiled into the kernel. A
 # separate translation unit keeps the 100 KB of hex out of the main build's
@@ -323,12 +342,7 @@ $(OBJ)/kernel/initrd.c.o: $(INITRD) tools/bin2c.py
 	@mkdir -p $(dir $@)
 	python3 tools/bin2c.py $< init_image > build/initrd.c
 	$(HOST_CC_64) $(KERNEL_CFLAGS) -c build/initrd.c -o $@
-$(BUILD)/kernel.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd.c.o \
-                   src/kernel/link.ld $(VERIFY_ISA_PY)
-	@mkdir -p $(dir $@)
-	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $@ \
-		--whole-archive $(BUILD)/libk.a --no-whole-archive $(OBJ)/kernel/initrd.c.o
-	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
+$(eval $(call kernel_rules,kernel,initrd))
 
 # Runtime kernel that embeds initrd-runtime.img so it can exec runtime-tests.
 # The regular kernel.elf embeds initrd.img (init + hello), but runtime tests
@@ -337,12 +351,7 @@ $(OBJ)/kernel/initrd-runtime.c.o: $(BUILD)/initrd-runtime.img tools/bin2c.py
 	@mkdir -p $(dir $@)
 	python3 tools/bin2c.py $< init_image > build/initrd-runtime.c
 	$(HOST_CC_64) $(KERNEL_CFLAGS) -c build/initrd-runtime.c -o $@
-$(BUILD)/kernel-runtime.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd-runtime.c.o \
-                             src/kernel/link.ld $(VERIFY_ISA_PY)
-	@mkdir -p $(dir $@)
-	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $@ \
-		--whole-archive $(BUILD)/libk.a --no-whole-archive $(OBJ)/kernel/initrd-runtime.c.o
-	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
+$(eval $(call kernel_rules,kernel-runtime,initrd-runtime))
 
 # ISA policy is checked on the linked artefact, not trusted from the flags:
 # any -m flag appended later wins, and inline asm can slip a vector encoding
@@ -452,7 +461,7 @@ KERNEL_VERSION_DEFS := -DKERNEL_VERSION=\"$(KERNEL_VERSION)\" \
 # What reports the revision is rebuilt when HEAD moves, and nothing else is.
 # A new kernel source that uses KERNEL_GIT_REV or KERNEL_BUILD_STAMP belongs in
 # KERNEL_VERSION_OBJ; without the flags it gets the fallbacks in version.h.
-KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/syscalls/system.c.o \
+KERNEL_VERSION_OBJ := $(OBJ)/kernel/core/main.c.o $(OBJ)/kernel/core/panic.c.o $(OBJ)/kernel/syscalls/system.c.o \
                       $(OBJ)/kernel/fs/proc/system.c.o
 GIT_REV_STAMP := $(BUILD)/.git-rev.stamp
 
@@ -535,6 +544,12 @@ fs-stress: $(DISK) $(FS_BIN) $(BUILD)/fs-stress
 sound-smoke: $(DISK) $(FS_IMAGE)
 	@echo "== sound =="
 	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/sound_smoke.py $(DISK) || [ $$? -eq 77 ]
+
+# Stop the kernel in several ways, and check its report.
+.PHONY: panic-smoke
+panic-smoke: $(DISK) $(FS_IMAGE) $(BUILD)/test-modules/test_crash.ko
+	@echo "== panics =="
+	@FS_IMAGE=$(FS_IMAGE) BOOT_SMOKE_ALLOW_TCG=1 python3 tests/panic_smoke.py $(DISK) || [ $$? -eq 77 ]
 
 .PHONY: gfx-sound-smoke
 gfx-sound-smoke: $(DISK) $(FS_BIN)
@@ -624,12 +639,7 @@ $(OBJ)/kernel/initrd-frscript.c.o: $(BUILD)/initrd-frscript.img tools/bin2c.py
 	python3 tools/bin2c.py $< init_image > build/initrd-frscript.c
 	$(HOST_CC_64) $(KERNEL_CFLAGS) -c build/initrd-frscript.c -o $@
 
-$(BUILD)/kernel-frscript.elf: $(BUILD)/libk.a $(OBJ)/kernel/initrd-frscript.c.o \
-                              src/kernel/link.ld $(VERIFY_ISA_PY)
-	@mkdir -p $(dir $@)
-	$(HOST_LD_64) $(KERNEL_LDFLAGS) -o $@ \
-		--whole-archive $(BUILD)/libk.a --no-whole-archive $(OBJ)/kernel/initrd-frscript.c.o
-	@$(MAKE) --no-print-directory verify-isa PROFILE=kernel FILE=$@
+$(eval $(call kernel_rules,kernel-frscript,initrd-frscript))
 
 $(BUILD)/os-frscript.img: $(BUILD)/stage1.elf $(BUILD)/stage2.elf $(BUILD)/kernel-frscript.boot $(BUILD)/initrd-frscript.img tools/disk.py
 	python3 tools/disk.py --stage1 build/stage1.bin \
@@ -658,7 +668,7 @@ release-test:
 	@python3 tests/release_test.py
 
 .PHONY: check
-check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks sound-smoke test-harnesses test-runtime
+check: release-test verify-isa-test boot-smoke shell-smoke host-share mount-disks sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -773,6 +783,8 @@ help:
 	@echo "make shell-smoke type at the shell prompt and check job control"
 	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
+	@echo "make sound-smoke play tones on each sound card, and measure them"
+	@echo "make panic-smoke stop the kernel in several ways, and check its report"
 	@echo "make clean      remove build/"
 	@echo "make verify-isa PROFILE=kernel|user FILE=<elf>   run the ISA gate by hand"
 	@echo "make verify-isa-test          test the ISA gate itself"

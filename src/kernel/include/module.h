@@ -49,6 +49,8 @@ struct module_param {
 
 enum module_state { MODULE_COMING, MODULE_LIVE, MODULE_GOING };
 
+struct module_functions;
+
 struct module {
     char name[MODULE_NAME_MAX];
     initcall_t init;
@@ -63,6 +65,7 @@ struct module {
     size_t export_count;
     const struct module_param *params;
     size_t param_count;
+    struct module_functions *functions;         /* for symbols.h */
     struct module *needs[MODULE_NEEDS_MAX];     /* with a reference each */
     size_t need_count;
     struct list_head list;
@@ -149,5 +152,11 @@ void module_put(struct module *m);
 int module_params_parse(const struct module_param *params, size_t count, const char *text);
 /* The same from the <module>.<name>=<value> words of the kernel's command line. */
 void module_params_boot(const struct module_param *params, size_t count);
+
+/* For symbols.c, which says what these do. The first one takes no lock. */
+struct symbol;
+struct textbuf;
+bool module_find_function(u64 address, struct symbol *out);
+void modules_show_functions(struct textbuf *out);
 
 #endif /* MODULE_H */

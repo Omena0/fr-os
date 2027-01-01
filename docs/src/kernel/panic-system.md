@@ -1,66 +1,69 @@
-# Kernel Panic System
+# Kernel Panics
 
-## Purpose
-
-A kernel panic is a non-recoverable error condition where the kernel determines that it cannot safely continue execution. The panic system:
-
-1. Emits a diagnostic message with the error description, location, and register state.
-2. Dumps the call stack (backtrace).
-3. Optionally dumps additional diagnostic data (memory map, scheduler state).
-4. Halts the current CPU.
-
-## Panic Entry Points
+When the kernel finds that it cannot go on, it says everything that helps to find out why, on the serial port and on the screen, and stops. `src/kernel/core/panic.c` does that.
 
 ```c
-// Primary panic entry — format string + args
-void kpanic(const char *fmt, ...) __attribute__((noreturn));
-
-// Assert-style macro — panics if condition is false
-#define KASSERT(cond) \
-    do { if (!(cond)) kpanic("Assertion failed: %s at %s:%d", #cond, __FILE__, __LINE__); } while(0)
-
-// Explicit BUG marker — used when reaching unreachable code
-#define BUG() kpanic("BUG at %s:%d", __FILE__, __LINE__)
+panic("no memory for the table of inodes");
+BUG_ON(order > MAX_ORDER);                      /* panics if it is true */
+ASSERT_MSG(free < total, "%u of %u", free, total);   /* panics if it is not */
 ```
 
-## Panic Sequence
+An exception in the kernel, such as an access to an address that is not mapped, is one too. An exception in a program only ends that program, and gives one line that starts with `#EXC`.
 
-1. **Disable interrupts** on the current CPU (`cli`).
-2. **Emit panic header** to all active log sinks (serial, framebuffer):
+## The Report
 
-   ```
-   *** KERNEL PANIC ***
-   <message>
-   CPU: <n>  RIP: <addr> (<symbol+offset>)
-   RAX: <val>  RBX: <val>  RCX: <val>  RDX: <val>
-   RSI: <val>  RDI: <val>  RBP: <val>  RSP: <val>
-   R8:  <val>  R9:  <val>  R10: <val>  R11: <val>
-   R12: <val>  R13: <val>  R14: <val>  R15: <val>
-   RFLAGS: <val>  CR2: <val>  CR3: <val>
-   ```
+```
+ KERNEL PANIC  page fault: read of 0x0000000000000018, which is not mapped
 
-3. **Print backtrace**: Walk the stack using RBP frame pointer chain, resolve addresses to symbol names using the kernel symbol table embedded at build time.
-4. **Print memory zone summary**: Used/free pages per zone.
-5. **Halt**: Execute `hlt` in an infinite loop.
+In:      crash_read+0x7/0xd (module test_crash)
+Process: insmod, pid 5
+Kernel:  Fr Core 0E (3f832d0), cpu 0, up 0.110 s
 
-**Note:** There is **no IPI broadcast** to halt other CPUs, and **no per-CPU state dumps** from secondary CPUs. On multiprocessor, secondary CPUs continue running until they hit their own fault or the system is externally reset. This is a known limitation (see finding 7.10 in MEGA_AUDIT.md).
+Registers:
+  rip   ffffffffc0000007  rsp   ffffc0000014bd98  rbp   ffffc0000014bda0
+  ...
+Code: 48 8b 05 f9 1f 00 00 [8b] 00 83 c0 01 c3 0f 1f 00 ff 25 fa 1f 00 00 66
 
-## Symbol Resolution
+Called from:
+? ffffffffc0000095  crash_init+0x75/0xad (module test_crash)
+  ffffffff80031f8e  module_load+0x48e/0x620 (module/module.c)
+  ffffffff80043db9  load+0x59/0x90 (syscalls/modules.c)
+  ...
 
-The kernel binary is linked with a symbol table embedded in `.ksymtab_strings` and `.ksymtab`. During panic, `ksym_lookup(addr)` performs a binary search on the symbol table to find the nearest symbol name and offset from the panic address.
+Tasks:
+      1 init            sleeps   wait_for_event+0x510/0x5a0 (proc/process.c)
+      5 insmod          running
+Memory: 4153120 of 4156408 KiB are free
+```
 
-This requires the kernel to be linked with at least function-level symbols (no `-s` strip flag).
+| Part | |
+|---|---|
+| `In` | The function, how far into it and how long it is, and its source file below `src/kernel/`. The directory is the subsystem |
+| `Process` | Who was running. It did not have to do with it if the calls show an interrupt |
+| `Registers`, `Code` | Only for an exception. The instruction that failed starts at the brackets |
+| `Called from` | The innermost call first. A line with `?` is what was on top of the stack: the caller if the function has no frame, and otherwise it may be an old address |
+| `Tasks` | What the others do, and in which function they wait |
 
-## Serial Output Priority
+`addr2line -e build/kernel.elf ADDRESS` gives the line for an address.
 
-Panic output is written directly to COM1 using the raw port I/O path, bypassing the normal logging system (which may require memory allocation or scheduler access — both unsafe during panic).
+The report takes no locks and allocates no memory. If it fails itself, that is reported on the serial port only.
 
-## Framebuffer Output
+## Names and Calls
 
-If a framebuffer was configured at boot, the panic message is also rendered to the screen in a distinctive format (white text on red background) using the kernel's emergency framebuffer write path (no driver dependency).
+`symbols.h` has both parts for everybody: `symbol_find()` says what is at an address, and `stack_walk()` who called.
+
+- The kernel is linked twice. `tools/symbols.py` makes a table of the functions from the first image, which the second one has in it. The code comes first in the image, so the table moves none of it, and the build checks that.
+- The loader keeps the functions of each [module](module-system.md).
+- The kernel and its modules are built with frame pointers, so that each call leaves a link to the one before, and without turning a call at the end of a function into a jump, which would hide the function.
+
+`/proc/kallsyms` lists all functions, and `/proc/PID/stack` says where in the kernel a process waits. That also helps with a process that hangs.
+
+## Testing
+
+`make panic-smoke` stops the kernel in several ways with the module `test_crash`, and checks the report.
 
 ## Related Documents
 
 - [logging.md](logging.md)
-- [kernel/interrupt-handling.md](interrupt-handling.md)
-- [debugging/serial-diagnostics.md](../debugging/serial-diagnostics.md)
+- [interrupt-handling.md](interrupt-handling.md)
+- [filesystem/procfs.md](../filesystem/procfs.md)

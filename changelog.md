@@ -20,6 +20,8 @@
 - Added kernel modules: `insmod`, `rmmod`, `lsmod` and `modinfo`, with parameters and dependencies. `modules=` on the command line of the kernel loads them at boot.
 - The drivers for IDE disks and the Sound Blaster 16, and FrFS, are modules that are only loaded when they are needed. `run.sh` takes care of it.
 - Added `beep`. Sound can be written at any rate from 4000 to 48000 Hz. Without a sound card, `audio_write` is an error (`ENODEV`).
+- A kernel panic says in which function, source file, module and process it was, lists the calls that led there and what all other processes were doing, and is shown on the screen too.
+- Added `/proc/kallsyms`, and `/proc/PID/stack`, which says where in the kernel a process waits.
 - Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
 - `fstat` of a pipe says that it is one (`S_ISFIFO`).
 - Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.

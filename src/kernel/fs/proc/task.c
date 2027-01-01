@@ -12,6 +12,7 @@
 #include <process.h>
 #include <sched.h>
 #include <signals.h>
+#include <symbols.h>
 #include <tty.h>
 #include <uapi/device.h>
 #include <uapi/errno.h>
@@ -215,6 +216,26 @@ static void show_status(struct textbuf *out, struct task *t, bool thread)
 }
 
 /* A part of the memory of the process, as it is. The program can have changed it. */
+/* In which functions of the kernel it waits. */
+static void show_stack(struct textbuf *out, struct task *t, bool thread)
+{
+    u64 calls[STACK_DEPTH_MAX];
+    size_t n = t == current_task()
+                   ? stack_walk((u64)(uintptr_t)__builtin_frame_address(0), calls,
+                                ARRAY_SIZE(calls))
+                   : stack_walk_task(t, calls, ARRAY_SIZE(calls));
+
+    (void)thread;
+    for (size_t i = 0; i < n; i++) {
+        struct symbol s;
+
+        if (symbol_find(calls[i] - 1, &s))
+            text_printf(out, "[<0>] %s+0x%llx/0x%llx%s%s%s\n", s.name,
+                        (unsigned long long)(calls[i] - s.start), (unsigned long long)s.size,
+                        s.module ? " [" : "", s.module ? s.module : "", s.module ? "]" : "");
+    }
+}
+
 static void show_memory(struct textbuf *out, struct address_space *mm, u64 start, u64 end)
 {
     char *to = end > start ? text_reserve(out, end - start) : NULL;
@@ -462,6 +483,7 @@ static const struct proc_entry task_entries[] = {
     { "maps", VFS_IFREG | 0444, .show_task = show_maps },
     { "mounts", VFS_IFREG | 0444, .show_task = show_mounts },
     { "root", VFS_IFLNK | 0777, .link = path_link, .follow = root_follow },
+    { "stack", VFS_IFREG | 0400, .show_task = show_stack },
     { "stat", VFS_IFREG | 0444, .show_task = show_stat },
     { "statm", VFS_IFREG | 0444, .show_task = show_statm },
     { "status", VFS_IFREG | 0444, .show_task = show_status },

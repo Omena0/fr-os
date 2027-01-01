@@ -15,6 +15,7 @@ It is mounted at boot. `mount -t proc proc DIRECTORY` shows it at another place 
 | `modules` | The [modules](../kernel/module-system.md) in the kernel: size, users, state and address |
 | `mounts` | A link to `self/mounts` |
 | `self`, `thread-self` | Links to the directory of the process, or the thread, that reads them |
+| `kallsyms` | The address and name of each function of the kernel and its modules |
 | `stat` | CPU time of each processor in hundredths of a second, task switches (`ctxt`) and the time of the boot (`btime`) |
 | `uptime` | Seconds since the boot, and of that without anything to do |
 | `version` | The version of the kernel |
@@ -31,6 +32,7 @@ It is mounted at boot. `mount -t proc proc DIRECTORY` shows it at another place 
 | `fd/` | A link for each open file. Opening it opens the same file, also if it was removed |
 | `maps` | The memory: addresses, what is allowed, and the file that is mapped |
 | `mounts` | What is mounted, as in `fstab`. Blanks in a name are octal numbers, such as `\040` |
+| `stack` | In which functions of the kernel it waits, the innermost first |
 | `stat`, `statm` | Numbers in one line, see `proc(5)` of Linux |
 | `status` | The same and more for people to read |
 

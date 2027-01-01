@@ -65,27 +65,13 @@ Serial output uses a compact prefix to aid filtering:
 [KRNL] INFO  kernel: KASLR base = 0xffff8000_deadbeef
 [KRNL] WARN  mm: 89% of RAM in use
 [KRNL] ERR   drv: NVMe: timeout
-[KRNL] PANIC mm: null pointer dereference at 0x0000000000000018
 ```
 
 Format: `[tag] level  subsystem: message\r\n`.
 
 ## Panic Output
 
-On kernel panic, the panic handler emits:
-1. `[KRNL] PANIC` message with a brief description.
-2. Register dump: `RAX=...`, `RBX=...`, etc.
-3. Stack backtrace (using frame pointer unwinding):
-   ```
-   [KRNL] PANIC kernel: assertion failed: ptr != NULL
-   RAX=0000000000000000 RBX=ffff800012345678 RCX=0000000000000001
-   ...
-   Backtrace:
-     [0] 0xffff800000abcdef  slab_alloc+0x4f
-     [1] 0xffff800000123456  kmalloc+0x12
-     [2] 0xffff800000fedcba  net_alloc_skb+0x28
-     ...
-   ```
+The report of a panic goes to the serial port first. [kernel/panic-system.md](../kernel/panic-system.md) explains it.
 
 ## QEMU Serial Setup
 

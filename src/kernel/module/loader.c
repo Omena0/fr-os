@@ -345,6 +345,89 @@ static void *placed(const struct layout *l, const char *name, size_t *size)
     return l->memory + l->offset[s - l->file->sections];
 }
 
+static const char *symbol_name(const struct symbol_table *table, size_t i)
+{
+    u32 at = table->symbols[i].st_name;
+
+    return at < table->names_size ? table->names + at : "";
+}
+
+static bool is_function(const struct layout *l, const struct symbol_table *table, size_t i)
+{
+    const struct elf64_sym *s = &table->symbols[i];
+
+    return ELF_ST_TYPE(s->st_info) == STT_FUNC && s->st_shndx < l->file->header->e_shnum &&
+           l->offset[s->st_shndx] != NOT_LOADED;
+}
+
+static u64 start_of(const struct layout *l, const struct elf64_sym *s)
+{
+    return (u64)(uintptr_t)l->memory + l->offset[s->st_shndx] + s->st_value;
+}
+
+/* Keep the names and places of the functions. */
+static int list_functions(const struct layout *l, struct module *m)
+{
+    const struct module_file *file = l->file;
+    struct module_functions *list;
+    struct symbol_table table = { 0 };
+    size_t count = 0, text = 0, size;
+    u32 n = 0;
+
+    for (u32 i = 1; i < file->header->e_shnum; i++)
+        if (file->sections[i].sh_type == SHT_SYMTAB) {
+            int rc = open_symbols(file, i, &table);
+
+            if (rc < 0)
+                return rc;
+        }
+    for (size_t i = 0; i < table.count; i++)
+        if (is_function(l, &table, i)) {
+            count++;
+            text += strlen(symbol_name(&table, i)) + 1;
+        }
+    size = sizeof(*list) + count * sizeof(list->of[0]) + text;
+    list = vmalloc(size);
+    if (!list)
+        return -ENOMEM;
+    list->size = size;
+    text = size - text;
+    for (size_t i = 0; i < table.count; i++) {
+        const struct elf64_sym *s = &table.symbols[i];
+        struct module_function f;
+        size_t length;
+        u32 at = n;
+
+        if (!is_function(l, &table, i))
+            continue;
+        while (at && list->of[at - 1].start > start_of(l, s))
+            at--;
+        /* init_module is another name for a function that came before. */
+        if (at && list->of[at - 1].start == start_of(l, s))
+            continue;
+        length = strlen(symbol_name(&table, i)) + 1;
+        f = (struct module_function){
+            .start = start_of(l, s),
+            .size = (u32)s->st_size, .name = (u32)text,
+        };
+        memcpy((char *)list + text, symbol_name(&table, i), length);
+        text += length;
+        for (u32 k = n; k > at; k--)
+            list->of[k] = list->of[k - 1];
+        list->of[at] = f;
+        n++;
+    }
+    list->count = n;
+    m->functions = list;
+    return 0;
+}
+
+void module_discard(struct module *m)
+{
+    vfree(m->functions);
+    vfree(m->memory);           /* and with it `m` */
+}
+
 static int describe(const struct layout *l, struct module **out)
 {
     size_t size;
@@ -359,7 +442,7 @@ static int describe(const struct layout *l, struct module **out)
     m->params = placed(l, ".modparam", &size);
     m->param_count = size / sizeof(*m->params);
     *out = m;
-    return 0;
+    return list_functions(l, m);
 }
 
 int module_place(const struct module_file *file, struct module *const *needs,

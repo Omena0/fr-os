@@ -14,6 +14,7 @@
 #include <mutex.h>
 #include <procfs.h>
 #include <spinlock.h>
+#include <symbols.h>
 #include <textbuf.h>
 #include <uapi/errno.h>
 #include <vfs.h>
@@ -172,7 +173,7 @@ static int load_file(const struct module_file *file, const char *params)
     rc = start(m, params);
     if (rc < 0) {
         put_needs(needs, need_count);
-        vfree(m->memory);
+        module_discard(m);
     }
     return rc;
 }
@@ -319,10 +320,46 @@ int module_unload(const char *name)
         list_change(m, false);
         put_needs(m->needs, m->need_count);
         klog(KLOG_INFO, "%s is gone", m->name);
-        vfree(m->memory);
+        module_discard(m);
     }
     unlock_modules(locked);
     return rc;
+}
+
+/* ------------------------------------------------------------ functions ----- */
+
+bool module_find_function(u64 address, struct symbol *out)
+{
+    const struct module *m;
+
+    list_for_each_entry(m, &modules, list) {
+        const struct module_functions *f = m->functions;
+
+        if (address - (u64)(uintptr_t)m->memory >= m->size)
+            continue;
+        for (u32 i = f->count; i-- > 0;)
+            if (f->of[i].start <= address) {
+                *out = (struct symbol){
+                    .name = (const char *)f + f->of[i].name, .module = m->name,
+                    .start = f->of[i].start, .size = f->of[i].size,
+                };
+                return true;
+            }
+    }
+    return false;
+}
+
+void modules_show_functions(struct textbuf *out)
+{
+    u64 flags = spinlock_irqsave(&list_lock);
+    const struct module *m;
+
+    list_for_each_entry(m, &modules, list)
+        for (u32 i = 0; i < m->functions->count; i++)
+            text_printf(out, "%016llx t %s\t[%s]\n",
+                        (unsigned long long)m->functions->of[i].start,
+                        (const char *)m->functions + m->functions->of[i].name, m->name);
+    spinlock_unlock_irqrestore(&list_lock, flags);
 }
 
 /* -------------------------------------------------------- /proc/modules ----- */

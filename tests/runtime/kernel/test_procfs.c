@@ -45,6 +45,20 @@ static long slurp(const char *path)
     return slurp_by(path, 4096);
 }
 
+/* Whether a line of a file has `part`, for files that do not fit in `text`. */
+static int file_has(const char *path, const char *part)
+{
+    FILE *f = fopen(path, "r");
+    char line[256];
+    int found = 0;
+
+    while (f && !found && fgets(line, sizeof(line), f))
+        found = strstr(line, part) != NULL;
+    if (f)
+        fclose(f);
+    return found;
+}
+
 /* The number behind `name` in `text`, or -1. */
 static long long number(const char *name)
 {
@@ -318,6 +332,33 @@ static int test_proc_threads(void)
     return TEST_PASS;
 }
 
+/* Names of the functions of the kernel, and where a process waits. */
+static int test_proc_symbols(void)
+{
+    char path[32], c;
+    int fds[2], status;
+    pid_t pid;
+
+    TEST_ASSERT(file_has("/proc/kallsyms", " t module_load\n"), "a function");
+    TEST_ASSERT(!file_has("/proc/kallsyms", " no_such_function"), "and not any");
+    TEST_ASSERT(slurp("/proc/self/stack") > 0 && has("syscall_dispatch+0x"), "a running process");
+    TEST_ASSERT(pipe(fds) == 0, "pipe");
+    pid = fork();
+    if (pid == 0) {
+        close(fds[1]);
+        read(fds[0], &c, 1);
+        _exit(0);
+    }
+    usleep(30000);
+    snprintf(path, sizeof(path), "/proc/%d/stack", pid);
+    TEST_ASSERT(slurp(path) > 0 && has("[<0>] ") && has("pipe_read_op+0x") &&
+                has("syscall_dispatch+0x"), "a process that reads a pipe");
+    close(fds[0]);
+    close(fds[1]);
+    TEST_ASSERT(waitpid(pid, &status, 0) == pid && WIFEXITED(status), "it ends");
+    return TEST_PASS;
+}
+
 struct test_suite test_procfs = {
     .name = "Process Filesystem",
     .cases = (struct test_case[]) {
@@ -328,6 +369,7 @@ struct test_suite test_procfs = {
         { "proc_fd", test_proc_fd, false },
         { "proc_other", test_proc_other, false },
         { "proc_threads", test_proc_threads, false },
+        { "proc_symbols", test_proc_symbols, false },
     },
-    .num_cases = 7,
+    .num_cases = 8,
 };

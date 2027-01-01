@@ -69,7 +69,7 @@ it no longer depends on a byte the loader is currently emitting wrongly.
 
 And their absence:
 
-  KERNEL PANIC                     src/kernel/core/panic.c:170
+  KERNEL PANIC                     src/kernel/core/panic.c
   #EXC                             src/kernel/arch/idt.c:410
   unrecoverable page fault         src/kernel/arch/idt.c:453
   could not create the init process  src/kernel/core/main.c:368
@@ -206,7 +206,7 @@ MILESTONES = (
 
 # (name, needle, source of truth)
 SIGNATURES = (
-    ("kernel panic", "KERNEL PANIC", "src/kernel/core/panic.c:170"),
+    ("kernel panic", "KERNEL PANIC", "src/kernel/core/panic.c"),
     ("exception report", "#EXC", "src/kernel/arch/idt.c:410"),
     ("unrecoverable page fault", "unrecoverable page fault",
      "src/kernel/arch/idt.c:484"),
@@ -418,7 +418,7 @@ def free_bytes(path):
 
 # Artefacts common to both images; the kernel and initrd differ per image and
 # are chosen in newest_input().
-STALE_ARTEFACTS = ("libk.a", "libc.a", "stage1.elf", "stage2.elf")
+STALE_ARTEFACTS = ("libc.a", "stage1.elf", "stage2.elf")
 
 
 def newest_input(root, image):
@@ -473,7 +473,7 @@ def newest_input(root, image):
                 if not runtime_image and "runtime" in name:
                     continue
                 # Conversely, the main initrd object is not an input to the
-                # runtime image. Shared objects (libk, libc) are inputs to both
+                # runtime image. Shared objects are inputs to both
                 # and stay in the scan.
                 if runtime_image and name in ("initrd.c.o", "initrd.c.o.d"):
                     continue

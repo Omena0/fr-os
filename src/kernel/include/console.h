@@ -61,6 +61,9 @@ void console_write_raw(const char *s, size_t n);
 
 void console_putc(char c);
 
+/* Only for a panic: take the lock away from whoever has it. */
+void console_break_lock(void);
+
 /* Formatted output. */
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void kvprintf_to_console(const char *fmt, __builtin_va_list ap);
