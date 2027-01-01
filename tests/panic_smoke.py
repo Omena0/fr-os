@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
-from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
+from shell_smoke import Failure, Guest  # noqa: E402
 
 MODULE = "build/test-modules/test_crash.ko"
 # How the module does it, and what the report has to have, in this order.
@@ -49,8 +49,7 @@ def check(image, scratch, case):
     guest = Guest(image, scratch, FS_IMAGE=disk, HOST_DIR=share)
     try:
         guest.connect()
-        guest.expect("EOF to stop")
-        guest.expect("\n" + PROMPT)
+        guest.wait_for_shell()
         guest.send(f"insmod /host/test_crash.ko how={case}\n")
         text = guest.expect("The system has stopped.")
     finally:

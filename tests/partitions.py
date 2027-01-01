@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
 from mount_disks import PATH, quiet, tool  # noqa: E402
-from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
+from shell_smoke import Failure, Guest  # noqa: E402
 
 SECTOR = 512
 MIB = 1024 * 1024
@@ -46,8 +46,7 @@ def volume(scratch, name):
 def boot_guest(image, scratch, *words, **settings):
     guest = Guest(image, scratch, *words, **settings)
     guest.connect()
-    guest.expect("EOF to stop")
-    guest.expect("\n" + PROMPT)
+    guest.wait_for_shell()
     return guest
 
 

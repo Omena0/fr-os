@@ -202,8 +202,7 @@ def check(image, scratch, name, settings):
                       **settings)
         try:
             guest.connect()
-            guest.expect("EOF to stop")
-            guest.expect("\n" + PROMPT)
+            guest.wait_for_shell()
             # The devices are found while the shell starts.
             wait_for_usb(guest, name)
             monitor = Monitor(qmp)

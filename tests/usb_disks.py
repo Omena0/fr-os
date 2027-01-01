@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
 from input_smoke import Monitor  # noqa: E402
 from mount_disks import quiet, tool  # noqa: E402
-from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
+from shell_smoke import Failure, Guest  # noqa: E402
 
 TIMEOUT = 15
 
@@ -170,8 +170,7 @@ def main(argv):
     name = "start"
     try:
         guest.connect()
-        guest.expect("EOF to stop")
-        guest.expect("\n" + PROMPT)
+        guest.wait_for_shell()
         quiet(guest, "mkdir /usb")
         disks = Disks(guest, Monitor(qmp), scratch)
         for name, case in CASES:

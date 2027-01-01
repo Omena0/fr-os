@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Type at the Fr Init prompt over the serial port and check job control.
+"""Type at the prompt of the shell over the serial port and check job control.
 
     python3 tests/shell_smoke.py [IMAGE]
 
@@ -22,7 +22,7 @@ import time
 
 import boot_smoke as boot
 
-PROMPT = "Fr Init> "
+PROMPT = boot.PROMPT
 ANSWER_TIMEOUT = 20.0       # for one answer; TCG on a busy CI machine is slow
 SETTLE = 0.5                # for a program that prints nothing when it is ready
 
@@ -60,7 +60,7 @@ class Guest:
             "BOOT_SMOKE_SERIAL_SOCKET": self.path,
         } | settings
         self.proc = subprocess.Popen(
-            ["./run.sh", *arguments], cwd=boot.ROOT, env=env, stdin=subprocess.DEVNULL,
+            ["./run.sh", boot.PROMPT_ARGUMENT, *arguments], cwd=boot.ROOT, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def connect(self):
@@ -85,6 +85,11 @@ class Guest:
             if time.time() > deadline or ended:
                 raise Failure(f"expected {want!r}, got {seen[-400:]!r}")
             time.sleep(0.01)
+
+    def wait_for_shell(self):
+        """Wait for the first prompt."""
+        self.expect("Fr Init: type 'help'")
+        self.expect("\n" + PROMPT)
 
     def command(self, line, *wants):
         """Run a command that ends by itself; return what it printed."""
@@ -151,8 +156,8 @@ def interrupt(guest):
 def stop_and_continue(guest):
     start_cat(guest)
     guest.send(CTRL_Z)
-    guest.expect("[1] Stopped    cat\n" + PROMPT)
-    guest.command("jobs", "[1] Stopped    cat\n")
+    guest.expect("[1]+ Stopped    cat\n" + PROMPT)
+    guest.command("jobs", "[1]+ Stopped    cat\n")
     guest.send("fg\n")
     guest.expect("fg\ncat\n")
     guest.send("cd\n")
@@ -165,14 +170,14 @@ def stop_and_continue(guest):
 
 def background(guest):
     guest.command("sleep 1 & echo next", "[1] ", "next\n")
-    seen = guest.command("jobs", "[1] Running    sleep 1\n")
-    guest.await_notice(seen, "[1] Done       sleep 1\n")
+    seen = guest.command("jobs", "[1]+ Running    sleep 1\n")
+    guest.await_notice(seen, "[1]+ Done       sleep 1\n")
 
     start(guest, "sleep 100")
     guest.send(CTRL_Z)
-    guest.expect("[1] Stopped    sleep 100\n" + PROMPT)
-    guest.command("bg", "[1] Running    sleep 100\n")
-    guest.command("jobs", "[1] Running    sleep 100\n")
+    guest.expect("[1]+ Stopped    sleep 100\n" + PROMPT)
+    guest.command("bg", "[1]+ Running    sleep 100\n")
+    guest.command("jobs", "[1]+ Running    sleep 100\n")
     guest.send("fg %1\n")
     guest.expect("\nsleep 100\n")
     time.sleep(SETTLE)
@@ -182,7 +187,7 @@ def background(guest):
 
 def background_read(guest):
     seen = guest.command("cat &", "[1] ")
-    guest.await_notice(seen, "[1] Stopped    cat\n")
+    guest.await_notice(seen, "[1]+ Stopped    cat\n")
     guest.send("fg\n")
     guest.expect("fg\ncat\n")
     guest.send("ef\n")
@@ -207,13 +212,65 @@ def games(guest):
 
 
 def errors(guest):
-    guest.command("fg", "fg: current: no such job\n")
-    guest.command("bg 7", "bg: 7: no such job\n")
-    guest.command("nosuchprogram", "nosuchprogram: ")
+    guest.command("fg", "sh: fg: current: no such job\n")
+    guest.command("bg 7", "sh: bg: 7: no such job\n")
+    guest.command("nosuchprogram", "sh: nosuchprogram: command not found\n")
     guest.command("cat /bin", "cat: /bin: Is a directory\n")
 
 
-CASES = (interrupt, stop_and_continue, background, background_read, games, errors)
+def typing(guest):
+    """Keys that do more than to add a character."""
+    guest.command("ech\t tab", "\ntab\n")
+    guest.command("mkdir '/tmp/a directory'; echo text >'/tmp/a directory/file'")
+    guest.command("cat /tmp/a\tfi\t", "\ntext\n")
+    guest.command("\x12/file", "\ntext\n")              # ^R
+    guest.command("echo ta\x15echo killed", "\nkilled\n")
+    guest.send("echo unwanted" + CTRL_C)
+    guest.expect("echo unwanted\n" + PROMPT)
+    guest.send("for i in 1 2; do\n")
+    guest.expect("\n> ")
+    guest.command("echo $i; done", "\n1\n2\n")
+    guest.send("if true\n")
+    guest.expect("\n> ")
+    guest.send(CTRL_C)
+    guest.expect("\n" + PROMPT)
+    guest.send("PS1='%n %~%# '\n")
+    guest.expect("\nroot /# ")
+    guest.send("cd\n")
+    guest.expect("\nroot ~# ")
+    guest.command(f"cd /; PS1='{PROMPT}'")
+
+
+def pipelines(guest):
+    """Jobs of several processes."""
+    start(guest, "cat | cat")
+    guest.send("ab\n")
+    guest.expect("ab\nab\n")
+    guest.send(CTRL_Z)
+    guest.expect("[1]+ Stopped    cat | cat\n" + PROMPT)
+    guest.send("fg\n")
+    guest.expect("fg\ncat | cat\n")
+    guest.send("cd\n")
+    guest.expect("cd\ncd\n")
+    guest.send(CTRL_C)
+    guest.expect("\n" + PROMPT)
+    guest.send("while true; do sleep 1; done\n")
+    time.sleep(SETTLE)
+    guest.send(CTRL_C)          # ends the loop, and not only the program in it
+    guest.expect("\n" + PROMPT)
+    guest.command("echo $?", "\n130\n")
+
+
+def leaving(guest):
+    """Another shell starts when this one ends."""
+    guest.command("x=old; exit")
+    guest.command("echo ${x:-new} $SHLVL", "\nnew 1\n")
+    guest.send(CTRL_D)
+    guest.expect("\n" + PROMPT)
+
+
+CASES = (interrupt, stop_and_continue, background, background_read, games, errors, typing, pipelines,
+         leaving)
 
 
 def main(argv):
@@ -231,8 +288,7 @@ def main(argv):
     name = "boot"
     try:
         guest.connect()
-        guest.expect("EOF to stop")
-        guest.expect("\n" + PROMPT)
+        guest.wait_for_shell()
         for case in CASES:
             name = case.__name__
             case(guest)

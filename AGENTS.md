@@ -21,8 +21,8 @@ The project has six named parts; the names are macros in `src/include/version.h`
 | Fr Core | `src/kernel` | The kernel. Its banner and panics say Fr Core, not Fr OS |
 | Fr Boot | `src/boot` | Stage 1 (MBR) and stage 2 (into long mode) |
 | Fr Libc | `src/libc` | C runtime shared by userland |
-| Fr Init | `src/userspace/init` | First process; REPL, runs other programs |
-| Fr Userland | `src/userspace/*` | hello, paint, snake, tetris, triangle, ansi |
+| Fr Init | `src/userspace/init` | First process; starts the shell, and starts it again |
+| Fr Userland | `src/userspace/*` | The shell (`sh`), coreutils, games, paint, triangle, ansi |
 
 - `prompt.txt` is the original, aspirational spec. It is not a description of
   current state. Do not edit it.
@@ -59,10 +59,9 @@ The project has six named parts; the names are macros in `src/include/version.h`
   `src/libc/include/`.
 - `src/userspace/<name>/` - userland programs, packed into the initrd by
   `tools/initrd.py` and installed in `filesystem/bin/`. Each `.c` file under a
-  directory (except `src/userspace/init/`) is its own program, named after the
-  file: `paint/paint_gui.c` builds `paint_gui`. A `.c` whose name does **not**
-  start with the directory name is a library for that directory: it is compiled
-  and linked into every program there, and is not a program itself. Adding a
+  directory (except `src/userspace/init/`) that has a `main` is a program, named
+  after the file: `paint/paint_gui.c` builds `paint_gui`. One without is a library
+  for that directory: it is compiled and linked into every program there. Adding a
   file is enough; the Makefile generates the link rules and both program lists.
 - `host/` is `/host` in the running OS (QEMU's 9P server), and git ignores what is in
   it. To try a program without a reboot, copy it there and run `/host/prog`. With
@@ -98,11 +97,11 @@ make frscript-smoke  # compile frscript's fr-os hello, boot it, run it
 
 `./run.sh` positional arguments are kernel command-line words (passed via QEMU
 fw_cfg, e.g. `./run.sh loglevel=0 postloglevel=0 init=hello`); the kernel parses
-`loglevel=`, `postloglevel=` and `init=`/`autorun=`. There is no `/etc/autorun`
-file. See `docs/src/build/run-script.md` for run.sh's environment variables and
+`loglevel=`, `postloglevel=` and `init=`/`autorun=`, and words such as `PS1=x` are
+environment variables. See `docs/src/build/run-script.md` for run.sh's environment variables and
 behaviour.
 
-`make check` runs, in order: `release-test`, `docs-check`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `host-share`,
+`make check` runs, in order: `release-test`, `docs-check`, `verify-isa-test`, `boot-smoke`, `shell-smoke`, `shell-cases`, `host-share`,
 `mount-disks`, `machine-smoke`, `display-smoke`, `input-smoke`, `usb-disks`, `partitions`, `sound-smoke`, `panic-smoke`, `test-harnesses` and `test-runtime`, and finishes with `all checks passed`. It is the gate. Before
 you claim a kernel change works, run it and read the output.
 
@@ -127,7 +126,10 @@ you claim a kernel change works, run it and read the output.
   (`tests/fs_stress.py`). Run it after any change in `src/kernel/fs/ext4/`, `buffer.c`, `pagecache.c` or a
   disk driver: 20 s with KVM. `tests/fs_stress.py --bus nvme` or `ahci` uses another driver. It is not in `make check`; CI runs a smaller one.
 - `make shell-smoke` types at the shell prompt over the serial port and checks job
-  control. `tests/shell_smoke.py` is the place for tests that need the real shell.
+  control. `tests/shell_smoke.py` is the place for tests that need somebody who types. Harnesses
+  boot with the prompt `boot_smoke.PROMPT`, not the one of the user.
+- `make shell-cases` compares the shell with bash, on the scripts in `tests/shell_cases.txt`. The
+  first half runs on the host with sanitizers: `python3 tests/shell_cases.py`, 5 s, no build.
 - `DISKS=a.img:b.img` gives `run.sh` more disks; `tests/mount_disks.py` uses it.
 - `python3 tests/boot_smoke.py --self-test` tests the boot-log classifier.
 - `make frscript-smoke` builds `examples/fr-os/hello.fr` with the frscript

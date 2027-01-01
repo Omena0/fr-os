@@ -637,7 +637,7 @@ static int test_session(void)
     int status;
     int pid;
 
-    TEST_ASSERT_EQ(tcgetsid(TTY), 1, "the console belongs to the first session");
+    TEST_ASSERT_EQ(tcgetsid(TTY), getppid(), "the console belongs to the session of the shell");
     pid = fork();
     if (pid == 0) {
         int pgrp;
@@ -656,7 +656,7 @@ static int test_session(void)
     }
     waitpid(pid, &status, 0);
     TEST_ASSERT_EQ(status, 0, "a new session has no terminal");
-    TEST_ASSERT_EQ(tcgetsid(TTY), 1, "and its end changes nothing");
+    TEST_ASSERT_EQ(tcgetsid(TTY), getppid(), "and its end changes nothing");
     TEST_ASSERT_EQ(setpgid(getpid(), 0x7ffffff), -1, "there is no such group");
     return TEST_PASS;
 }

@@ -209,6 +209,46 @@ static long exec_hello(char *const argv[], char *const envp[]) {
     return -WEXITSTATUS(wstatus);
 }
 
+/* Run a script with the arguments "a" and "b c". The exit status, or what execve says. */
+static int run_script(const char *text) {
+    static const char path[] = "/tmp/script";
+    char *argv[] = { "other name", "a", "b c", NULL };
+    char *envp[] = { NULL };
+    int wstatus = 0, fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    pid_t pid;
+
+    if (fd < 0 || write(fd, text, strlen(text)) != (ssize_t)strlen(text))
+        return -EIO;
+    close(fd);
+    pid = fork();
+    if (pid == 0) {
+        execve(path, argv, envp);
+        _exit(100 + errno);
+    }
+    waitpid(pid, &wstatus, 0);
+    unlink(path);
+    if (!WIFEXITED(wstatus))
+        return -EIO;
+    return WEXITSTATUS(wstatus) > 100 ? 100 - WEXITSTATUS(wstatus) : WEXITSTATUS(wstatus);
+}
+
+static int test_execve_script(void) {
+    static const char check[] =
+        "[ \"$0,$#,$1,$2,$-\" = \"/tmp/script,2,a,b c,e\" ] && exit 42\n";
+    char text[400] = "#! /bin/sh  -e \n";
+
+    strcat(text, check);
+    TEST_ASSERT_EQ(run_script(text), 42, "the script gets its path and its arguments");
+    TEST_ASSERT_EQ(run_script("#!/bin/sh\nexit $#"), 2, "without an argument");
+    TEST_ASSERT_EQ(run_script("#!/nonexistent\n"), -ENOENT, "without the program");
+    TEST_ASSERT_EQ(run_script("#!  \n"), -ENOEXEC, "without a name");
+    TEST_ASSERT_EQ(run_script("#!/tmp/script\n"), -ELOOP, "a script that runs itself");
+    memset(text, 'x', sizeof(text) - 1);
+    memcpy(text, "#!", 2);
+    TEST_ASSERT_EQ(run_script(text), -ENOEXEC, "a line that is too long");
+    return TEST_PASS;
+}
+
 static int test_execve_many_arguments(void) {
     enum { COUNT = 2000, LONG = 300000 };
     char **argv = calloc(COUNT + 1, sizeof(*argv));
@@ -1422,6 +1462,7 @@ struct test_suite test_process_syscalls = {
         { "execve_not_executable", test_execve_not_executable, false },
         { "execve_empty_env", test_execve_empty_env, false },
         { "execve_many_arguments", test_execve_many_arguments, false },
+        { "execve_script", test_execve_script, false },
         { "getpgrp_libc", test_getpgrp_libc, false },
         { "setpgid_libc", test_setpgid_libc, false },
         { "setsid_child", test_setsid_child, false },
@@ -1480,5 +1521,5 @@ struct test_suite test_process_syscalls = {
         {"sa_restart", test_sa_restart, false},
         {"stop_during_sleep", test_stop_during_sleep, false},
     },
-    .num_cases = 76,
+    .num_cases = 77,
 };

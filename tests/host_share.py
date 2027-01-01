@@ -142,8 +142,7 @@ def share_machine(image, scratch):
     name = "boot"
     try:
         guest.connect()
-        guest.expect("EOF to stop")
-        guest.expect("\n" + shell.PROMPT)
+        guest.wait_for_shell()
         for case in CASES:
             name = case.__name__
             case(guest, share)

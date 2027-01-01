@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
-from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
+from shell_smoke import Failure, Guest  # noqa: E402
 
 # What to call it, the module that drives it, how /proc/interrupts shows it, words for the
 # kernel, and settings of run.sh.
@@ -58,8 +58,7 @@ def check(image, scratch, card, module, interrupt, words, settings):
                       AUDIO_BACKEND=f"wav,path={wav}", **settings)
         try:
             guest.connect()
-            guest.expect("EOF to stop")
-            guest.expect("\n" + PROMPT)
+            guest.wait_for_shell()
             guest.command(f"rmmod {module}")
             guest.command("beep", "No such device")
             guest.command(f"insmod {module}")

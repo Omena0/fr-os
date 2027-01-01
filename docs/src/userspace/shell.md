@@ -1,105 +1,95 @@
 # Shell
 
-## Overview
+`/bin/sh` is the shell of Fr OS, in `src/userspace/sh/`. It is an ordinary program, which [Fr Init](init-system.md) starts on the console. It follows POSIX, with what people miss most from zsh and bash.
 
-The shell is a command-line interpreter that reads commands from a terminal (or a script file), parses them, and executes them. It is a normal userspace application — it does not require any special kernel privileges.
-
-## Implementation Status
-
-The shell is `src/userspace/init/`: `init.c` reads and runs commands, `jobs.c` does job control. It is also PID 1. The rest of this document is the design.
-
-Implemented:
-
-- A line editor, quoting with `"` and `\`, and programs from `PATH`.
-- `cd` and `exit`.
-- Job control: `^C` ends the running program, `^Z` stops it, `command &` runs it in the background. `jobs` lists the jobs, and `fg [n]` and `bg [n]` continue one. Without a number they take the newest.
-- `&` also separates commands: `sleep 5 & ls`.
-
-Every program runs in a process group of its own and starts in canonical mode with echo and signal characters. When it ends or stops, the shell takes the terminal back and restores its own mode. A stopped program gets its mode back with `fg`. The end of a background job is reported before the next prompt.
-
-Not implemented: pipelines, redirection, `;`, variables, globbing and scripts. There can be 16 jobs.
-
-`make shell-smoke` types at a real prompt over the serial port and checks all of the job control.
-
-## Features
-
-- Interactive REPL: display prompt, read a line, execute, repeat.
-- Command execution: `fork` + `exec` (simple commands); `fork` + pipe + two `exec` calls (pipelines).
-- Built-in commands: `cd`, `exit`, `export`, `unset`, `source`, `jobs`, `fg`, `bg`, `wait`.
-- Variable expansion: `$VAR`, `${VAR:-default}`, `$(command)`.
-- Glob expansion: `*`, `?`, `[...]` (matched against filesystem via `opendir`/`readdir`).
-- Pipelines: `cmd1 | cmd2 | cmd3` — creates a chain of pipes between processes.
-- Redirections: `< infile`, `> outfile`, `>> append`, `2>&1`.
-- Job control: `Ctrl+Z` → `SIGTSTP`; `bg`/`fg` to manage background jobs.
-- Script execution: `sh script.sh` — execute commands from a file.
-
-## Execution Model
-
-### Simple Command
-
-```c
-// parse: ["ls", "-la"]
-pid = fork();
-if (pid == 0) {
-    // child
-    execvp("ls", (char *[]){"ls", "-la", NULL});
-    perror("execvp"); exit(127);
-}
-// parent: waitpid(pid, &status, 0)
+```
+sh [-aefilnuvxC] [-o OPTION] [FILE [ARGUMENT]...]
+sh -c COMMANDS [NAME [ARGUMENT]...]
 ```
 
-### Pipeline
+A `-` ahead of its name, or `-l`, makes it a login shell: it runs `/etc/profile` and `~/.profile` first. One that somebody types at runs `$ENV`, or `~/.shrc`.
 
-```c
-// parse: ["ls", "|", "grep", "foo"]
-int pipefd[2]; pipe(pipefd);
+## The language
 
-pid1 = fork();
-if (pid1 == 0) {
-    dup2(pipefd[1], STDOUT_FILENO);
-    close(pipefd[0]); close(pipefd[1]);
-    execvp("ls", ...);
-}
-
-pid2 = fork();
-if (pid2 == 0) {
-    dup2(pipefd[0], STDIN_FILENO);
-    close(pipefd[0]); close(pipefd[1]);
-    execvp("grep", ...);
-}
-
-close(pipefd[0]); close(pipefd[1]);
-waitpid(pid1, ...); waitpid(pid2, ...);
-```
-
-## Job Control
-
-When a command is run in the background (`cmd &`):
-- The shell puts the child into a new process group: `setpgid(child_pid, child_pid)`.
-- The shell does not wait for it; records it in the jobs list.
-
-Terminal foreground group: only the foreground process group receives `SIGINT` (Ctrl+C), `SIGTSTP` (Ctrl+Z) from the terminal driver.
-
-`fg %1`: `tcsetpgrp(tty_fd, job->pgid)` → gives terminal control to the job's process group; then `SIGCONT` to the group; then `waitpid`.
-
-## Prompt
-
-The shell prints a prompt to `stderr` (to avoid contaminating piped output):
-```
-/home/user $ 
-```
-
-The prompt string can include the current directory, git branch, exit code of the previous command, etc., substituted via variable expansion.
-
-## Signal Handling
-
-The shell sets up the following signal handlers for itself:
-| Signal | Handler |
+| | |
 |---|---|
-| `SIGINT` | Ignore (the Ctrl+C is sent to the foreground job's process group, not the shell) |
-| `SIGTSTP` | Ignore (the shell should not be stopped by Ctrl+Z) |
-| `SIGCHLD` | Reap background jobs and update the jobs list |
-| `SIGTTOU` / `SIGTTIN` | Ignore (when background job tries to access terminal) |
+| Lists | `a; b`, `a && b`, `a \|\| b`, `a &`, `! a` |
+| Pipelines | `a \| b`, and `a \|& b` with the errors |
+| Redirection | `<` `>` `>>` `>\|` `<>` `2>` `2>&1` `>&-` `&>` `&>>`, here-documents (`<<`, `<<-`) and `<<<` |
+| Compound commands | `if`, `for`, `while`, `until`, `case` (with `;&`), `{ }`, `( )`, `[[ ]]`, `(( ))` |
+| Functions | `f() { ...; }` and `function f { ...; }`, with `local` |
+| Parameters | `$x`, `${x:-a}` `${x:=a}` `${x:?a}` `${x:+a}`, `${#x}`, `${x#a}` `${x##a}` `${x%a}` `${x%%a}`, `${x/a/b}` `${x//a/b}`, `${x:1:2}`, `${x^^}` `${x,,}`, `${!x}` |
+| Special ones | `$?` `$$` `$!` `$#` `$@` `$*` `$-` `$0`, `$RANDOM` `$SECONDS` `$LINENO` |
+| Substitution | `$(command)`, `` `command` ``, `$((1 + 2))` with the operators of C and `**` |
+| Words | `"..."`, `'...'`, `$'\n'`, `~`, `~user`, `{a,b}`, `{1..9}`, `*` `?` `[a-z]` |
+
+Builtins: `.` `:` `[` `alias` `bg` `break` `cd` `command` `continue` `echo` `eval` `exec` `exit` `export` `false` `fg` `functions` `getopts` `history` `jobs` `kill` `local` `printf` `pwd` `read` `readonly` `return` `set` `shift` `source` `test` `trap` `true` `type` `unalias` `unset` `wait`.
+
+Options for `set`: `-a` `-C` `-e` `-f` `-n` `-u` `-v` `-x` and `-o pipefail`.
+
+Missing: arrays, `=~`, `<(command)`, `select`, `fc`, `hash`, and the builtins `umask`, `ulimit` and `times`, for which the kernel has to do something first.
+
+## Typing
+
+| Key | |
+|---|---|
+| Tab | Completes commands, files and, after a `$`, exported variables. A second Tab lists what is possible |
+| Up, Down, `^P`, `^N` | Earlier lines |
+| `^R` | Search them while you type. `^R` again goes further back |
+| Right or End at the end of the line | Takes the suggestion, which is the grey text. Ctrl and Right takes a word of it |
+| `^A` `^E` `^B` `^F`, Ctrl and arrows | Move |
+| `^W` `^U` `^K`, Alt and `d` | Delete a word, everything before or after the cursor, or the next word. `^Y` puts it back |
+| `^C` | Forget the line, or end what runs |
+| `^D` | End the shell, in an empty line |
+| `^L` | Clear the screen |
+
+Commands are green, or red if there is no such command. The name of a directory alone goes there. If the output of a program does not end with a newline, a `%` in inverse colours marks it.
+
+Lines are kept in `$HISTFILE`, which is `~/.sh_history`. One that starts with a space is not.
+
+`$PS1` is the prompt, and `$PS2` the one of a line that goes on. Variables in them are expanded, and then these:
+
+| | | | |
+|---|---|---|---|
+| `%n` | user | `%F{red}` `%F{12}` `%f` | colour of the text |
+| `%m` | machine | `%K{blue}` `%k` | colour behind it |
+| `%~` `%d` `%1~` | directory: with `~`, in full, only the last part | `%B` `%b` | bold |
+| `%#` | `#` for root, `$` for others | `%U` `%u` | underlined |
+| `%?` | status of the last command | `%T` `%*` | time, with seconds |
+
+## Jobs
+
+A pipeline is a job, and a process group of its own. The terminal has one group in the foreground, which gets `^C` and `^Z`. The shell puts a job there while it waits for it, and takes the terminal back afterwards.
+
+`^Z` stops a job, `fg` and `bg` continue it, and `command &` starts it in the background. They take `%1`, `%+`, `%-` or `%name`. The end of a job in the background is reported before the next prompt.
+
+The line editor needs raw mode, so the shell switches to that only while it reads a line. Programs start with the usual modes. When one is killed or fails, the shell restores the modes from before; one that ends well may have changed them on purpose, as `stty` does. `fg` gives a job its own modes back.
+
+After a `^C`, everything that belongs to the command ends, also a loop around the program.
+
+## How it works
+
+| File | |
+|---|---|
+| `parse.c` | Text to a tree of commands. It asks for more text when a command is not complete |
+| `expand.c` | Words to arguments, when the command runs |
+| `run.c` | Walks over the tree; redirection, programs, functions |
+| `jobs.c` | Processes, and who has the terminal |
+| `traps.c` | Signals. A handler only notes them, and the commands run later |
+| `vars.c`, `arith.c`, `cond.c`, `builtins.c` | Variables and aliases, `$(( ))`, `test` and `[[ ]]`, the builtins |
+| `terminal.c`, `edit.c`, `history.c`, `complete.c` | Prompt and colours, the line editor, its history, and the Tab key |
+
+The parser keeps words as they were typed, with their quotes. What is in them is only known when the command runs: `x=a; echo $x` is one line, and read before the first part of it runs.
+
+While a word is expanded, it is a pattern in which a backslash is ahead of everything that was quoted. That way, `"*"` and `*` stay different until files are searched, and nothing else has to remember the quotes.
+
+`break`, `return`, `exit`, `^C` and errors leave several levels of the tree at once. They set `shell.unwind`, and everything that runs more than one command looks at it in between.
+
+## Tests
+
+`make shell-cases` runs the scripts in `tests/shell_cases.txt` with this shell and with bash, and compares what they print and their status. It does that on the host, where the shell is built with the sanitizers of gcc, and then in Fr OS. To add one, write another paragraph.
+
+`make shell-smoke` types at the prompt over the serial port: keys, jobs, and programs that take over the terminal.
 
 ## Related Documents
 
@@ -107,4 +97,3 @@ The shell sets up the following signal handlers for itself:
 - [process-model.md](process-model.md)
 - [ipc/signals.md](../ipc/signals.md)
 - [ipc/pipes.md](../ipc/pipes.md)
-- [syscalls/process-syscalls.md](../syscalls/process-syscalls.md)

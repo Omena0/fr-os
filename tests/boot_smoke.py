@@ -46,18 +46,10 @@ have been read as healthy boots in this project.
         ring-3 code executed. Those bytes were produced by user-mode
         instructions, so this -- and not milestone 5 -- is the evidence that
         the kernel reached userspace at all.
-  7 init-at-prompt  "Fr Init: type 'help' for the command list, EOF to stop"
-        init's banner is complete. The statement after this printf is
-        fputs("Fr Init> ") followed by the blocking read, so this line
-        having been printed and the process still running is "init reached
-        its prompt".
-
-        The literal prompt string is NOT asserted, and cannot be. stdout is
-        _IOLBF (src/libc/src/stdio.c:83) and the prompt has no newline in
-        it, so line buffering never flushes it; it sits in the buffer
-        forever. Every healthy serial log in this project ends with milestone
-        7 and no "Fr Init>", which is the buffering working, not a fault.
-        Asserting the prompt would be asserting a kernel bug.
+  7 init-at-prompt  "Fr Init: type 'help' for the command list"
+        init's banner is complete, and it starts the shell next. The prompt of
+        the shell is not asserted here: every user can have another one.
+        shell_smoke.py is the test for it.
 
 Note what is *not* here: "[boot2] entering long mode, jumping to kernel at",
 the loader's last line, is a milestone this test used to assert and does not.
@@ -165,6 +157,11 @@ EXIT_PASS = 0
 EXIT_FAIL = 1
 EXIT_SKIP = 77
 
+# Every test uses this prompt and not the one of the user who runs the shell. run.sh gives the
+# argument to the kernel, and that to init.
+PROMPT = "test> "
+PROMPT_ARGUMENT = "PS1=" + PROMPT
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DEFAULT_TIMEOUT = 10.0
@@ -199,9 +196,8 @@ MILESTONES = (
     ("userspace-alive", "Fr Init: ",
      "ring-3 code executed: the kernel really reached userspace"),
     ("init-at-prompt",
-     "Fr Init: type 'help' for the command list, EOF to stop",
-     "init finished its banner; the next statement is the prompt and the "
-     "blocking read"),
+     "Fr Init: type 'help' for the command list",
+     "init finished its banner; the next thing it does is to start the shell"),
 )
 
 # (name, needle, source of truth)
@@ -644,7 +640,7 @@ def run_boot(root, image, log, errlog, timeout, extra_args,
 
     started = time.time()
     with open(errlog, "wb") as errfh:
-        proc = subprocess.Popen(["./run.sh"] + list(extra_args), cwd=root,
+        proc = subprocess.Popen(["./run.sh", PROMPT_ARGUMENT] + list(extra_args), cwd=root,
                                 env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.DEVNULL, stderr=errfh)
         qemu_pid = None
@@ -1031,7 +1027,7 @@ init: pid 1 loaded, entering the scheduler\r
 Fr Init: Fr Init 0A (build 2026-10-05T07:31:27Z, rev e0297e9)\r
 Fr Init: Fr OS system bring-up -- pid 1, page size 4096 bytes\r
 Fr Init: running on Fr Core 0A\r
-Fr Init: type 'help' for the command list, EOF to stop\r
+Fr Init: type 'help' for the command list\r
 [  630.549 cpu0 vmm/I] vmm: CR3 = 2a0000, direct map and kernel window live\r
 """
 
@@ -1080,13 +1076,13 @@ def self_test():
     # milestone, placed before the two that precede it, so the scan is
     # expected to fail on exactly that one and to attribute it correctly.
     reordered = text.replace(
-        "Fr Init: type 'help' for the command list, EOF to stop\r\n", "")
+        "Fr Init: type 'help' for the command list\r\n", "")
     reordered = reordered.replace(
         " Fr Core 0A (Oct  5 2026 10:31:27, rev unknown)\r\n",
         " Fr Core 0A (Oct  5 2026 10:31:27, rev unknown)\r\n"
-        "Fr Init: type 'help' for the command list, EOF to stop\r\n")
+        "Fr Init: type 'help' for the command list\r\n")
     check("the reorder really did move it",
-          reordered.find("EOF to stop") < reordered.find("init task created"))
+          reordered.find("for the command list") < reordered.find("init task created"))
     _f, miss, _s, present = scan(reordered)
     check("out-of-order milestones are rejected",
           miss is not None and miss[0] == "init-at-prompt",
@@ -1138,8 +1134,8 @@ def self_test():
     # reaches the port. A harness that required it would fail on every
     # healthy boot.
     _f, miss, _s, _p = scan(text.replace(
-        "Fr Init: type 'help' for the command list, EOF to stop\r\n",
-        "Fr Init: type 'help' for the command list, EOF to stop\r\n"))
+        "Fr Init: type 'help' for the command list\r\n",
+        "Fr Init: type 'help' for the command list\r\n"))
     check("the newline-less prompt is not required", miss is None)
     check("no needle is a timestamp, address or revision",
           not any(re.search(r"\d\d:\d\d:\d\d|0x[0-9a-f]{8}|rev [0-9a-f]{7}",
@@ -1347,7 +1343,7 @@ def main(argv):
         elif os.path.basename(run_command) == "triangle":
             wait_for = "frame presented"
         else:
-            wait_for = "Fr Init> "
+            wait_for = PROMPT
         info = run_boot(
             ROOT, mine, log, errlog, timeout, extra, command,
             wait_for,

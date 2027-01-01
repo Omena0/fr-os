@@ -1,35 +1,30 @@
 /*
- * init.c - Fr Init, PID 1, the system bring-up and a small shell.
+ * init.c - Fr Init, the first process.
  *
- * Fr Init is the first process. It announces the system, then reads command
- * lines from stdin and runs them. The builtins are the commands that act on the
- * shell itself: "cd", "exit", "jobs", "fg" and "bg". Everything else is an
- * ordinary program in /bin, so installing a file there is all it takes to add a
- * command. The line editor lives in lineedit.c, job control in jobs.c.
- *
- * The parser is deliberately small: whitespace separates words, single and
- * double quotes group them, and a backslash quotes the next character. An
- * unquoted & ends a command and runs it in the background. Expansion, globbing,
- * redirection and pipelines are not implemented yet.
+ * It starts the shell on the console, and starts it again when it ends. Before the first one it
+ * runs the command that the kernel was given with init=. Processes whose parent is gone become
+ * children of this one, which waits for them too.
  */
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <version.h>
-#include "jobs.h"
-#include "lineedit.h"
 
 /* Internal libc syscall wrapper */
-extern int sys_shutdown(int fn);
 extern ssize_t sys_get_init_cmd(char *buf, size_t len);
 
-#define TAG FR_INIT_NAME ": "
-#define PROMPT FR_INIT_NAME "> "
-#define MAX_LINE 4096
-#define MAX_WORDS (MAX_LINE / 2)
+#define SHELL           "/bin/sh"
+#define COMMAND_MAX     4096
+#define CANNOT_START    127
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
@@ -37,172 +32,77 @@ static void say(const char *fmt, ...)
 {
     va_list ap;
 
-    fputs(TAG, stdout);
+    fputs(FR_INIT_NAME ": ", stdout);
     va_start(ap, fmt);
     vprintf(fmt, ap);
     va_end(ap);
     putchar('\n');
+    fflush(stdout);
 }
 
-/*
- * Split a line into words in place. Quotes are removed; a backslash quotes the
- * next character. A quote that is never closed ends the word at the end of the
- * line rather than being an error, which is what a shell prompt does when the
- * user is still typing.
- *
- * An unquoted & ends the command and sets *background. *rest is where the next
- * command starts, or the end of the line.
- */
-static int split_words(char *line, char **argv, int max, bool *background,
-                       char **rest)
+/* Run a program in a session of its own, with the console as its terminal, and wait for it.
+ * Returns what waitpid() says about it. */
+static int run(const char *path, char *const argv[])
 {
-    int argc = 0;
-    char *out = line;
-    char *p = line;
+    int status;
+    pid_t pid = fork(), ended;
 
-    *background = false;
-    while (*p && !*background && argc < max - 1) {
-        char quote = 0;
-        char *word;
-
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (!*p)
-            break;
-        if (*p == '&') {
-            *background = true;
-            p++;
-            break;
-        }
-
-        word = out;
-        while (*p) {
-            if (!quote && (*p == ' ' || *p == '\t'))
-                break;
-            if (!quote && *p == '&') {
-                *background = true;
-                break;
-            }
-            if (!quote && (*p == '\'' || *p == '"')) {
-                quote = *p++;
-                continue;
-            }
-            if (quote && *p == quote) {
-                quote = 0;
-                p++;
-                continue;
-            }
-            if (*p == '\\' && p[1]) {
-                p++;
-                *out++ = *p++;
-                continue;
-            }
-            *out++ = *p++;
-        }
-        /* Consume the separator before writing the terminator: p points at
-         * the space, and the terminator is written at out, which is at or
-         * before p. Terminating first would end the line at the first space
-         * and every later word would disappear. */
-        if (*p)
-            p++;
-        *out++ = '\0';
-        argv[argc++] = word;
+    if (pid < 0) {
+        say("cannot start a process: %s", strerror(errno));
+        return CANNOT_START << 8;
     }
-    argv[argc] = NULL;
-    *rest = p;
-    return argc;
+    if (pid == 0) {
+        signal(SIGHUP, SIG_DFL);
+        setsid();
+        ioctl(STDIN_FILENO, TIOCSCTTY, 0);
+        execve(path, argv, environ);
+        say("%s: %s", path, strerror(errno));
+        _exit(CANNOT_START);
+    }
+    do
+        ended = waitpid(-1, &status, 0);
+    while (ended != pid && (ended > 0 || errno == EINTR));
+    return status;
 }
 
-/* Returns nonzero when the shell should exit. */
-static int dispatch(int argc, char **argv, bool background)
+/* The command from the command line of the kernel, if there is one. */
+static void run_first_command(void)
 {
-    if (argc == 0)
-        return 0;
+    char command[COMMAND_MAX];
+    char *argv[] = { "sh", "-c", command, NULL };
 
-    if (strcmp(argv[0], "exit") == 0) {
-        say("exit: shutting down.");
-        sys_shutdown(0);
-        return 1;
-    }
-
-    /*
-     * cd has to be a builtin: an external process can change only its own
-     * working directory, not the shell's. Everything else is a program.
-     */
-    if (strcmp(argv[0], "cd") == 0) {
-        const char *dir = argc > 1 ? argv[1] : "/";
-
-        if (chdir(dir) < 0)
-            say("cd: %s: %s", dir, strerror(errno));
-        return 0;
-    }
-
-    if (strcmp(argv[0], "jobs") == 0)
-        jobs_list();
-    else if (strcmp(argv[0], "fg") == 0)
-        job_foreground(argv[1]);
-    else if (strcmp(argv[0], "bg") == 0)
-        job_background(argv[1]);
-    else
-        job_run(argv, background);
-    return 0;
-}
-
-/* Run every command on a line. Returns nonzero when the shell should exit. */
-static int run_line(char *line)
-{
-    while (*line) {
-        char *argv[MAX_WORDS];
-        bool background;
-        int argc = split_words(line, argv, MAX_WORDS, &background, &line);
-
-        if (dispatch(argc, argv, background))
-            return 1;
-    }
-    return 0;
-}
-
-/* Run the startup command from the kernel command line (init=CMD), if any. */
-static void run_autorun(void)
-{
-    char line[MAX_LINE];
-
-    if (sys_get_init_cmd(line, sizeof(line)) > 0) {
-        say("autorun: %s", line);
-        run_line(line);
-    }
+    if (sys_get_init_cmd(command, sizeof(command)) <= 0)
+        return;
+    say("autorun: %s", command);
+    run(SHELL, argv);
 }
 
 int main(void)
 {
-    char line[MAX_LINE];
+    char *argv[] = { "-sh", NULL };     /* the - makes it a login shell */
 
-    printf("%s%s %s (build %s, rev %s)\n", TAG, FR_INIT_NAME,
-           KERNEL_VERSION, KERNEL_BUILD_STAMP, KERNEL_GIT_REV);
-    printf("%s%s %s -- pid %ld, page size %d bytes\n", TAG,
-           FR_PROJECT_NAME, "system bring-up", (long)getpid(),
-           getpagesize());
-    printf("%srunning on %s\n", TAG, KERNEL_VERSION_STRING);
-    printf("%stype 'help' for the command list, EOF to stop\n", TAG);
-    fflush(stdout);
-
-    /*
-     * PATH is what the commands are found on. The kernel passes no
-     * environment, so this is the default the shell installs. A caller that
-     * did provide PATH keeps it.
-     */
+    say("%s %s (build %s, rev %s)", FR_INIT_NAME, KERNEL_VERSION, KERNEL_BUILD_STAMP,
+        KERNEL_GIT_REV);
+    say("%s system bring-up -- pid %ld, page size %d bytes", FR_PROJECT_NAME, (long)getpid(),
+        getpagesize());
+    say("running on %s", KERNEL_VERSION_STRING);
     setenv("PATH", "/bin:/usr/bin", 0);
+    setenv("TERM", "xterm-256color", 0);
 
-    jobs_init();
-    run_autorun();
+    /* The console is for the sessions of the others. This would otherwise end with it. */
+    signal(SIGHUP, SIG_IGN);
+    ioctl(STDIN_FILENO, TIOCNOTTY);
 
-    do {
-        jobs_reap();
-        if (line_edit(PROMPT, line, sizeof(line)) < 0)
-            break;
-    } while (!run_line(line));
+    run_first_command();
+    say("type 'help' for the command list");
+    for (;;) {
+        time_t started = time(NULL);
+        int status = run(SHELL, argv);
 
-    fflush(stdout);
-    printf("%sstdin closed, init exiting\n", TAG);
-    return 0;
+        if (WIFSIGNALED(status))
+            say("the shell ended with signal %d, and starts again", WTERMSIG(status));
+        /* One that cannot work must not use all of the processor. */
+        if (status && time(NULL) - started < 2)
+            sleep(2);
+    }
 }

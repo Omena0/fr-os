@@ -141,8 +141,7 @@ class Test:
         self.guest = Guest(image, scratch, FS_IMAGE=disk, HOST_DIR=self.share, QMP=qmp,
                            VNC=self.vnc, GPU=gpu)
         self.guest.connect()
-        self.guest.expect("EOF to stop")
-        self.guest.expect("\n" + PROMPT)
+        self.guest.wait_for_shell()
         self.monitor = Monitor(qmp)
 
     def screen(self):

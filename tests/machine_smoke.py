@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import boot_smoke as boot  # noqa: E402
-from shell_smoke import PROMPT, Failure, Guest  # noqa: E402
+from shell_smoke import Failure, Guest  # noqa: E402
 
 INTERRUPTS, MOUNTS = "cat /proc/interrupts", "cat /proc/mounts"
 APIC = (INTERRUPTS, r"IO-APIC +serial"), (INTERRUPTS, r"APIC +timer")
@@ -48,8 +48,7 @@ def check(image, scratch, cpu, name, words, settings, wants):
     guest = Guest(image, scratch, *words, FS_IMAGE=disk, **settings)
     try:
         guest.connect()
-        guest.expect("EOF to stop")
-        guest.expect("\n" + PROMPT)
+        guest.wait_for_shell()
         for line, want in wants:
             text = guest.command(line)
             if not re.search(want, text):

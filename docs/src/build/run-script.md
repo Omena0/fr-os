@@ -32,10 +32,10 @@ in the boot banner.
 | `ro` | Mount that read-only |
 | `noapic` | Use the PIC and the old timer, as on a machine without an APIC |
 | `postloglevel=N` | Minimum kernel log level once PID 1 is up (default WARN) |
-| `init=CMD` | Command for init to run once after the banner (alias: `autorun=CMD`) |
+| `init=CMD` | Command for the shell, which init runs once after the banner (alias: `autorun=CMD`) |
+| `NAME=V` | With a name in capitals: a variable for init and all programs, such as `PS1` or `TZ` |
 
-`init=CMD` replaces the old `/etc/autorun` file; `CMD` is split on whitespace
-with shell-style quoting.
+`CMD` is anything that `sh -c` takes, such as `init='ls / | head -3'`.
 
 ## Environment
 
