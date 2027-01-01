@@ -96,9 +96,10 @@
 #define CPU_FEATURE_SSE2        (1ULL << 14)  /* 1:EDX 26  XMM2                  */
 #define CPU_FEATURE_HT          (1ULL << 15)  /* 1:EDX 28  hyper-threading       */
 
-/* CPUID.1:ECX — IDs 16..23 */
+/* CPUID.1:ECX — IDs 16..23, and 57 */
 #define CPU_FEATURE_SSE3        (1ULL << 16)  /* 1:ECX  0  XMM3                  */
 #define CPU_FEATURE_CX16        (1ULL << 17)  /* 1:ECX 13  CMPXCHG16B            */
+#define CPU_FEATURE_SSE4_2      (1ULL << 57)  /* 1:ECX 20  CRC32 instruction      */
 #define CPU_FEATURE_POPCNT      (1ULL << 18)  /* 1:ECX 23                        */
 #define CPU_FEATURE_TSC_DEADLINE (1ULL << 19) /* 1:ECX 24  local APIC TSC deadline*/
 #define CPU_FEATURE_XSAVE       (1ULL << 20)  /* 1:ECX 26                        */

@@ -336,6 +336,7 @@ void cpu_features_init(void)
     /* CPUID leaf 1, ECX */
     FEAT(cpu_features.basic_ecx, 0, CPU_FEATURE_SSE3);
     FEAT(cpu_features.basic_ecx, 13, CPU_FEATURE_CX16);
+    FEAT(cpu_features.basic_ecx, 20, CPU_FEATURE_SSE4_2);
     FEAT(cpu_features.basic_ecx, 23, CPU_FEATURE_POPCNT);
     FEAT(cpu_features.basic_ecx, 24, CPU_FEATURE_TSC_DEADLINE);
     FEAT(cpu_features.basic_ecx, 26, CPU_FEATURE_XSAVE);
