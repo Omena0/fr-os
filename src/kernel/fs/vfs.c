@@ -1269,6 +1269,22 @@ int vfs_truncate_inode(struct vfs_inode *in, u64 size)
     return rc;
 }
 
+int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len)
+{
+    int rc = vfs_may_write(in);
+
+    if (rc < 0)
+        return rc;
+    if ((in->mode & VFS_IFMT) != VFS_IFREG)
+        return vfs_is_dir(in) ? -EISDIR : -ENODEV;
+    if (!in->i_ops->fallocate)
+        return -EOPNOTSUPP;
+    vfs_lock();
+    rc = in->i_ops->fallocate(in, mode, off, len);
+    vfs_unlock();
+    return rc;
+}
+
 int vfs_truncate_path(const char *path, u64 size)
 {
     struct vfs_dentry *d = NULL;

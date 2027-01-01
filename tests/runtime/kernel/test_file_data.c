@@ -1,5 +1,6 @@
 /*
- * test_file_data.c - file times: utimensat, and what changes them.
+ * test_file_data.c - file times, and the calls that change or copy file data
+ * without a buffer: utimensat, fallocate, copy_file_range and sendfile.
  *
  * Most cases run on the root filesystem (FrFS) and on /tmp (ramfs), which store
  * files in very different ways.
@@ -8,8 +9,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
@@ -39,6 +42,22 @@ static int create(const char *path, int blocks, int fill)
         if (write(fd, buf, BLOCK) != BLOCK)
             return -1;
     return fd;
+}
+
+/* Whether bytes `from` to `to` of the file are all `value`. */
+static int filled(int fd, long from, long to, int value)
+{
+    while (from < to) {
+        long n = to - from < BLOCK ? to - from : BLOCK;
+
+        if (pread(fd, buf, (size_t)n, from) != n)
+            return 0;
+        for (long i = 0; i < n; i++)
+            if (buf[i] != value)
+                return 0;
+        from += n;
+    }
+    return 1;
 }
 
 static int before(struct timespec a, struct timespec b)
@@ -193,14 +212,230 @@ static int test_times_follow_use(void)
     return TEST_PASS;
 }
 
+static int test_fallocate_modes(void)
+{
+    struct stat st;
+
+    for (int i = 0; i < FILES; i++) {
+        int fd = create(files[i], 2, 'a');
+
+        TEST_ASSERT(fd >= 0, "create");
+        TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 4 * BLOCK), 0, "keep");
+        TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+        TEST_ASSERT_EQ((long)st.st_size, 2 * BLOCK, "the size stays");
+        TEST_ASSERT(filled(fd, 0, 2 * BLOCK, 'a'), "and so does the data");
+        TEST_ASSERT_EQ(fallocate(fd, 0, BLOCK, 3 * BLOCK + 100), 0, "extend");
+        TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+        TEST_ASSERT_EQ((long)st.st_size, 4 * BLOCK + 100, "the file is longer");
+        TEST_ASSERT(filled(fd, 0, 2 * BLOCK, 'a'), "the data is the same");
+        TEST_ASSERT(filled(fd, 2 * BLOCK, 4 * BLOCK + 100, 0), "the rest is zero");
+
+        TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_ZERO_RANGE, 10, 20), 0, "zero");
+        TEST_ASSERT(filled(fd, 0, 10, 'a') && filled(fd, 10, 30, 0) &&
+                    filled(fd, 30, BLOCK, 'a'), "exactly the range");
+        TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                                 BLOCK - 50, BLOCK + 50), 0, "punch a hole");
+        TEST_ASSERT(filled(fd, 30, BLOCK - 50, 'a') &&
+                    filled(fd, BLOCK - 50, 2 * BLOCK, 0), "it reads as zero");
+        TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+        TEST_ASSERT_EQ((long)st.st_size, 4 * BLOCK + 100, "the size stays");
+        TEST_ASSERT_EQ(pwrite(fd, "b", 1, BLOCK + 5), 1, "write into the hole");
+        TEST_ASSERT(filled(fd, BLOCK, BLOCK + 5, 0) &&
+                    filled(fd, BLOCK + 5, BLOCK + 6, 'b') &&
+                    filled(fd, BLOCK + 6, 2 * BLOCK, 0), "only that is there");
+        close(fd);
+        TEST_ASSERT_EQ(unlink(files[i]), 0, "unlink");
+    }
+    return TEST_PASS;
+}
+
+/* st_blocks on FrFS, where blocks come and go one at a time. */
+static int test_fallocate_storage(void)
+{
+    struct stat st;
+    int fd = create("/data_test", 0, 0);
+
+    TEST_ASSERT(fd >= 0, "create");
+    TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 14 * BLOCK), 0, "reserve");
+    TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+    TEST_ASSERT_EQ((long)st.st_blocks, 15 * 8, "14 blocks and the indirect one");
+    TEST_ASSERT_EQ((long)st.st_size, 0, "of an empty file");
+    TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                             11 * BLOCK, 2 * BLOCK), 0, "punch on both sides");
+    TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+    TEST_ASSERT_EQ((long)st.st_blocks, 13 * 8, "two blocks are free again");
+    TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                             BLOCK + 1, BLOCK), 0, "parts of two blocks");
+    TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+    TEST_ASSERT_EQ((long)st.st_blocks, 13 * 8, "free none");
+    TEST_ASSERT_EQ(ftruncate(fd, 0), 0, "truncate to the size it has");
+    TEST_ASSERT_EQ(posix_fallocate(fd, 0, 1), 0, "posix_fallocate");
+    TEST_ASSERT_EQ(fstat(fd, &st), 0, "fstat");
+    TEST_ASSERT_EQ((long)st.st_size, 1, "makes the file longer");
+    close(fd);
+    TEST_ASSERT_EQ(unlink("/data_test"), 0, "unlink");
+
+    /* This one stays, for the check of the volume that follows the tests: storage
+     * past the end and holes are both valid there. */
+    fd = create("/data_reserved", 1, 'r');
+    TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 14 * BLOCK), 0, "reserve");
+    TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                             2 * BLOCK, 11 * BLOCK), 0, "punch");
+    close(fd);
+    return TEST_PASS;
+}
+
+static int test_fallocate_errors(void)
+{
+    int p[2], fd, rd;
+
+    TEST_ASSERT_EQ(pipe(p), 0, "pipe");
+    for (int i = 0; i < FILES; i++) {
+        fd = create(files[i], 1, 'a');
+        rd = open(files[i], O_RDONLY);
+        TEST_ASSERT(fd >= 0 && rd >= 0, "create");
+        TEST_ASSERT_EQ(err(fallocate(fd, 0, -1, 1)), EINVAL, "offset");
+        TEST_ASSERT_EQ(err(fallocate(fd, 0, 0, 0)), EINVAL, "length");
+        TEST_ASSERT_EQ(err(fallocate(fd, 0, INT64_MAX, 1)), EFBIG, "overflow");
+        TEST_ASSERT_EQ(err(fallocate(fd, 0, 1L << 40, 1)), EFBIG, "too large");
+        TEST_ASSERT_EQ(err(pwrite(fd, "x", 1, 1L << 40)), EFBIG, "or a write");
+        TEST_ASSERT_EQ(err(fallocate(fd, 0x40, 0, 1)), EOPNOTSUPP, "mode");
+        TEST_ASSERT_EQ(err(fallocate(fd, FALLOC_FL_PUNCH_HOLE, 0, 1)), EOPNOTSUPP,
+                       "a hole that changes the size");
+        TEST_ASSERT_EQ(err(fallocate(rd, 0, 0, 1)), EBADF, "a read-only fd");
+        TEST_ASSERT_EQ(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                                 1L << 40, 1), 0, "a hole past the end is there");
+        TEST_ASSERT(filled(fd, 0, BLOCK, 'a'), "nothing changed");
+        close(fd);
+        close(rd);
+        TEST_ASSERT_EQ(unlink(files[i]), 0, "unlink");
+    }
+    TEST_ASSERT_EQ(err(fallocate(p[1], 0, 0, 1)), ESPIPE, "a pipe");
+    TEST_ASSERT_EQ(posix_fallocate(-1, 0, 1), EBADF, "the error is the result");
+    close(p[0]);
+    close(p[1]);
+    return TEST_PASS;
+}
+
+static int test_copy_range(void)
+{
+    off_t from = 100, to = 50;
+    int a = create("/data_test", 3, 'a');
+    int b = create("/tmp/data_test", 0, 0);
+
+    TEST_ASSERT(a >= 0 && b >= 0, "create");
+    TEST_ASSERT_EQ(lseek(a, 7, SEEK_SET), 7, "seek");
+    TEST_ASSERT_EQ(copy_file_range(a, &from, b, &to, 2 * BLOCK, 0), 2 * BLOCK,
+                   "copy to another filesystem");
+    TEST_ASSERT(from == 100 + 2 * BLOCK && to == 50 + 2 * BLOCK, "both move on");
+    TEST_ASSERT(lseek(a, 0, SEEK_CUR) == 7 && lseek(b, 0, SEEK_CUR) == 0,
+                "the descriptors do not");
+    TEST_ASSERT(filled(b, 0, 50, 0) && filled(b, 50, 50 + 2 * BLOCK, 'a'), "data");
+    TEST_ASSERT_EQ(copy_file_range(a, NULL, b, NULL, 1 << 20, 0), 3 * BLOCK - 7,
+                   "up to the end, from the positions");
+    TEST_ASSERT(lseek(a, 0, SEEK_CUR) == 3 * BLOCK &&
+                lseek(b, 0, SEEK_CUR) == 3 * BLOCK - 7, "which move");
+    TEST_ASSERT_EQ(copy_file_range(a, NULL, b, NULL, 10, 0), 0, "nothing is left");
+
+    from = 0;
+    to = BLOCK;
+    TEST_ASSERT_EQ(copy_file_range(a, &from, a, &to, BLOCK, 0), BLOCK,
+                   "within one file");
+    from = 0;
+    to = BLOCK - 1;
+    TEST_ASSERT_EQ(err(copy_file_range(a, &from, a, &to, BLOCK, 0)), EINVAL,
+                   "but not over itself");
+    TEST_ASSERT_EQ(err(copy_file_range(a, NULL, b, NULL, 1, 1)), EINVAL, "flags");
+    from = -1;
+    TEST_ASSERT_EQ(err(copy_file_range(a, &from, b, NULL, 1, 0)), EINVAL, "offset");
+    TEST_ASSERT_EQ(err(copy_file_range(a, bad_pointer, b, NULL, 1, 0)), EFAULT,
+                   "a bad pointer");
+    TEST_ASSERT_EQ(err(copy_file_range(a, NULL, -1, NULL, 1, 0)), EBADF, "no fd");
+    close(b);
+    b = open("/tmp/data_test", O_RDONLY);
+    TEST_ASSERT_EQ(err(copy_file_range(a, NULL, b, NULL, 1, 0)), EBADF,
+                   "a read-only target");
+    close(b);
+    b = open("/tmp/data_test", O_WRONLY | O_APPEND);
+    TEST_ASSERT_EQ(err(copy_file_range(a, NULL, b, NULL, 1, 0)), EBADF,
+                   "a target that only appends");
+    TEST_ASSERT_EQ(fcntl(b, F_SETFL, 0), 0, "stop appending");
+    TEST_ASSERT_EQ(pwrite(b, "z", 1, 0), 1, "write");
+    TEST_ASSERT_EQ(fcntl(b, F_GETFL) & O_APPEND, 0, "F_SETFL has changed it");
+    close(a);
+    close(b);
+    TEST_ASSERT_EQ(unlink("/data_test"), 0, "unlink");
+    TEST_ASSERT_EQ(unlink("/tmp/data_test"), 0, "unlink");
+    return TEST_PASS;
+}
+
+static int test_sendfile(void)
+{
+    enum { TOTAL = 40 * BLOCK };    /* more than a pipe holds */
+    int fd = create("/tmp/data_test", 40, 's');
+    long got = 0, n;
+    off_t from = 5;
+    int p[2], status, wrong = 0;
+    pid_t pid;
+
+    TEST_ASSERT(fd >= 0, "create");
+    TEST_ASSERT_EQ(pipe(p), 0, "pipe");
+    TEST_ASSERT_EQ(sendfile(p[1], fd, &from, 10), 10, "send to a pipe");
+    TEST_ASSERT_EQ((long)from, 15, "the offset moves");
+    TEST_ASSERT_EQ((long)lseek(fd, 0, SEEK_CUR), TOTAL, "the position does not");
+    TEST_ASSERT_EQ(read(p[0], buf, sizeof(buf)), 10, "read");
+
+    /* A reader that takes its time makes the copy wait for room. */
+    lseek(fd, 0, SEEK_SET);
+    pid = fork();
+    if (pid == 0) {
+        close(p[0]);
+        _exit(sendfile(p[1], fd, NULL, TOTAL) != TOTAL);
+    }
+    TEST_ASSERT(pid > 0, "fork");
+    close(p[1]);
+    usleep(50000);
+    while ((n = read(p[0], buf, sizeof(buf))) > 0) {
+        for (long i = 0; i < n; i++)
+            wrong += buf[i] != 's';
+        got += n;
+    }
+    TEST_ASSERT_EQ(got, TOTAL, "everything arrives");
+    TEST_ASSERT_EQ(wrong, 0, "unchanged");
+    TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "wait");
+    TEST_ASSERT_EQ(status, 0, "and was counted");
+    close(p[0]);
+
+    /* A pipe that is full takes part of it; the rest has not been read. */
+    TEST_ASSERT_EQ(pipe2(p, O_NONBLOCK), 0, "pipe2");
+    lseek(fd, 0, SEEK_SET);
+    n = sendfile(p[1], fd, NULL, TOTAL);
+    TEST_ASSERT(n > 0 && n < TOTAL, "a short count");
+    TEST_ASSERT_EQ((long)lseek(fd, 0, SEEK_CUR), n, "is where the file is");
+    TEST_ASSERT_EQ(err(sendfile(p[1], fd, NULL, 1)), EAGAIN, "then EAGAIN");
+    TEST_ASSERT_EQ((long)lseek(fd, 0, SEEK_CUR), n, "without moving");
+    TEST_ASSERT_EQ(err(sendfile(fd, p[0], NULL, 1)), EINVAL, "only from a file");
+    TEST_ASSERT_EQ(err(sendfile(p[0], fd, NULL, 1)), EBADF, "only to a writer");
+    close(p[0]);
+    close(p[1]);
+    close(fd);
+    TEST_ASSERT_EQ(unlink("/tmp/data_test"), 0, "unlink");
+    return TEST_PASS;
+}
+
 static struct test_case cases[] = {
     { "data_set_times", test_set_times, false },
     { "data_set_times_errors", test_set_times_errors, false },
     { "data_times_follow_use", test_times_follow_use, false },
+    { "data_fallocate_modes", test_fallocate_modes, false },
+    { "data_fallocate_storage", test_fallocate_storage, false },
+    { "data_fallocate_errors", test_fallocate_errors, false },
+    { "data_copy_range", test_copy_range, false },
+    { "data_sendfile", test_sendfile, false },
 };
 
 struct test_suite test_file_data = {
-    .name = "File Times",
+    .name = "File Times and Copies",
     .cases = cases,
     .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

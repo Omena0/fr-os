@@ -8,7 +8,7 @@ These are missing entirely or barely stubbed and will cause crashes/compile erro
 
 | Feature | What exists now | What to add | Why it's #1 | Notes |
 | :-- | :-- | :-- | :-- | :-- |
-| **Core filesystem operations** | FrFS at `/` and ramfs at `/tmp`, both writable. | `fallocate`; then virtio-blk (needs PCI enumeration) and ext4, the spec's primary device and FS. | Almost every real program writes files, creates temp files, or needs to chdir. | The VFS design is in `docs/src/filesystem/vfs-layer.md`. |
+| **Core filesystem operations** | FrFS at `/` and ramfs at `/tmp`, both writable. | virtio-blk (needs PCI enumeration) and ext4, the spec's primary device and FS. | Almost every real program writes files, creates temp files, or needs to chdir. | The VFS design is in `docs/src/filesystem/vfs-layer.md`. |
 
 ## P1: High impact for portability
 
@@ -54,7 +54,7 @@ These will be needed for bigger software, but you can get a lot done without the
 | **Core scheduling syscalls** | `sched_yield`, `getcpu`. | `sched_setaffinity`/`sched_getaffinity`, `sched_setparam`/`sched_getparam`, `sched_setscheduler`/`sched_getscheduler`, `sched_rr_get_interval`, `sched_setattr`/`sched_getattr` (for `SCHED_DEADLINE`). | Thread pool control, real-time tuning. | `docs/src/syscalls/scheduling-syscalls.md`. |
 | **Time & timers** | Clocks and timers with a resolution of one 10 ms tick. | High-resolution timers (hrtimers), CPU time by thread and process (`CLOCK_PROCESS_CPUTIME_ID` answers with the uptime now; `CLOCK_THREAD_CPUTIME_ID`, `getrusage`, `times`, `ITIMER_VIRTUAL`, `ITIMER_PROF`), `SIGEV_THREAD`, `clock_settime`, `adjtimex`/`ntp_adjtime`. | Precision timing, profiling. | |
 | **Resource limits enforcement** | `getrlimit`/`setrlimit` store limits but nothing enforces them. | Enforce `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_DATA`/`RLIMIT_AS`, `RLIMIT_STACK`, `RLIMIT_CORE`, `RLIMIT_RSS`, `RLIMIT_NPROC`, `RLIMIT_NOFILE`, `RLIMIT_MEMLOCK`, `RLIMIT_SIGPENDING`, `RLIMIT_MSGQUEUE`, `RLIMIT_NICE`, `RLIMIT_RTPRIO`, `RLIMIT_RTTIME`. | Prevent resource exhaustion, DoS. | |
-| **Syscalls: Missing file ops** | The common calls. `uapi/syscall.h` has the list. | `fallocate`, `copy_file_range`, `sendfile`, `splice`, `vmsplice`. | Full POSIX file API. | Numbers reserved in `uapi/syscall.h`. |
+| **Syscalls: Missing file ops** | The common calls. `uapi/syscall.h` has the list. | `splice`, `vmsplice`. | Full POSIX file API. | Numbers reserved in `uapi/syscall.h`. |
 | **Syscalls: Missing process ops** | The common calls. `uapi/syscall.h` has the list. | `prctl`, `setuid`/`setgid`/`seteuid`/`setegid`/`setreuid`/`setregid`, `setfsuid`/`setfsgid`, `getresuid`/`getresgid`, `setresuid`/`setresgid`, `capget`/`capset`, `seccomp`, `clone3`, `pidfd_send_signal`, `pidfd_open`, `pidfd_getfd`. | Full process control. | Numbers reserved in `uapi/syscall.h`. |
 | **Syscalls: Missing socket ops** | `socket` (stub). | `bind`, `connect`, `listen`, `accept`/`accept4`, `send`/`sendto`/`sendmsg`, `recv`/`recvfrom`/`recvmsg`, `shutdown`, `getsockopt`/`setsockopt`, `getsockname`/`getpeername`, `socketpair`, `recvmmsg`/`sendmmsg`. | BSD socket API. | Numbers reserved in `uapi/syscall.h` (161-168). |
 | **Syscalls: Missing memory ops** | The common calls. `uapi/syscall.h` has the list. | `munlock`, `mlockall`/`munlockall`, `msync`, `mincore`, `madvise` (full), `pkey_mprotect`/`pkey_alloc`/`pkey_free`, `userfaultfd`, `membarrier`, `process_vm_readv`/`process_vm_writev`, `remap_file_pages`. | Advanced memory management. | Numbers reserved in `uapi/syscall.h`. |

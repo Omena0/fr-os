@@ -12,6 +12,13 @@
 #include <sys/types.h>
 #include <uapi/syscall.h>
 
+/* Also in stdio.h. */
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,6 +53,11 @@ extern int    fsync(int fd);
 extern int    fdatasync(int fd);
 extern void   sync(void);
 extern int    ftruncate(int fd, off_t length);
+/* Copy between two regular files inside the kernel. An offset that is NULL means the
+ * position of the descriptor, otherwise it is used and updated. `flags` is 0. */
+extern ssize_t copy_file_range(int in, off_t *in_offset, int out,
+                               off_t *out_offset, size_t count,
+                               unsigned int flags);
 extern int    isatty(int fd);
 extern char  *ttyname(int fd);
 extern int    ttyname_r(int fd, char *buf, size_t size);

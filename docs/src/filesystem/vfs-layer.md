@@ -96,6 +96,7 @@ struct inode_ops {
     int (*rmdir)(struct inode *dir, const char *name);
     int (*rename)(struct inode *old_dir, const char *old_name,
                   struct inode *new_dir, const char *new_name);
+    int (*fallocate)(struct inode *inode, uint32_t mode, uint64_t off, uint64_t len);
     int (*store)(struct inode *inode);  // write the metadata; NULL without storage
 };
 ```

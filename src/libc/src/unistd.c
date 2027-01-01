@@ -17,6 +17,7 @@
  * execve calls sys_execve (declared extern, defined in syscall.c).
  * sleep/usleep via sys_nanosleep; a signal ends them early, as in POSIX.
  */
+#include <sys/sendfile.h>
 #include <unistd.h>
 #include <signal.h>
 #include <stdint.h>
@@ -551,6 +552,11 @@ extern int sys_symlink(const char *target, const char *linkpath);
 extern int sys_readlink(const char *path, char *buf, unsigned long bufsiz);
 extern int sys_access(const char *path, int mode);
 extern int sys_truncate(const char *path, long length);
+extern int sys_fallocate(int fd, int mode, long offset, long length);
+extern ssize_t sys_copy_file_range(int in, long *in_offset, int out,
+                                   long *out_offset, size_t count,
+                                   unsigned int flags);
+extern ssize_t sys_sendfile(int out, int in, long *offset, size_t count);
 extern int sys_ftruncate(int fd, long length);
 
 int chdir(const char *path)
@@ -619,6 +625,31 @@ int access(const char *pathname, int mode)
 int truncate(const char *path, off_t length)
 {
     return sys_truncate(path, length);
+}
+
+int fallocate(int fd, int mode, off_t offset, off_t length)
+{
+    return sys_fallocate(fd, mode, offset, length);
+}
+
+int posix_fallocate(int fd, off_t offset, off_t length)
+{
+    int saved = errno;
+    int rc = sys_fallocate(fd, 0, offset, length) < 0 ? errno : 0;
+
+    errno = saved;
+    return rc;
+}
+
+ssize_t copy_file_range(int in, off_t *in_offset, int out, off_t *out_offset,
+                        size_t count, unsigned int flags)
+{
+    return sys_copy_file_range(in, in_offset, out, out_offset, count, flags);
+}
+
+ssize_t sendfile(int out, int in, off_t *offset, size_t count)
+{
+    return sys_sendfile(out, in, offset, count);
 }
 
 int creat(const char *pathname, mode_t mode)

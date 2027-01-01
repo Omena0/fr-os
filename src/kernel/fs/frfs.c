@@ -529,6 +529,33 @@ static int frfs_bmap(struct vfs_inode *in, u32 index, u32 *block, bool *fresh)
     return 0;
 }
 
+/* Make file block `index` a hole. The caller stores the inode and then commits, in
+ * that order. An indirect block stays, even if it is empty now. */
+static int frfs_unmap(struct vfs_inode *in, u32 index)
+{
+    struct frfs_volume *vol = frfs_vol(in);
+    struct frfs_inode *fi = frfs_i(in);
+    u32 block;
+    u8 *data;
+    int rc = frfs_bmap(in, index, &block, NULL);
+
+    if (rc < 0 || !block)
+        return rc;
+    if (index < FRFS_NDIRECT) {
+        fi->direct[index] = 0;
+    } else {
+        rc = frfs_fetch(vol, FRFS_INDIRECT, fi->indirect, &data);
+        if (rc < 0)
+            return rc;
+        ((u32 *)data)[index - FRFS_NDIRECT] = 0;
+        rc = frfs_store(vol, FRFS_INDIRECT);
+        if (rc < 0)
+            return rc;
+    }
+    frfs_free_block(in, block);
+    return 0;
+}
+
 /* Release every block from file block `keep` on. The caller stores the inode
  * and then commits, in that order. */
 static int frfs_free_blocks_from(struct vfs_inode *in, u32 keep)
@@ -1094,6 +1121,71 @@ static ssize_t frfs_write(struct vfs_inode *in, u64 off, const void *buf,
     return frfs_write_data(in, off, buf, len);
 }
 
+/* Zero part of one block. A hole stays one. */
+static int frfs_zero_part(struct vfs_inode *in, u32 index, size_t from, size_t len)
+{
+    struct frfs_volume *vol = frfs_vol(in);
+    u32 block;
+    u8 *data;
+    int rc = frfs_bmap(in, index, &block, NULL);
+
+    if (rc < 0 || !block)
+        return rc;
+    rc = frfs_fetch(vol, FRFS_DATA, block, &data);
+    if (rc < 0)
+        return rc;
+    memset(data + from, 0, len);
+    return frfs_store(vol, FRFS_DATA);
+}
+
+/* Give a block of the file its storage, zeroed if it is new. */
+static int frfs_reserve(struct vfs_inode *in, u32 index)
+{
+    bool fresh;
+    u32 block;
+    int rc = frfs_bmap(in, index, &block, &fresh);
+
+    if (rc < 0 || !fresh)
+        return rc;
+    frfs_fetch_zeroed(frfs_vol(in), FRFS_DATA, block);
+    return frfs_store(frfs_vol(in), FRFS_DATA);
+}
+
+static int frfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
+{
+    bool punch = mode & FALLOC_FL_PUNCH_HOLE;
+    u64 end = off + len;
+    int rc = 0, src;
+
+    if (end > FRFS_MAX_SIZE) {
+        if (!punch)
+            return -EFBIG;
+        end = FRFS_MAX_SIZE;
+    }
+    for (u64 pos = off; rc == 0 && pos < end;) {
+        u32 index = (u32)(pos / FRFS_BLOCK_SIZE);
+        size_t from = (size_t)(pos % FRFS_BLOCK_SIZE);
+        size_t n = (size_t)MIN(end - pos, (u64)(FRFS_BLOCK_SIZE - from));
+
+        if (punch && n == FRFS_BLOCK_SIZE)
+            rc = frfs_unmap(in, index);
+        else if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+            rc = frfs_zero_part(in, index, from, n);
+        if (rc == 0 && !punch)
+            rc = frfs_reserve(in, index);
+        pos += n;
+    }
+
+    /* Storage that was reserved before the volume was full stays reserved. */
+    if (rc == 0 && !(mode & FALLOC_FL_KEEP_SIZE) && end > in->size)
+        in->size = end;
+    vfs_touch(in);
+    src = frfs_store_inode(in);
+    if (src == 0)
+        src = frfs_commit(frfs_vol(in));
+    return rc < 0 ? rc : src;
+}
+
 static int frfs_truncate(struct vfs_inode *in, u64 size)
 {
     size_t tail = (size_t)(size % FRFS_BLOCK_SIZE);
@@ -1225,6 +1317,7 @@ static const struct inode_ops frfs_inode_ops = {
     .write    = frfs_write,
     .truncate = frfs_truncate,
     .store    = frfs_store_inode,
+    .fallocate = frfs_fallocate,
     .readdir  = frfs_readdir,
     .fsync    = frfs_fsync,
     .iput     = frfs_iput,

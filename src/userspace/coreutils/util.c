@@ -30,6 +30,14 @@ int cu_parse_int(const char *s, int def)
 int cu_copy_fd(int in, int out)
 {
     char buf[4096];
+    ssize_t copied;
+
+    /* From one file to another the kernel can do it alone. For anything else, or if
+     * that fails, the loop goes on from here and finds out what is wrong. */
+    while ((copied = copy_file_range(in, NULL, out, NULL, 1 << 30, 0)) > 0)
+        ;
+    if (copied == 0)
+        return 0;
 
     for (;;) {
         ssize_t n = read(in, buf, sizeof(buf));

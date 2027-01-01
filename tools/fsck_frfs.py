@@ -95,7 +95,8 @@ class Checker:
         limit = (inode.size + BLOCK_SIZE - 1) // BLOCK_SIZE
         if limit > MAX_FILE_BLOCKS:
             self.problem(f"inode {inode.ino}: impossible size {inode.size}")
-        if blocks and max(blocks) >= limit:
+        # fallocate can reserve blocks past the end of a file.
+        if inode.type != S_IFREG and blocks and max(blocks) >= limit:
             self.problem(f"inode {inode.ino}: has blocks past its size "
                          f"({inode.size})")
         return blocks

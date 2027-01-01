@@ -511,3 +511,34 @@ long sc_ftruncate(struct syscall_regs *r)
     file_put(f);
     return rc;
 }
+
+long sc_fallocate(struct syscall_regs *r)
+{
+    u32 mode = (u32)arg1(r);
+    s64 off = (s64)arg2(r);
+    s64 len = (s64)arg3(r);
+    struct file *f;
+    long rc;
+
+    if (off < 0 || len <= 0)
+        return -EINVAL;
+    if (off > INT64_MAX - len)
+        return -EFBIG;
+    if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+        return -EOPNOTSUPP;
+    if ((mode & FALLOC_FL_PUNCH_HOLE) &&
+        mode != (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE))
+        return -EOPNOTSUPP;
+
+    f = fd_get(caller(), (int)(s32)arg0(r));
+    if (!f)
+        return -EBADF;
+    if ((f->f_flags & O_ACCMODE) == O_RDONLY)
+        rc = -EBADF;
+    else if (!vfs_file_is_fs(f))
+        rc = -ESPIPE;
+    else
+        rc = vfs_fallocate_inode(vfs_file_inode(f), mode, (u64)off, (u64)len);
+    file_put(f);
+    return rc;
+}

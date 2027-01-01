@@ -50,6 +50,8 @@
 #define ELOOP   40   /* Too many levels of symbolic links */
 #define ENODATA 61   /* No data available */
 #define EPROTONOSUPPORT 93
+#define EOPNOTSUPP      95   /* Operation not supported */
+#define ENOTSUP         EOPNOTSUPP
 #define EAFNOSUPPORT     97
 #define ECONNRESET      104
 #define ENOBUFS         105

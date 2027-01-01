@@ -100,6 +100,11 @@
 #define AT_REMOVEDIR        0x0200u
 #define AT_EMPTY_PATH       0x1000u
 
+/* fallocate modes. 0 reserves storage and makes the file longer if needed. */
+#define FALLOC_FL_KEEP_SIZE  0x01u  /* do not change the size */
+#define FALLOC_FL_PUNCH_HOLE 0x02u  /* give storage back; needs KEEP_SIZE */
+#define FALLOC_FL_ZERO_RANGE 0x10u  /* zero it, and reserve storage */
+
 /* tv_nsec for utimensat: the current time, and no change. */
 #define UTIME_NOW     ((1L << 30) - 1)
 #define UTIME_OMIT    ((1L << 30) - 2)
@@ -166,6 +171,9 @@
 #define SYS_epoll_pwait  114u
 #define SYS_pselect      115u
 #define SYS_utimensat    116u
+#define SYS_fallocate    117u
+#define SYS_copy_file_range 118u
+#define SYS_sendfile     119u
 
 /* access(2) mode bits. */
 #define F_OK    0

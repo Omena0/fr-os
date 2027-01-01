@@ -86,6 +86,9 @@ struct inode_ops {
     ssize_t (*write)(struct vfs_inode *in, u64 off, const void *buf,
                      size_t len);
     int (*truncate)(struct vfs_inode *in, u64 size);
+    /* Reserve, zero or give back storage of a regular file. `mode` is one of the
+     * combinations of FALLOC_FL_* that fallocate(2) allows. */
+    int (*fallocate)(struct vfs_inode *in, u32 mode, u64 off, u64 len);
     /* Store the inode: the VFS has changed its mode, owner or times. NULL means
      * there is no storage behind it. */
     int (*store)(struct vfs_inode *in);
@@ -236,6 +239,7 @@ int vfs_readlink(const char *path, char *buf, size_t size);
 int vfs_fsync_inode(struct vfs_inode *in);
 void vfs_sync(void);
 int vfs_truncate_inode(struct vfs_inode *in, u64 size);
+int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len);
 int vfs_truncate_path(const char *path, u64 size);
 int vfs_setattr_inode(struct vfs_inode *in, const struct vfs_attr *attr);
 int vfs_setattr_path(const char *path, const struct vfs_attr *attr);

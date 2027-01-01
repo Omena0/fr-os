@@ -415,6 +415,27 @@ static int ramfs_truncate(struct vfs_inode *in, u64 size)
     return 0;
 }
 
+/* A file is one buffer, so there are no holes to give back. */
+static int ramfs_fallocate(struct vfs_inode *in, u32 mode, u64 off, u64 len)
+{
+    struct ramfs_file *f = ramfs_file(in);
+    int rc;
+
+    if (!(mode & FALLOC_FL_PUNCH_HOLE)) {
+        rc = ramfs_grow(f, off, (size_t)len);
+        if (rc < 0)
+            return rc;
+    }
+    if ((mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)) && off < f->capacity)
+        memset(f->data + off, 0, (size_t)MIN(len, f->capacity - off));
+    if (!(mode & FALLOC_FL_KEEP_SIZE) && off + len > in->size) {
+        in->size = off + len;
+        in->blocks = (in->size + 511) / 512;
+    }
+    vfs_touch(in);
+    return 0;
+}
+
 static ssize_t ramfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
 {
     size_t len;
@@ -478,6 +499,7 @@ static const struct inode_ops ramfs_inode_ops = {
     .read     = ramfs_read,
     .write    = ramfs_write,
     .truncate = ramfs_truncate,
+    .fallocate = ramfs_fallocate,
     .readdir  = ramfs_readdir,
     .iput     = ramfs_iput,
 };

@@ -60,6 +60,9 @@ no number yet.
 | 114 | `sys_epoll_pwait` | `int sys_epoll_pwait(int epfd, struct epoll_event *ev, int max, int timeout_ms, const sigset_t *mask)` | `sys_epoll_wait` with a signal mask |
 | 115 | `sys_pselect` | `int sys_pselect(int n, fd_set *r, fd_set *w, fd_set *e, const struct timespec *timeout, const sigset_t *mask)` | `sys_select` with a signal mask |
 | 116 | `sys_utimensat` | `int sys_utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)` | Set the access and modification time |
+| 117 | `sys_fallocate` | `int sys_fallocate(int fd, int mode, off_t offset, off_t length)` | Reserve, zero or give back storage |
+| 118 | `sys_copy_file_range` | `ssize_t sys_copy_file_range(int in, off_t *in_offset, int out, off_t *out_offset, size_t count, unsigned flags)` | Copy between regular files |
+| 119 | `sys_sendfile` | `ssize_t sys_sendfile(int out, int in, off_t *offset, size_t count)` | Copy from a regular file to any descriptor |
 
 ## `sys_open` Flags
 
@@ -82,7 +85,7 @@ no number yet.
 |---|---|
 | `F_DUPFD` | Duplicate fd to next available ≥ arg |
 | `F_GETFD` / `F_SETFD` | Get/set `FD_CLOEXEC` flag |
-| `F_GETFL` / `F_SETFL` | Get the file status flags; change `O_NONBLOCK` |
+| `F_GETFL` / `F_SETFL` | Get the file status flags; change `O_NONBLOCK` and `O_APPEND` |
 | `F_GETLK` / `F_SETLK` / `F_SETLKW` | POSIX advisory file locking |
 
 ## File Times
@@ -100,6 +103,34 @@ Files on disk keep them, up to the year 2106.
 `tv_nsec` of `UTIME_NOW` means the current time and `UTIME_OMIT` leaves that time alone.
 `AT_SYMLINK_NOFOLLOW` changes a symbolic link itself. Without a path, the call is about
 the file `dirfd`, which is how `futimens` works.
+
+## `sys_fallocate` Modes
+
+| `mode` | Effect |
+|---|---|
+| `0` | Reserve storage for the range. The file gets longer if the range ends past it |
+| `FALLOC_FL_KEEP_SIZE` | The same, without changing the size |
+| `FALLOC_FL_ZERO_RANGE` | Zero the range and reserve storage for it. Can be combined with `FALLOC_FL_KEEP_SIZE` |
+| `FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE` | Zero the range and give back every whole block in it |
+
+Other modes fail with `EOPNOTSUPP`. New storage always reads as zero. On FrFS, a write to
+reserved storage cannot fail with `ENOSPC`. A ramfs file is a single buffer, so a hole
+there is zeroed but its memory stays in use.
+
+## Copying Inside the Kernel
+
+`sys_copy_file_range` and `sys_sendfile` copy without passing the data through the
+program. With a pointer to an offset, the call starts there, updates it, and leaves the
+position of the descriptor alone; with `NULL` it uses the position.
+
+- Both return the number of bytes copied, which can be less than asked for, and 0 at the
+  end of the input.
+- What could not be written counts as not read.
+- `sys_copy_file_range` needs two regular files, which may be on different filesystems.
+  Ranges of one file must not overlap (`EINVAL`), and the output must not be open with
+  `O_APPEND` (`EBADF`).
+- `sys_sendfile` needs a regular file as input. The output can be anything that can be
+  written to, such as a pipe or a terminal.
 
 ## Common Error Returns
 

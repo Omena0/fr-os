@@ -24,6 +24,9 @@
 
 - Files have access, modification and change times with nanoseconds, and keep them on disk. Packed files have the time of their source file.
 - Added `utimensat`, `futimens`, `utimes` and `utime`. `touch` updates a file that exists.
+- Added `fallocate` and `posix_fallocate`, also to punch holes and to zero a range.
+- Added `copy_file_range` and `sendfile`. `cp` and `cat` use the first between files.
+- `fcntl` can turn `O_APPEND` on and off.
 - Writing to a huge offset in `/tmp` fails with `EFBIG`. It used to hang the system.
 - A disk that is slow to write no longer causes input/output errors. The limit was a few seconds.
 

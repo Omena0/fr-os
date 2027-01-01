@@ -199,11 +199,12 @@ long sc_fcntl(struct syscall_regs *r)
         rc = (long)__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE);
         break;
     case F_SETFL: {
+        const u32 settable = O_NONBLOCK | O_APPEND;
         u32 old_flags = __atomic_load_n(&f->f_flags, __ATOMIC_RELAXED);
         u32 new_flags;
 
         do {
-            new_flags = (old_flags & ~O_NONBLOCK) | ((u32)arg & O_NONBLOCK);
+            new_flags = (old_flags & ~settable) | ((u32)arg & settable);
         } while (!__atomic_compare_exchange_n(&f->f_flags, &old_flags,
                          new_flags, false, __ATOMIC_RELEASE,
                          __ATOMIC_RELAXED));

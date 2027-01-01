@@ -121,6 +121,9 @@ long sc_fchmod(struct syscall_regs *r);
 long sc_chown(struct syscall_regs *r);
 long sc_fchown(struct syscall_regs *r);
 long sc_utimensat(struct syscall_regs *r);
+long sc_fallocate(struct syscall_regs *r);
+long sc_copy_file_range(struct syscall_regs *r);
+long sc_sendfile(struct syscall_regs *r);
 long sc_truncate(struct syscall_regs *r);
 long sc_ftruncate(struct syscall_regs *r);
 

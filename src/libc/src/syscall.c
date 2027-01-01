@@ -302,6 +302,23 @@ int sys_utimensat(int dirfd, const char *path, const struct timespec *times,
                                   flags));
 }
 
+int sys_fallocate(int fd, int mode, long offset, long length)
+{
+    return (int)check0(__syscall4(SYS_fallocate, fd, mode, offset, length));
+}
+
+ssize_t sys_copy_file_range(int in, long *in_offset, int out, long *out_offset,
+                            size_t count, unsigned int flags)
+{
+    return check0(__syscall6(SYS_copy_file_range, in, (long)in_offset, out,
+                             (long)out_offset, (long)count, flags));
+}
+
+ssize_t sys_sendfile(int out, int in, long *offset, size_t count)
+{
+    return check0(__syscall4(SYS_sendfile, out, in, (long)offset, (long)count));
+}
+
 int sys_truncate(const char *path, long length)
 {
     return (int)check0(__syscall2(SYS_truncate, (long)path, length));

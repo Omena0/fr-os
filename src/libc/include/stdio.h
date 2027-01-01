@@ -26,9 +26,11 @@ extern "C" {
 #endif
 
 #define EOF       (-1)
-#define SEEK_SET  0
-#define SEEK_CUR  1
-#define SEEK_END  2
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
 
 #define FREAD   0x01
 #define FWRITE  0x02

@@ -443,6 +443,7 @@ char *strerror(int errnum)
         { ERANGE,    "Numerical result out of range" },
         { ENAMETOOLONG, "File name too long" },
         { ENOSYS,    "Function not implemented" },
+        { EOPNOTSUPP,    "Operation not supported" },
         { ENOTEMPTY,    "Directory not empty" },
         { ELOOP,    "Too many levels of symbolic links" },
     };
