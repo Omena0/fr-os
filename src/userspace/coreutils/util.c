@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
+#include <stdarg.h>
 #include <stdio.h>
 
 void cu_perror(const char *prog, const char *what)
@@ -10,6 +11,19 @@ void cu_perror(const char *prog, const char *what)
         fprintf(stderr, "%s: %s: %s\n", prog, what, strerror(errno));
     else
         fprintf(stderr, "%s: %s\n", prog, strerror(errno));
+}
+
+bool cu_confirm(const char *fmt, ...)
+{
+    char answer[64];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fflush(stderr);
+    return cu_read_line(STDIN_FILENO, answer, sizeof(answer)) > 0 &&
+           (answer[0] == 'y' || answer[0] == 'Y');
 }
 
 int cu_parse_int(const char *s, int def)
