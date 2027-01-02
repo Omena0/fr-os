@@ -222,6 +222,30 @@ def program(test):
     test.wait(lambda s: "triangle: frame presented" in s.rows(), "the text is not back")
 
 
+def pager(test):
+    """less has the alternate screen, and the text from before comes back."""
+    guest = test.guest
+    guest.send("clear; seq 200 >/tmp/n; less /tmp/n\n")
+
+    def shows(first, last_row):
+        def right(screen):
+            rows = screen.rows()
+            return rows[:-1] == [str(first + i) for i in range(len(rows) - 1)] and \
+                rows[-1] == last_row
+        test.wait(right, f"less does not show {first} and {last_row!r}")
+    shows(1, "/tmp/n")
+    for keys, first, last_row in (
+            ("j", 2, ":"), (" ", None, ":"), ("g", 1, ":"), ("50g", 50, ":"), ("/7$\r", 57, ":"),
+            ("n", 67, ":"), ("?6\r", 66, ":"), ("/x\r", 66, "Pattern not found"), ("G", None, "(END)")):
+        rows = test.screen().height // HEIGHT - 1
+        guest.serial.send(keys)
+        shows(first or (2 + rows if keys == " " else 201 - rows), last_row)
+    guest.send("q")
+    guest.expect(PROMPT)
+    test.wait(lambda s: [row for row in s.rows() if row] == [PROMPT.strip()],
+              "the text from before is not back")
+
+
 def resize(test):
     window, prompt = Window(test.vnc), PROMPT.strip()
     test.guest.command("echo before")
@@ -233,6 +257,17 @@ def resize(test):
         f.write("w" * 130 + "\n")
     test.guest.command("cat /host/long")
     test.wait(lambda s: "w" * 5 in s.rows(), "a line does not wrap at the new width")
+    # Both screens change, and less is told.
+    test.guest.send("seq 200 | less\n")
+    test.wait(lambda s: s.rows()[-1] == "standard input", "no less")
+    window.resize(800, 640)
+    test.wait(lambda s: s.height == 640 and s.rows() == [str(i + 1) for i in range(39)] +
+              ["standard input"], "less does not use the new size")
+    test.guest.send("q")
+    test.wait(lambda s: [row for row in s.rows() if row][-1:] == [prompt] and
+              "before" in s.rows(), "the text from before less is not back")
+    window.resize(1000, 700)
+    test.wait_size(1000, 700, prompt)
     # The program goes on with the old size.
     test.start_triangle()
     window.resize(1440, 900)
@@ -266,7 +301,7 @@ def panic(test):
 
 
 # The card, its columns, and what to do.
-CARDS = (("virtio", 160, (program, resize, driver, panic)), ("vga", 160, (program, panic)),
+CARDS = (("virtio", 160, (program, pager, resize, driver, panic)), ("vga", 160, (program, panic)),
          ("virtio-only", 160, (program, panic)))
 
 

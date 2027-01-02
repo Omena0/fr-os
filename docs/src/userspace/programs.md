@@ -8,6 +8,7 @@ They follow POSIX, with the options of GNU that people use. Options can be combi
 |---|---|
 | Files | `ls` `cp` `mv` `ln` `rm` `mkdir` `rmdir` `mkfifo` `mknod` `touch` `chmod` `chown` `chgrp` `readlink` `realpath` `mktemp` `cmp` `diff` `find` `stat` `du` |
 | Text | `cat` `od` `head` `tail` `grep` `sed` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `basename` `dirname` `sha256sum` |
+| Looking at text | `less`, in `src/userspace/less/`. Its key `h` lists the others |
 | Running others | `expr` `env` `nohup` `timeout` `time` `xargs` `kill` `sleep` `which` |
 | The system | `ps` `df` `free` `mount` `umount` `sync` `date` `uptime` `uname` `tty` `stty` `lscpu` `lsusb` `lsmod` `insmod` `rmmod` `modinfo` `dmesg` `poweroff` |
 

@@ -18,13 +18,6 @@ In this order, except that the programs can be improved at any time.
     - [ ] `ncurses`
   - [ ] `xsave` in the context switch, for programs that find AVX with `cpuid`
 
-- [ ] **Better programs** ([docs](docs/src/userspace/programs.md))
-  - [x] Options from a table, with `args.h`
-  - [x] Comparison with GNU, in `make tool-cases`
-  - [x] Programs for files and text
-  - [ ] New ones
-    - [ ] `less`
-
 ## P2: For more complex programs
 
 Needed for bigger software, but a lot works without it.

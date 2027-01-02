@@ -261,6 +261,31 @@ def pipelines(guest):
     guest.command("echo $?", "\n130\n")
 
 
+def pager(guest):
+    """less reads keys while its text comes from a pipe, and stops and continues."""
+    guest.send("(echo a$((3 * 4)); sleep 1; echo b$((3 * 4))) | less\n")
+    guest.expect("a12")
+    guest.expect("b12")
+    guest.expect("(END)")
+    guest.send(CTRL_Z)
+    guest.expect("Stopped")
+    guest.expect("\n" + PROMPT)
+    guest.send("fg\n")
+    guest.expect("b12")
+    guest.expect("(END)")
+    guest.send("q")
+    guest.expect(PROMPT)
+    guest.send("yes | less\n")
+    guest.expect("standard input")
+    guest.send("G")             # which never ends
+    time.sleep(SETTLE)
+    guest.send(CTRL_C)
+    time.sleep(SETTLE)          # it also drops what was typed and not read
+    guest.send("q")
+    guest.expect(PROMPT)
+    guest.command("seq 3 | less -F | cat", "\n1\n2\n3\n")
+
+
 def leaving(guest):
     """Somebody else can log in when the shell ends. This one has no password."""
     for end in "x=old; exit\n", CTRL_D:
@@ -272,7 +297,7 @@ def leaving(guest):
 
 
 CASES = (interrupt, stop_and_continue, background, background_read, games, errors, typing, pipelines,
-         leaving)
+         pager, leaving)
 
 
 def main(argv):

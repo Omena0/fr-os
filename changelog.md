@@ -90,6 +90,7 @@
 - Added `dmesg` and `/dev/kmsg`: the last messages of the kernel, also those that were not shown. The report of a panic ends with the last ten.
 - Added `diff`, for files and directories, with the unified and the context format.
 - The screen has an alternate one for full-screen programs, so that the text from before comes back when they end.
+- Added `less`, with search, filters, marks, line numbers, colours and following a file.
 
 ## 0D
 
