@@ -49,9 +49,10 @@ The addresses of the APICs are those that every PC has. Without the tables of AC
 
 1. Push error code (synthetic zero if not present).
 2. Push vector number.
-3. Save the argument registers `rdi, rsi, rdx, rcx, r8, r9, r10, r11`.
-4. Call `interrupt_dispatch(regs)`.
-5. Restore, discard the vector and error code, `iretq`.
+3. `SWAPGS` if it came from ring 3 ([privilege-levels.md](privilege-levels.md)).
+4. Save `rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11`.
+5. Call `interrupt_dispatch(regs)`.
+6. Restore, discard the vector and error code, `SWAPGS` for ring 3, `iretq`.
 
 **The stub does not switch stacks.** By the time the first stub instruction runs, the CPU has already chosen the stack:
 

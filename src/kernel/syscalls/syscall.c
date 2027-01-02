@@ -31,7 +31,6 @@
 
 KLOG_SUBSYSTEM("syscall");
 
-struct syscall_cpu syscall_cpus[MAX_CPUS];
 
 /* By number. A gap is a null pointer, and therefore -ENOSYS. */
 static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
@@ -192,22 +191,22 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
 
 void syscall_set_kernel_stack(void *stack_top)
 {
-    syscall_cpus[this_cpu_id()].kstack_top = (u64)stack_top;
+    this_cpu()->kstack_top = stack_top;
 }
 
 void syscall_abandon_frame(void)
 {
-    syscall_cpus[this_cpu_id()].ret_to_user = 0;
+    this_cpu()->ret_to_user = 0;
 }
 
 u64 syscall_ret_to_user_get(void)
 {
-    return syscall_cpus[this_cpu_id()].ret_to_user;
+    return this_cpu()->ret_to_user;
 }
 
 void syscall_ret_to_user_set(u64 v)
 {
-    syscall_cpus[this_cpu_id()].ret_to_user = v;
+    this_cpu()->ret_to_user = v;
 }
 
 __noreturn void syscall_lost_frame(void)
@@ -265,7 +264,7 @@ long syscall_dispatch(struct syscall_regs *regs)
      * set for any syscall that reaches a handler, rather than depending
      * on the historical absence of early returns.
      */
-    syscall_cpus[this_cpu_id()].ret_to_user = 1;
+    this_cpu()->ret_to_user = 1;
 
     struct task *t = current_task();
 
@@ -337,7 +336,7 @@ void syscall_init(void)
                     (1ULL << 8));
 
     /* A stack to land on before any task exists. */
-    syscall_cpus[this_cpu_id()].ret_to_user = 1;
+    this_cpu()->ret_to_user = 1;
     syscall_set_kernel_stack(task_bootstrap_stack_top());
 
     klog(KLOG_INFO, "syscall entry installed at %#lx",

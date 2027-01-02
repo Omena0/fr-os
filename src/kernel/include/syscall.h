@@ -8,18 +8,9 @@
  *   disp:  syscall_dispatch        -> table[rax]
  *   exit:  syscall_entry.S        -> sysretq
  *
- * SYSCALL does not switch stacks, so the entry code cannot use whatever RSP
- * points at. It loads a per-CPU kernel stack instead, taken from
- * syscall_cpus[this_cpu_id()].kstack_top. That field is maintained by the
- * scheduler: every context switch points it at the incoming task's kernel stack
- * top, so a task preempted in the middle of a syscall finds its own partial
- * frame intact when it is switched back in, and a task that never entered a
- * syscall has a stack nothing is using.
- *
- * The alternative — reading the TSS RSP0 slot — would work too, but it couples
- * the syscall path to a structure the interrupt agent owns, and the value would
- * have to be duplicated here anyway to avoid a memory read of a descriptor that
- * is not in cache.
+ * SYSCALL does not switch stacks, so the entry code loads the kernel stack of the current task,
+ * which the scheduler keeps in the kstack_top of this CPU (percpu.h). A task that is preempted
+ * in the middle of a system call finds its own frame intact when it runs again.
  *
  * The frame the entry builds is exactly the struct passed to the dispatcher,
  * so a handler sees the arguments as they were at the syscall instruction
@@ -56,35 +47,6 @@ struct syscall_regs {
     u64 rflags;  /* user RFLAGS, copied out of r11 */
     u64 rsp;     /* user RSP, saved by the entry before the kernel stack */
 };
-
-/* ------------------------------------------------------- per-CPU state ------ */
-
-/*
- * The entry path needs two values reachable in a handful of instructions from
- * ring 3, where a call to find them would be both a latency and a nesting
- * hazard. The structure is sized to a cache line and to a power of two so the
- * entry code can index it with a shift.
- *
- * syscall_entry.S addresses this array as `syscall_cpus + cpu_id * 64` and
- * hardcodes the field offsets below; the static assertion in syscall.c is what
- * keeps the two in agreement.
- */
-#define SYSCALL_CPU_SIZE   64
-#define SC_KSTACK_TOP      0    /* kernel stack top for this CPU's current task */
-#define SC_SYSCALL_RSP     8    /* user RSP saved across the entry */
-#define SC_RET_TO_USER     16   /* non-zero: this frame may sysretq */
-
-struct syscall_cpu {
-    u64 kstack_top;
-    u64 user_rsp;
-    u64 ret_to_user;
-    u64 pad[5];
-};
-
-STATIC_ASSERT(sizeof(struct syscall_cpu) == SYSCALL_CPU_SIZE,
-          "syscall_entry.S indexes this array with a shift");
-
-extern struct syscall_cpu syscall_cpus[MAX_CPUS];
 
 /* The SYSCALL entry point, in syscall_entry.S. Named here because LSTAR is
  * loaded with its address and the two must not drift. */

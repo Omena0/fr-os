@@ -85,18 +85,23 @@ Two more rules, both properties of the encoding rather than of the source, and b
 
 `gdt_flush` reloads GS with a selector (`interrupt_entry.S:222`). That is not optional: a MOV to a segment **selector** is the only thing that refreshes a segment register's cached descriptor after `LGDT`, and it is exactly what makes the reload real rather than decorative. It also has a side effect that nothing in the source mentions and nothing in the sequence undoes — **loading a selector replaces the hidden base with the one from the descriptor**, which for a flat segment is zero.
 
-For FS and GS that hidden base is not a limit or an access byte, it is the per-CPU pointer: the whole `this_cpu()` mechanism is a GS-relative access through `IA32_GS_BASE`. So the reload that makes the segment registers correct throws the per-CPU area away at the same moment, and the next `this_cpu()` dereferences address 0. Measured: every subsystem logged through `cpuid`, `vmm`, `pmm`, `idt` and `pit`, and then `gdt_reload()`'s **own** `klog()` faulted at `this_cpu()->cpu_id` with CR2 = 0, one call after `gdt_flush()`.
+For GS that base is how the kernel finds the data of its CPU, so `gdt_reload()` calls `percpu_install_gs_base(cpu)` right after `gdt_flush()`. The number of the CPU is an argument, because `this_cpu()` does not work at that moment.
 
-Deleting `mov %ax, %gs` also makes it boot, and **is not a fix**: it leaves GS on a descriptor from the loader's table, which is the condition the reload exists to prevent. The correct sequence is reload-then-reinstall, and the reinstall lives in C where the CPU number is known:
+## Data of Each CPU, and `SWAPGS`
 
-```c
-gdt_flush((uint64_t)&gdtr, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR);
-percpu_install_gs_base(cpu);          /* gdt.c:199 — the base the reload destroyed */
-tss_flush(TSS_SELECTOR);
-klog(KLOG_INFO, "gdt: cpu %u, …");    /* the very next statement reads this_cpu() */
-```
+While the kernel runs, the base of GS is the address of `percpu_data[cpu]`, and `this_cpu()` reads it with one instruction (`src/kernel/include/percpu.h`). Programs can change this register: loading a selector into GS sets its base to zero. So each way from ring 3 into the kernel starts with `SWAPGS`, and each way back ends with it:
 
-`percpu_install_gs_base()` (`percpu.c:111`) **takes the CPU number as an argument** rather than calling `this_cpu()` to discover it, for a reason that is easy to get backwards: `this_cpu()` is precisely what has just been broken, so reading the CPU id here would fault on the line written to repair the fault. It is a separate function from `percpu_setup()` for the same reason — a *correct* segment reload destroys the base, and a boot-time setup function cannot be the thing that puts it back after every reload.
+| | `IA32_GS_BASE` | `IA32_KERNEL_GS_BASE` |
+|---|---|---|
+| In the kernel | `&percpu_data[cpu]` | that of the program |
+| In a program | its own | `&percpu_data[cpu]` |
+
+- System calls always come from ring 3. Interrupts and exceptions look at the saved CS.
+- Interrupts are off between the last `SWAPGS` and ring 3.
+- An NMI, a double fault and a machine check can come at any instruction, so `interrupt_paranoid` looks at the base itself: that of the kernel is in the upper half.
+- `CR4.FSGSBASE` is clear, so `WRGSBASE` in a program is `SIGILL`. Otherwise programs could choose the address, and the kernel would have to save both bases for each thread. `arch_prctl` sets that of FS, and refuses to set that of GS.
+
+The suite `Thread-Local Storage` tests that a program with another GS does no harm.
 
 ## Task State Segment (TSS)
 
@@ -220,25 +225,7 @@ Page table entries carry a `U/S` (User/Supervisor) bit:
 
 **Neither SMAP nor SMEP is enabled.** Both bits are defined
 (`CR4_SMEP`, `CR4_SMAP` in `src/kernel/include/cpu_features.h`) and neither is
-ever written to CR4. Until they are, a ring-3 process can read and write the
-kernel's per-CPU area: `MSR_GS_BASE` is programmed to `&percpu_data[cpu]`, a
-`GS`-relative access resolves through that MSR regardless of CPL, and both the
-kernel GS-base MSRs are set to the same value, which makes the syscall path's
-`swapgs` a no-op. So `movq %gs:0x0, %rax; movq 0x10(%rax), %rbx` in ring 3 reads
-`percpu_data[cpu].current` and writes it. This is a direct ring-3 → ring-0
-kernel-pointer-write primitive. See finding #61.
-
-Nothing on the boot path reports the hole, and a boot log is not where to look
-for it. The kernel's own per-CPU self-check (`gs_base_install()`,
-`percpu.c:69-91`) proves the base through three independent routes — the MSR,
-`this_cpu()`, and a `GS`-relative load — and on a correct boot **all three
-pass and it prints nothing**. It used to log `percpu: gs base verification failed`
-and carry on, which is why the message appears in older logs; it now treats a
-failed check as fatal (`percpu.c:143`), because the old behaviour left `online`
-false and `num_cpus` at 0 with no base installed, and every `this_cpu()` caller
-went on reading and writing whatever happened to be mapped at the address it
-returned. That is the quietest shape of failure there is, and none of it says
-anything about SMAP.
+ever written to CR4.
 
 ## Related Documents
 

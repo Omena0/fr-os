@@ -87,8 +87,8 @@ The `rip` of the new thread is the top of its kernel stack — either a return a
 
 On entry from userspace (syscall or interrupt):
 
-- `SYSCALL` instruction saves user `rip`, `rflags`, `rsp` into kernel-controlled MSRs (`LSTAR`, `STAR`, `SFMASK`).
-- Kernel stack is loaded from the TSS `RSP0` field.
+- `SYSCALL` puts the user `rip` in `rcx` and `rflags` in `r11`, and does not change `rsp`. After `SWAPGS`, the entry code loads `kstack_top` from the data of this CPU.
+- An interrupt makes the CPU load the kernel stack from the TSS `RSP0` field. The scheduler keeps both the same.
 - User context is pushed onto the kernel stack.
 
 On return to userspace (`SYSRET` or `IRETQ`):

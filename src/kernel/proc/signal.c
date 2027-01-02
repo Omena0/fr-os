@@ -12,6 +12,7 @@
  */
 #include <types.h>
 #include <klog.h>
+#include <mm.h>
 #include <kstring.h>
 #include <task.h>
 #include <sched.h>
@@ -22,10 +23,6 @@
 #include <waitqueue.h>
 #include <uapi/errno.h>
 #include <uapi/signal.h>
-
-/* The user half of the address space ends here; a handler address at or
- * above it could never be entered from ring 3. */
-#define USER_ADDR_LIMIT 0x0000800000000000ULL
 
 /* Signals that stop the process by default. */
 #define SIG_STOP_MASK (SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) | \
@@ -1038,7 +1035,7 @@ long sys_rt_sigreturn(struct syscall_regs *regs)
         return -ESRCH;
     if (copy_from_user(&s, regs->rsp, sizeof(s)) < 0)
         sig_terminate(SIGSEGV);
-    if (s.rip >= USER_ADDR_LIMIT || s.rsp >= USER_ADDR_LIMIT)
+    if (s.rip >= USER_ADDRESS_MAX || s.rsp >= USER_ADDRESS_MAX)
         sig_terminate(SIGSEGV);
 
     regs->rdi = s.rdi;
@@ -1101,8 +1098,8 @@ long sys_sigaltstack(const struct sigaltstack *user_ss,
         return -EPERM;
     if (!nss.ss_sp || nss.ss_size < MINSIGSTKSZ)
         return -EINVAL;
-    if ((uintptr_t)nss.ss_sp > USER_ADDR_LIMIT ||
-        nss.ss_size > USER_ADDR_LIMIT - (uintptr_t)nss.ss_sp)
+    if ((uintptr_t)nss.ss_sp > USER_ADDRESS_MAX ||
+        nss.ss_size > USER_ADDRESS_MAX - (uintptr_t)nss.ss_sp)
         return -EINVAL;
 
     t->ss_sp = (u64)(uintptr_t)nss.ss_sp;
@@ -1297,7 +1294,7 @@ long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize)
     if (act) {
         if (copy_from_user(&ka, act, sizeof(ka)) < 0)
             return -EFAULT;
-        if (ka.sa_handler > SIGACT_IGN && ka.sa_handler >= USER_ADDR_LIMIT)
+        if (ka.sa_handler > SIGACT_IGN && ka.sa_handler >= USER_ADDRESS_MAX)
             return -EINVAL;
     }
     if (oact) {

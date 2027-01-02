@@ -160,24 +160,7 @@ stage2_enter_long_mode:
 
     movl    %cr4, %eax
     orl    $0x00000200, %eax    /* set CR4.OSFXSR */
-    orl    $0x00010000, %eax    /* set CR4.FSGSBASE */
     movl    %eax, %cr4
-
-    /*
-     * CR4.FSGSBASE is set here rather than by the kernel because this is where
-     * the rest of the CPU state the kernel depends on is established -- PAE,
-     * OSFXSR, OSXSAVE, EFER and XCR0 are all handled above or nearby. The
-     * kernel's first instruction asserts the bit and refuses to continue
-     * without it, which is the right division: a control register it depends
-     * on belongs to the handoff contract, not to code that mutates it behind
-     * the loader's back.
-     *
-     * The kernel needs it because WRGSBASE is the only way to install a
-     * *visible* GS base from ring 0. WRMSR to IA32_GS_BASE updates the hidden
-     * base only, so the per-CPU pointer written that way is not the one
-     * GS-relative addressing uses, and on this machine it also raises #GP
-     * under KVM. kmain.S asserts the bit and then issues WRGSBASE.
-     */
 
     /*
      * Enable the AVX state, which is a separate thing from SSE.

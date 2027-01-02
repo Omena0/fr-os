@@ -26,6 +26,11 @@
 
 #include <gdt.h>
 
+/* The CPL is in the low bits of CS. */
+#define FROM_USER        3
+
+#define MSR_GS_BASE        0xC0000101
+
     .section .text
 
 /*
@@ -40,7 +45,11 @@
     pushq    $0
     .endif
     pushq    $\vec
+    .if \vec == 2 || \vec == 8 || \vec == 18
+    jmp    interrupt_paranoid
+    .else
     jmp    interrupt_common
+    .endif
     .pushsection .rodata
     .quad    .Lstub_\vec
     .popsection
@@ -107,20 +116,59 @@ interrupt_stubs:
     .noaltmacro
 
 /*
- * The one body, shared by all 64 stubs.
+ * The body of all stubs but three. It builds struct interrupt_frame, whose offsets are at the
+ * end of this file.
  *
- * The frame this builds is described by struct interrupt_frame in
- * interrupt.h, and interrupt_entry.S asserts the offsets at the bottom of this
- * file so the two cannot drift.
+ * In ring 3 the base of GS is that of the program (percpu.h). The handler can sleep and another
+ * task can run meanwhile, but the base is that of the kernel whenever the kernel runs. So what
+ * counts on both ways is only what was interrupted.
  */
 interrupt_common:
-    save_regs
+    testb    $FROM_USER, (FRAME_CS - FRAME_VECTOR)(%rsp)
+    jz    1f
+    swapgs
+1:    save_regs
     movq    %rsp, %rdi            /* struct interrupt_frame * */
     call    interrupt_dispatch
     movq    %rsp, %rdi            /* exit path: apply a signal redirect */
     call    signal_apply_resume
+    cli                    /* an interrupt after SWAPGS would find the wrong base */
     restore_regs
     addq    $16, %rsp            /* vector and the error-code slot */
+    testb    $FROM_USER, (FRAME_CS - FRAME_RIP)(%rsp)
+    jz    1f
+    swapgs
+1:    iretq
+
+/*
+ * An NMI, a double fault and a machine check can come while the kernel has the base of the
+ * program: before the first instruction of a system call, and after the last SWAPGS on the way
+ * out. CS does not tell, but the base itself does, because that of the kernel is an address in
+ * the upper half, and a program cannot have one there. %rbx remembers whether to exchange it
+ * again. No signals are delivered here: an interrupted program gets them from the next interrupt.
+ */
+interrupt_paranoid:
+    save_regs
+    movq    %rsp, %rdi
+    pushq    %rbx
+    subq    $8, %rsp            /* for the alignment of the stack */
+    xorl    %ebx, %ebx
+    movl    $MSR_GS_BASE, %ecx
+    rdmsr
+    testl    %edx, %edx
+    js    1f
+    swapgs
+    incl    %ebx
+1:    cld
+    call    interrupt_dispatch
+    cli
+    testl    %ebx, %ebx
+    jz    1f
+    swapgs
+1:    addq    $8, %rsp
+    popq    %rbx
+    restore_regs
+    addq    $16, %rsp
     iretq
 
 /*
@@ -303,6 +351,8 @@ ret_to_user:
     xorl    %r8d, %r8d
     xorl    %r9d, %r9d
     xorl    %r10d, %r10d
+    cli                    /* see interrupt_common */
+    swapgs
     /*
      * Past this point the CPU is about to run on memory the process owns.
      * Nothing may fault between here and the iretq, so anything that can be
@@ -371,6 +421,8 @@ ret_to_user_regs:
      * already the parent's, matching what the normal syscall return would
      * have restored. */
     xorl    %eax, %eax
+    cli                    /* see interrupt_common */
+    swapgs
     iretq
     .size    ret_to_user_regs, . - ret_to_user_regs
 

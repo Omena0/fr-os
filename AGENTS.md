@@ -328,8 +328,8 @@ offsets, not all of them.
 - The syscall return path reads the user RSP from the struct, and RIP and RFLAGS
   from stack copies. `ret_to_user` does not restore callee-saved registers, so a
   forked child that resumes compiled C code there gets kernel residue.
-- Each process gets a per-CPU slot through `RDMSR` of the hidden GS base. Do not
-  use `SWAPGS` without establishing the invariant first.
+- In the kernel the base of GS is `&percpu_data[cpu]`, and in ring 3 that of the program. Every
+  entry from and return to ring 3 needs its `SWAPGS`, with interrupts off (`percpu.h`).
 
 ## Current gaps (verified on this tree)
 

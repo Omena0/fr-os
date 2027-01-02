@@ -47,7 +47,7 @@ the allocator.
 Virtual Address Range                          Usage
 ────────────────────────────────────────────   ─────────────────────────────
 0x0000_0000_0000_0000                         NULL guard page (unmapped)
-0x0000_0000_0001_0000 – 0x0000_7FFF_FFFF_FFFF   User address space (128 TB)
+0x0000_0000_0001_0000 – 0x0000_7FFF_FFFF_EFFF   User address space (128 TB)
   0x0000_0000_0001_0000                       ELF load base (load_bias = 0)
   0x0000_1000_0000_0000                       Heap without a program (BRK_BASE)
   0x0000_2000_0000_0000                       mmap from here (MMAP_BASE)
@@ -62,7 +62,7 @@ Virtual Address Range                          Usage
   0xFFFFFFFF_801C_8000                       Kernel stack top (32 KiB)
 ```
 
-The user half ends at `USER_ADDRESS_MAX` (`0x0000800000000000`). The stack has the top
+The user half ends at `USER_ADDRESS_MAX` (`0x00007FFFFFFFF000`: the last page is left out, because a system call at its end would return to an address that is not canonical). The stack has the top
 8 MiB of it. The loader puts the heap behind the program. `mmap` looks for a free range
 from `MMAP_BASE` up to the stack, and uses the gaps that `munmap` leaves. See
 [virtual-memory.md](../memory/virtual-memory.md).

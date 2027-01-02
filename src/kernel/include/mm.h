@@ -11,8 +11,9 @@
 
 struct file;
 
-/* The user half. No address from here on can belong to a process. */
-#define USER_ADDRESS_MAX 0x0000800000000000ULL
+/* The end of the user half without its last page: a system call at the end of that would return
+ * to an address that is not canonical, for which Intel CPUs fault in the kernel. */
+#define USER_ADDRESS_MAX 0x00007ffffffff000ULL
 
 /* vma.prot: what is allowed. The first three are the PROT_* of mmap(2). */
 #define VM_READ    0x1u

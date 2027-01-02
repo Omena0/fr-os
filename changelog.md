@@ -83,6 +83,8 @@
 - Added `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. A pipe can be opened through them.
 - `setrlimit` with `RLIMIT_NOFILE` limits how many files a process has open.
 - Added `od` and `expr`, `cat -v`, `-e` and `-t`, and `/etc/termcap`, which describes the console to programs that ask for it.
+- Fixed a hole: a program could stop the whole system, and perhaps take it over, by changing the register GS. `WRGSBASE` and `WRFSBASE` are `SIGILL` now.
+- System calls take a third of the time.
 
 ## 0D
 
