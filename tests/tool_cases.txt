@@ -133,3 +133,15 @@ expr 1 /  0; echo $?; expr a + 1; echo $?; expr 1 +; echo $?; expr \( 1; echo $?
 printf 'hello\nw\0\377\001 orld and more than one line of text\n' >f; od f; od -c f; od -a f; od -b f; od -x f; od -An -tx1 f; od -tx1z -td2 -c f; od -Ax -tu4 f; od -Ad -tx8 -to4 f; od -j 3 -N 7 -c f; od -w8 -tx1 f; od -tdCxSuLz f; od f f | tail -n 2; od -N0 f; od -An -c </dev/null
 
 head -c 100 /dev/zero >f; od f; od -v -tx1 f; od -c nothing; echo $?; od -N 3 -tx4 f; od -j 200 f; echo $?
+
+printf 'a\nb\nc\n' >a; printf 'a\nx\nc\nd' >b; diff a b; echo $?; diff b a; diff a a; echo $?; diff -s a a; diff -q a b; diff --label x --label y -u a b; diff -c --label x --label y a b; diff -U0 --label x --label y a b; diff - a <b
+
+seq 40 >a; sed 's/^7$/seven/;s/^14$/new\n14/;15d;/^3[0-9]$/d' a >b; diff a b; diff -u --label a --label b a b; diff -U1 --label a --label b b a; diff -C 2 --label a --label b a b; diff -u --label a --label b --color=always a b; diff --color=always a b; seq 41 | diff -u --label a --label b a -
+
+printf 'One  two\n\nx\ny \nz\n# 1\n' >a; printf 'one two\nx\n\n\ny\nz\n# 2\n' >b; diff a b; diff -i a b; diff -b a b; diff -w a b; diff -iwB a b; diff -iwB -I '^#' a b; echo $?; diff -B -u --label a --label b a b; printf 'a\r\n' >c; printf 'a\n' >d; diff --strip-trailing-cr c d; echo $?
+
+printf 'int f(void)\n{\n1\n2\n3\n4\n5\n6\n}\n' >a; sed 's/5/five/' a >b; diff -up --label a --label b a b; diff -cp --label a --label b a b; printf 'a\0b' >c; printf 'a\0c' >d; diff c d; echo $?; diff -a c d; echo $?
+
+mkdir -p p/s q/s p/new q/t; echo 1 >p/s/f; echo 2 >q/s/f; echo o >p/only; echo t >p/t; echo s >p/same; echo s >q/same; echo k >p/new/k; diff p q; echo $?; diff -r p q; diff -rq p q; diff -rs p q; diff -r -x s -x 'o*' p q; diff p/s/f q/s; diff p/s q/s/f; diff -r p p; echo $?; diff -rN p/new q/new; echo $?
+
+echo a >a; diff a nope; echo $?; diff nope nope2; echo $?; diff -N nope nope2; echo $?; diff a; echo $?; diff --nope a a; echo $?; diff a b c; echo $?; mkdir d; diff - d <a; echo $?

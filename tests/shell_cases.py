@@ -31,7 +31,7 @@ CASE_TIMEOUT = 20
 # They need Fr OS itself. All other programs are compared, so that none is forgotten: one that is
 # not built here would be that of this machine, which is always right.
 NOT_ON_HOST = ("beep", "dmesg", "insmod", "poweroff", "rmmod", "showkey")
-TOOL_LIBRARIES = ("files", "util", "mode", "owner", "when")
+TOOL_LIBRARIES = ("compare", "diff_output", "files", "util", "mode", "owner", "when")
 
 # Keyboard repeat is the only thing in the shell that no other system has.
 KBD_H = """#define KBD_TYPEMATIC_DEFAULT 0

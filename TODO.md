@@ -24,7 +24,6 @@ In this order, except that the programs can be improved at any time.
   - [x] Programs for files and text
   - [ ] New ones
     - [ ] `less`
-    - [ ] `diff`
 
 ## P2: For more complex programs
 
