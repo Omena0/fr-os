@@ -48,23 +48,15 @@
 
 /* ------------------------------------------------------------- IST --------- */
 
-/* IST indices, matching the CPU's IST1..IST7. Zero means "no dedicated stack",
- * which is the normal case: the CPU then uses TSS.RSP0 for a privilege change,
- * or leaves the interrupted stack alone if there is none. */
-#define IST_NONE         0
-#define IST_DOUBLE_FAULT 1
-#define IST_NMI          2
+/* Which stack of its own a gate gets, from the TSS (gdt.c). Without one, the processor stays on
+ * the stack of the kernel, or goes to the one of the task when it was in a program. */
+#define IST_NONE          0
+#define IST_DOUBLE_FAULT  1
+#define IST_NMI           2
+#define IST_MACHINE_CHECK 3
+#define IST_COUNT         3
 
-/*
- * IST stacks are not installed yet — see the comment on gdt_set_ist_stack() in
- * gdt.c. The 32-bit IST field cannot address a page the high-half kernel can
- * reach, so it needs a fixed low mapping that the VMM does not expose yet.
- *
- * idt.c asks this before putting an IST index in a gate. A gate that claims an
- * IST slot with a null pointer behind it does not fall back to the normal
- * stack; it takes a #PF on entry, which is worse than having no IST.
- */
-void gdt_set_ist_stack(uint8_t ist, void *stack_top);
+/* Whether the stack is there. A gate must not ask for one before that. */
 bool gdt_have_ist(uint8_t ist);
 
 /* ------------------------------------------------- interrupt frame -------- */
@@ -178,7 +170,7 @@ static inline bool frame_from_user(const struct interrupt_frame *f)
 }
 
 /* The rbp of the interrupted code, which is not in the frame: interrupt_dispatch(), which
- * was called right below it, has pushed it first of all. */
+ * was called right below it, has pushed it first of all, or else interrupt_paranoid. */
 static inline uint64_t frame_interrupted_rbp(const struct interrupt_frame *f)
 {
     return ((const uint64_t *)f)[-2];
@@ -203,31 +195,5 @@ void interrupt_dispatch(struct interrupt_frame *frame);
 
 /* Call sched_tick() when the outermost interrupt is over. */
 void idt_request_reschedule(void);
-
-/* ---------------------------------------------------------- signal hook ---- */
-
-/*
- * Deliver a signal to the task described by `frame`. See "Exception Handling"
- * in docs/src/kernel/interrupt-handling.md.
- *
- * Weak: the signal subsystem is specified but not yet implemented, and the
- * kernel has to link without it. Until it exists the exception layer falls back
- * to terminating the task. When it is implemented this call site picks it up
- * with no change, which is the whole point of routing through one function.
- */
-void process_deliver_signal(int signo, struct interrupt_frame *frame)
-    __attribute__((weak));
-
-/*
- * Terminate the task described by `frame`. Used for exceptions that are fatal to
- * the process when no signal machinery exists to report them more gracefully. `error` is
- * what mm_handle_fault() returned for a page fault, and 0 for the others.
- *
- * Also weak, for the same reason. If neither hook is present the exception layer
- * panics rather than continuing; see "Exception Handling" in
- * docs/src/kernel/interrupt-handling.md.
- */
-void process_terminate_from_fault(struct interrupt_frame *frame, long error)
-    __attribute__((weak));
 
 #endif /* INTERRUPT_H */

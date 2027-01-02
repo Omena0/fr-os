@@ -91,6 +91,9 @@
 - Added `diff`, for files and directories, with the unified and the context format.
 - The screen has an alternate one for full-screen programs, so that the text from before comes back when they end.
 - Added `less`, with search, filters, marks, line numbers, colours and following a file.
+- Fixed: programs could use the I/O ports of some hardware, such as the disk and the keyboard controller, and could stop the whole system with the trap flag. Neither needed to be root.
+- A kernel whose stack is full says so, and does not just reset the machine.
+- `int3` is `SIGTRAP`, as debuggers expect, and not `SIGSEGV`. There is one message for a program that ends because of an exception, and none if it handles the signal.
 
 ## 0D
 

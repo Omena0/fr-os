@@ -29,40 +29,22 @@ KLOG_SUBSYSTEM("idt");
 
 /* ------------------------------------------------- IDT entry encoding ----- */
 
-/*
- * A 64-bit IDT gate is a 16-byte descriptor whose offset is a full 64 bits, so
- * unlike a TSS it does not have to be split across two slots.
- *
- *   0-1   offset[15:0]
- *   2-3   segment selector (always the kernel code segment; long mode has no
- *         far call so the CPU ignores it, but it must be presentable)
- *   4     IST index in the low three bits, DPL in the next two
- *   5     type and P
- *   6-7   offset[31:16]
- *   8-15  offset[63:32]
- */
 struct idt_entry {
-    uint16_t offset_low;
-    uint16_t selector;
-    uint8_t ist_dpl;
-    uint8_t type_attr;
-    uint16_t offset_mid;
-    uint32_t offset_high;
-    uint32_t reserved;
+    u16 offset_low;
+    u16 selector;
+    u8 ist;                     /* which stack of the TSS, or 0 */
+    u8 type;                    /* and in bits 5 and 6 the ring that may use INT for it */
+    u16 offset_mid;
+    u32 offset_high;
+    u32 reserved;
 } __attribute__((packed));
 
-/* 0x8E: present, DPL 0, type 0b01110 — a 64-bit interrupt gate.
- *
- * In long mode the type field has exactly two valid values, 0x0E and 0x0F.
- * 0x0E is an interrupt gate (clears IF on entry), 0x0F is a trap gate (leaves
- * IF set). Every handler here wants IF clear, so this must be 0x8E: with a
- * trap gate a 100 Hz PIT line re-enters the dispatch path while the previous
- * handler is still running, against a PIC line that has not been acknowledged.
- *
- * The size of a gate is the width of the IDT entry, not a field: this
- * struct idt_entry is already the 16-byte form, so it was always 64-bit gates.
- */
-#define IDT_TYPE_INTERRUPT_GATE  0x8E
+_Static_assert(sizeof(struct idt_entry) == 16, "a gate of long mode has 16 bytes");
+
+/* Present, and turns interrupts off. 0x8F would leave them on, and a handler could be interrupted
+ * before the one it has is acknowledged. */
+#define IDT_INTERRUPT_GATE 0x8E
+#define IDT_RING(ring)     ((ring) << 5)
 
 static struct idt_entry idt[IDT_ENTRIES] __attribute__((aligned(16)));
 static struct {
@@ -79,27 +61,28 @@ static volatile u32 need_resched[MAX_CPUS];
 /* ------------------------------------------------- IDT construction ------- */
 
 static void idt_set_gate(uint8_t vector, void (*handler)(void), uint8_t ist,
-             uint8_t dpl)
+             uint8_t ring)
 {
     struct idt_entry *e = &idt[vector];
     uint64_t addr = (uint64_t)handler;
 
     e->offset_low  = (uint16_t)(addr & 0xFFFF);
     e->selector    = KERNEL_CODE_SELECTOR;
-    e->ist_dpl     = (uint8_t)((ist & 0x7) | ((dpl & 0x3) << 5));
-    e->type_attr   = IDT_TYPE_INTERRUPT_GATE;
+    e->ist         = ist;
+    e->type        = (u8)(IDT_INTERRUPT_GATE | IDT_RING(ring));
     e->offset_mid  = (uint16_t)((addr >> 16) & 0xFFFF);
     e->offset_high = (uint32_t)(addr >> 32);
     e->reserved    = 0;
 }
 
-/* A double fault comes when the stack is not usable any more, and an NMI at any time. */
+/* See ist_stacks in gdt.c. */
 static u8 stack_of(unsigned vector)
 {
     u8 ist = vector == VECTOR_DOUBLE_FAULT ? IST_DOUBLE_FAULT
-             : vector == VECTOR_NMI ? IST_NMI : IST_NONE;
+             : vector == VECTOR_NMI ? IST_NMI
+             : vector == VECTOR_MACHINE_CHECK ? IST_MACHINE_CHECK : IST_NONE;
 
-    return ist && gdt_have_ist(ist) ? ist : IST_NONE;
+    return gdt_have_ist(ist) ? ist : IST_NONE;
 }
 
 void idt_init(void)
@@ -157,150 +140,84 @@ static const char *exception_name(uint64_t vector)
                        : "unnamed vector";
 }
 
-/*
- * One reporting path for every exception. The vector, the faulting RIP, the
- * ring, and the error code identify nearly every exception, and a single fixed
- * format means the line is recognisable in a serial log with no debugger
- * attached — which is the only place it will usually be read.
- */
-static void report_exception(struct interrupt_frame *f, const char *action)
+/* An exception in a program becomes a signal. `address` is the one that a page fault was about. */
+static void blame_program(const struct interrupt_frame *f, u64 address, long error)
 {
-    const struct task *t = this_cpu()->current;
+    struct task *t = current_task();
+    int sig;
 
-    kprintf("#EXC %s, rpl=%lu, in %s (pid %u) at 0x%lx, rsp 0x%lx",
-            exception_name(f->vector), (unsigned long)(f->cs & 3),
-            t ? t->comm : "?", t ? t->pid : 0, (unsigned long)f->rip,
-            (unsigned long)frame_user_rsp(f));
-    if (f->vector == VECTOR_PAGE_FAULT)
-        kprintf(": %s of 0x%lx", f->error_code & 16 ? "execution" :
-                f->error_code & 2 ? "write" : "read", (unsigned long)read_cr2());
-    kprintf(" -> %s\n", action);
+    switch (f->vector) {
+    case VECTOR_DIVIDE_ERROR:
+    case VECTOR_FP_ERROR:
+    case VECTOR_SIMD_FP_ERROR:
+        sig = SIGFPE;
+        break;
+    case VECTOR_INVALID_OPCODE:
+        sig = SIGILL;
+        break;
+    case VECTOR_DEBUG:
+    case VECTOR_BREAKPOINT:
+        sig = SIGTRAP;
+        break;
+    default:
+        /* A mapping that is fine, of a file that has no such page or cannot be read, is SIGBUS. */
+        sig = error == -ENXIO || error == -EIO || error == -ENOSPC ? SIGBUS : SIGSEGV;
+        break;
+    }
+    if (signal_ends_process(t, sig)) {
+        char access[48] = "";
+
+        if (f->vector == VECTOR_PAGE_FAULT)
+            ksnprintf(access, sizeof(access), ", %s of %#lx",
+                      f->error_code & PF_FETCH ? "execution" :
+                      f->error_code & PF_WRITE ? "write" : "read", (unsigned long)address);
+        klog(KLOG_WARN, "#EXC %s in %s (pid %u) at %#lx%s: signal %d",
+             exception_name(f->vector), t->comm, t->pid, (unsigned long)f->rip, access, sig);
+    }
+    signal_send(t, sig);
+}
+
+/* The access that led to a double fault was to the page below the stack, where nothing is. */
+static bool stack_is_full(void)
+{
+    const struct task *t = current_task();
+    u64 stack = t ? (u64)(uintptr_t)t->kernel_stack : 0, address = read_cr2();
+
+    return stack && address < stack && address >= stack - PAGE_SIZE;
 }
 
 /*
- * Terminate the current process from exception context, balancing the
- * preemption depth. interrupt_dispatch() raises preempt_count before it calls
- * this handler and only lowers it if the handler returns. A task kill switches
- * this CPU to the idle task and never returns, so the depth must be dropped
- * here — otherwise the idle task inherits a phantom preemption and this CPU can
- * never be rescheduled again.
+ * An exception in a program is its own problem, and never one of the kernel. In the kernel it is a
+ * bug, and nothing is certain any more, so that is the end.
  */
-static void terminate_current_user(struct interrupt_frame *f, long error)
+static void exception_handler(struct interrupt_frame *f)
 {
-    struct percpu_data *cpu_data = this_cpu();
+    /* These three do not come from what a program does. */
+    bool is_hardware = f->vector == VECTOR_NMI || f->vector == VECTOR_DOUBLE_FAULT ||
+                       f->vector == VECTOR_MACHINE_CHECK;
 
-    if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) > 0)
-        __atomic_sub_fetch(&cpu_data->preempt_count, 1, __ATOMIC_RELEASE);
-    process_terminate_from_fault(f, error);
-    __atomic_add_fetch(&cpu_data->preempt_count, 1, __ATOMIC_ACQ_REL);
-}
+    if (frame_from_user(f) && !is_hardware) {
+        u64 address = read_cr2();
+        long error = 0;
 
-/*
- * The generic exception handler, installed on all 32 vectors so none can reach
- * an empty gate. The decision it makes is: is this the process's problem or the
- * kernel's?
- *
- * A ring-3 exception is the process's, and the kernel survives it. A ring-0
- * exception is a kernel bug, and there is no safe way to continue — the state
- * that would let the kernel keep running is the state that just proved wrong.
- * Guessing wrong in the ring-0 case means running on corrupted state; guessing
- * wrong in the ring-3 case means killing a process that did nothing.
- */
-static void exception_handler(struct interrupt_frame *f){
-    bool from_user = frame_from_user(f);
-
-    /*
-     * #PF first, and before the ring check: it is the one exception that is
-     * usually not a fault at all. Demand paging and stack growth both land
-     * here, and the VMM owns the decision about whether the access was
-     * legitimate, because only it can tell a mapping from a bug. The kernel
-     * never uses the addresses of a process itself (mm/user.c), so a fault
-     * in ring 0 is always a bug.
-     */
-    if (f->vector == VECTOR_PAGE_FAULT) {
-        /* CR2, not RIP: CR2 holds the address that was being accessed,
-         * which is what the VMM has to look up. */
-        long r = from_user ? mm_handle_fault(current_mm(), read_cr2(), f->error_code)
-                           : -EFAULT;
-        if (r == 0)
-            return;
-        /*
-         * The VMM refused the access. When the fault came from ring 3 that is
-         * the process's address-space bug (an unmapped access, a write to a
-         * read-only VMA, a reserved-bit PTE it walked into): it must kill the
-         * process, not the kernel. Only a ring-0 #PF that the VMM cannot
-         * satisfy is a kernel bug worth panicking on.
-         */
-        if (from_user && process_terminate_from_fault) {
-            report_exception(f, "unrecoverable page fault; raising its fatal signal");
-            terminate_current_user(f, r);
-            return;
-        }
-        goto fatal;
-    }
-
-    /* SIGFPE, SIGILL and SIGTRAP describe a process's own execution and have
-     * no meaning in the kernel, so they are only ever raised against one. */
-    if (from_user && (f->vector == VECTOR_DIVIDE_ERROR ||
-              f->vector == VECTOR_INVALID_OPCODE ||
-              f->vector == VECTOR_BREAKPOINT)) {
-        int signo = f->vector == VECTOR_DIVIDE_ERROR  ? 8 /* SIGFPE */
-                : f->vector == VECTOR_BREAKPOINT ? 5 /* SIGTRAP */
-                                 : 4; /* SIGILL */
-
-        if (process_deliver_signal) {
-            report_exception(f, "delivering signal");
-            process_deliver_signal(signo, f);
-            return;
-        }
-        /* Without signal delivery the only correct action is to stop the
-         * process: resuming it would re-execute the faulting
-         * instruction and take the same exception forever. */
-        if (process_terminate_from_fault) {
-            report_exception(f, "no signal subsystem; killing process");
-            terminate_current_user(f, 0);
-            return;
-        }
-        goto fatal;
-    }
-
-    /*
-     * A user process can legitimately take the exceptions that describe its
-     * own execution, and the segment/stack faults that mean it referenced
-     * something it was not allowed to. Anything outside that list arriving
-     * from ring 3 — an invalid TSS, a machine check, a double fault — is not
-     * something a ring-3 instruction can cause, so it is a kernel fault no
-     * matter which ring we were in when it landed.
-     */
-    if (from_user) {
-        switch (f->vector) {
-        case VECTOR_GENERAL_PROTECTION:
-        case VECTOR_INVALID_TSS:
-        case VECTOR_SEGMENT_NOT_PRESENT:
-        case VECTOR_STACK_FAULT:
-        case VECTOR_OVERFLOW:
-        case VECTOR_BOUND_RANGE:
-        case VECTOR_CONTROL_PROTECTION:
-        case VECTOR_SIMD_FP_ERROR:
-        case VECTOR_DEVICE_NOT_AVAILABLE:
-            if (process_terminate_from_fault) {
-                report_exception(f, "killing process");
-                terminate_current_user(f, 0);
+        if (f->vector == VECTOR_PAGE_FAULT) {
+            /* Most of these only mean that the page has to be there now. */
+            error = mm_handle_fault(current_mm(), address, f->error_code);
+            if (!error)
                 return;
-            }
-            goto fatal;
-        default:
-            break;
         }
+        blame_program(f, address, error);
+        return;
     }
 
-fatal:
     if (f->vector == VECTOR_PAGE_FAULT)
         panic_exception(f, frame_interrupted_rbp(f), "page fault: %s of 0x%016lx, which %s",
                         f->error_code & 16 ? "execution" : f->error_code & 2 ? "write"
                                                                              : "read",
                         (unsigned long)read_cr2(),
                         f->error_code & 1 ? "is not allowed" : "is not mapped");
+    if (f->vector == VECTOR_DOUBLE_FAULT && stack_is_full())
+        panic_exception(f, frame_interrupted_rbp(f), "the stack of the kernel is full");
     panic_exception(f, frame_interrupted_rbp(f), "%s (vector %lu, error 0x%lx) in ring %lu",
                     exception_name(f->vector), (unsigned long)f->vector,
                     (unsigned long)f->error_code, (unsigned long)(f->cs & 3));

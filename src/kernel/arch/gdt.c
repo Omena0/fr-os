@@ -33,56 +33,36 @@ struct gdtr {
 } __attribute__((packed));
 
 /*
- * The 64-bit TSS. Architectural offsets, 80 bytes.
- *
- * The layout is fixed by the processor, not by this file — the table in
- * docs/src/kernel/privilege-levels.md is the same one. interrupt_entry.S and
- * idt.c both depend on these offsets, so every field is asserted rather than
- * the total alone: a struct that is the right size with the fields in the
- * wrong places is exactly the failure these checks exist to catch.
- */
-/*
- * The 64-bit TSS, not a 32-bit one with wider fields.
- *
- * This was a 32-bit layout: 7 IST slots of 4 bytes each, giving an 80-byte
- * structure. In 64-bit mode the IST slots are 8 bytes each and the structure is
- * 104 bytes. The CPU does not accept the 32-bit shape -- `LTR` raises #GP with
- * the TSS selector in the error code -- and the register it was being loaded
- * into is the one that tells the CPU where RSP0 lives, so the whole
- * ring-0-entry mechanism is dead until this is right.
- *
- * The offsets are architectural, not ours to choose. They are asserted below
- * because the IDT stubs read RSP0 at TSS+4 and IST pointers at TSS+0x24.
+ * The task state segment of long mode: stacks for the processor to switch to, and which ports
+ * programs may use. The processor defines the layout.
  */
 struct tss {
-    uint32_t reserved0;   /* 0x00 */
-    uint64_t rsp0;        /* 0x04 — 64 bits in long mode, not 16 */
-    uint64_t rsp1;        /* 0x0C */
-    uint64_t rsp2;        /* 0x14 */
-    uint64_t reserved1;   /* 0x1C */
-    uint64_t ist[7];      /* 0x24 — EIGHT bytes each in 64-bit mode */
-    uint64_t reserved2;   /* 0x5C */
-    uint64_t iomap_base;  /* 0x64 */
+    u32 reserved0;
+    u64 rsp[3];                 /* for an interrupt in a less privileged ring. Only rsp[0] is used */
+    u64 reserved1;
+    u64 ist[7];                 /* for the gates that ask for one, whatever was interrupted */
+    u64 reserved2;
+    u16 reserved3;
+    u16 io_map;                 /* where a map of the ports starts. A 0 bit there allows one */
 } __attribute__((packed));
 
-_Static_assert(offsetof(struct tss, rsp0) == 4,
-           "the interrupt stubs and the IDT read RSP0 at TSS+4");
-_Static_assert(offsetof(struct tss, rsp1) == 0x0C, "bad rsp1 offset");
-_Static_assert(offsetof(struct tss, rsp2) == 0x14, "bad rsp2 offset");
-_Static_assert(offsetof(struct tss, ist) == 0x24, "bad IST offset");
-_Static_assert(sizeof(((struct tss *)0)->ist[0]) == 8,
-           "64-bit IST slots are 8 bytes, not 4");
-_Static_assert(offsetof(struct tss, iomap_base) == 0x64, "bad iomap offset");
-_Static_assert(sizeof(struct tss) == 108,
-           "a 64-bit TSS is 108 bytes through iomap_base, before any bitmap");
+_Static_assert(offsetof(struct tss, rsp) == 0x04, "RSP0 is at 4");
+_Static_assert(offsetof(struct tss, ist) == 0x24, "IST1 is at 0x24");
+_Static_assert(offsetof(struct tss, io_map) == 0x66, "the offset of the map is at 0x66");
+_Static_assert(sizeof(struct tss) == 0x68, "a TSS of long mode has 104 bytes");
+
+/* The boot CPU is the only one so far. Others will need tables of their own. */
+static uint64_t gdt[GDT_ENTRIES] __attribute__((aligned(16)));
+static struct tss tss __attribute__((aligned(16)));
 
 /*
- * Per the docs, each CPU has its own GDT and TSS. The boot CPU is the only one
- * that exists today, so there is exactly one of each. They are not static
- * because interrupt_entry.S and idt.c refer to the TSS by name.
+ * Stacks for what has to work when the stack of the kernel does not: a double fault, which is how
+ * a full one ends, and NMIs and machine checks, which can also come in the two instructions of a
+ * system call where the stack is still that of the program.
  */
-static uint64_t gdt[GDT_ENTRIES] __attribute__((aligned(16)));
-struct tss kernel_tss __attribute__((aligned(16)));
+#define IST_STACK_SIZE 8192
+
+static u8 ist_stacks[IST_COUNT][IST_STACK_SIZE] __attribute__((aligned(16)));
 
 /* ------------------------------------------------- assembly entry points -- */
 
@@ -106,39 +86,9 @@ static void gdt_set(unsigned index, uint64_t entry)
     gdt[index] = entry;
 }
 
-/* ------------------------------------------------- IST stacks ------------- */
-
-/*
- * IST stacks are not allocated here, and this is a real gap rather than an
- * oversight.
- *
- * The IST field is 32 bits. The kernel is linked at 0xFFFFFFFF80000000 and its
- * direct map is at 0xFFFF800000000000, so a page allocated by vmalloc() is not
- * representable in the field — truncating it would point the CPU at a low
- * address that is not mapped, and a double fault that lands there would fault
- * again with nowhere left to go.
- *
- * Getting it right needs a page mapped at a fixed low linear address, which
- * means reaching into the kernel page tables, and the VMM does not expose the
- * kernel PGD yet. Until it does, the IST pointers stay zero, which the CPU reads
- * as "no IST", and idt.c leaves the IST field of those gates at zero to match.
- * A gate claiming an IST index with a null pointer behind it would #PF on
- * entry, which is the one outcome worse than not having an IST at all.
- */
-void gdt_set_ist_stack(uint8_t ist, void *stack_top)
-{
-    ASSERT_MSG(ist >= 1 && ist <= 7, "gdt: IST index %u out of range", ist);
-    ASSERT_MSG(((uintptr_t)stack_top & 0xFFFFFFFF00000000ULL) == 0,
-           "gdt: IST stack %p does not fit the 32-bit IST field; it must "
-           "be mapped at a low linear address",
-           stack_top);
-
-    kernel_tss.ist[ist - 1] = (uint64_t)(uintptr_t)stack_top;
-}
-
 bool gdt_have_ist(uint8_t ist)
 {
-    return ist >= 1 && ist <= 7 && kernel_tss.ist[ist - 1] != 0;
+    return ist >= 1 && ist <= IST_COUNT && tss.ist[ist - 1] != 0;
 }
 
 /* ------------------------------------------------- public interface ------- */
@@ -160,21 +110,14 @@ void gdt_reload(uint32_t cpu)
     gdt_set(GDT_INDEX_UDATA,   GDT_LUSERDATA);
     gdt_set(GDT_INDEX_UCODE64, GDT_LUSER64);
 
-    /*
-     * Zeroed here rather than at compile time, because the TSS descriptor
-     * needs the TSS's own address, which is not a constant this file can
-     * compute. This also resets any IST pointer that gdt_set_ist_stack()
-     * installed, since the CPU is holding a reference to this struct.
-     */
-    memset(&kernel_tss, 0, sizeof(kernel_tss));
-    /* No I/O permission bitmap follows the structure, so every port access
-     * from ring 3 is denied. There is no bitmap to make exceptions in. */
-    kernel_tss.iomap_base = sizeof(kernel_tss);
+    memset(&tss, 0, sizeof(tss));
+    for (unsigned i = 0; i < IST_COUNT; i++)
+        tss.ist[i] = (u64)(uintptr_t)ist_stacks[i] + IST_STACK_SIZE;
+    /* The map would be behind the end of the segment, so programs cannot use any port. */
+    tss.io_map = sizeof(tss);
 
-    gdt_set(GDT_INDEX_TSS,
-        GDT_TSS_DESC64_LOW((uint64_t)&kernel_tss, sizeof(kernel_tss) - 1));
-    gdt_set(GDT_INDEX_TSS + 1,
-        GDT_TSS_DESC64_HIGH((uint64_t)&kernel_tss));
+    gdt_set(GDT_INDEX_TSS, GDT_TSS_DESC64_LOW((uint64_t)&tss, sizeof(tss) - 1));
+    gdt_set(GDT_INDEX_TSS + 1, GDT_TSS_DESC64_HIGH((uint64_t)&tss));
 
     struct gdtr gdtr = {
         .limit = sizeof(gdt) - 1,
@@ -205,19 +148,9 @@ void gdt_reload(uint32_t cpu)
          cpu, GDT_ENTRIES, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR,
          USER_CODE_SELECTOR, USER_DATA_SELECTOR, USER_CODE64_SELECTOR,
          TSS_SELECTOR);
-
-    if (!gdt_have_ist(IST_DOUBLE_FAULT) || !gdt_have_ist(IST_NMI))
-        klog(KLOG_WARN,
-             "IST1/IST2 have no stack; double fault and NMI will run "
-             "on the interrupted stack until a low fixed mapping exists");
 }
 
 void tss_set_kernel_stack(void *stack_top)
 {
-    /*
-     * The CPU reads RSP0 as a full 64 bits. Truncating it to 16, which the
-     * protected-mode layout would suggest, would produce a stack address in
-     * the low 64 KiB and fault on the first ring-3 interrupt.
-     */
-    kernel_tss.rsp0 = (uint64_t)stack_top;
+    tss.rsp[0] = (uint64_t)stack_top;
 }

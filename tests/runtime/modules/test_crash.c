@@ -9,7 +9,7 @@
 MODULE_DESCRIPTION("Stops the kernel");
 
 static char how[16];
-MODULE_PARAM(how, "read, call, user, write, panic or assert");
+MODULE_PARAM(how, "read, call, user, write, stack, panic or assert");
 
 static int *volatile nowhere = (int *)0x18;
 static void (*volatile no_code)(void);
@@ -40,6 +40,17 @@ static __attribute__((noinline)) int crash_write(void)
     return 1;
 }
 
+/* Calls itself until the stack is full. */
+static volatile bool forever = true;
+
+static __attribute__((noinline)) int crash_stack(volatile char *before)
+{
+    volatile char here[256];
+
+    here[0] = before ? before[0] : 1;
+    return forever ? crash_stack(here) + here[0] : 0;
+}
+
 static int crash_init(void)
 {
     if (!strcmp(how, "read"))
@@ -50,6 +61,8 @@ static int crash_init(void)
         return crash_user() + 1;
     if (!strcmp(how, "write"))
         return crash_write() + 1;
+    if (!strcmp(how, "stack"))
+        return crash_stack(NULL) + 1;
     if (!strcmp(how, "panic"))
         panic("the module wants it, %d", 42);
     ASSERT_MSG(strcmp(how, "assert"), "it was asked for");

@@ -117,18 +117,9 @@ Programs can only raise vector 3 (`int3`) by themselves.
 
 ### Stacks of Their Own
 
-Two vectors are *meant* to get a dedicated stack, because a fault on the current stack leaves nothing to fault onto:
+A double fault, an NMI and a machine check each have a stack from the [TSS](privilege-levels.md#ist-stacks), because the one in use may be full, or that of a program. All other vectors use the stack that the processor would use anyway.
 
-| Vector | IST | Reason |
-|---|---|---|
-| 8 — double fault | IST1 | The exception that fires when the *handler's* stack faults. Without a separate stack this is infinite recursion that resets the machine. |
-| 2 — NMI | IST2 | NMI must be handled with interrupts off and is used as the last-resort halt path, so it cannot share a stack that may already be exhausted. |
-
-All other vectors use IST 0, which means "the stack the CPU would otherwise use".
-
-**These two are assigned dedicated IST stacks.** The IST field is 32 bits and the kernel lives in the high half, so the stacks are mapped at fixed low linear addresses. See "IST Stacks" in [privilege-levels.md](privilege-levels.md).
-
-`idt.c` therefore asks `gdt_have_ist()` before writing an IST index into a gate and leaves it at zero when no stack is installed. A gate that claims an IST slot the TSS cannot honour takes a `#PF` on entry — strictly worse than running on the interrupted stack — so the gate and the TSS pointer are kept consistent by construction rather than by convention.
+A gate must not ask for a stack that is not there, so `idt_init()` leaves it out before `gdt_reload()` has run.
 
 ## Exception Handling
 
@@ -145,27 +136,9 @@ CPU exceptions are handled according to their type[^intel-sdm-interrupts]:
 
 The #PF case delegates to `mm_handle_fault(mm, addr, error_code)`, which distinguishes a genuine bug from demand paging and from copy-on-write.
 
-The exception layer classifies and reports; it does not decide what is
-recoverable, because that decision needs the areas of the process.
+Any other exception in a program becomes a signal: `SIGFPE` for #DE, #MF and #XM, `SIGILL` for #UD, `SIGTRAP` for #BP and #DB, `SIGBUS` for a page of a file that cannot be had, and `SIGSEGV` for everything else. If that ends the program, because it has no handler for it, there is a message that starts with `#EXC`. **Nothing that a program does may stop the kernel**, so the only exceptions with another way out are the three that come from the hardware: NMI, double fault and machine check.
 
-A ring-3 exception that cannot be resumed is raised as a signal through
-`process_terminate_from_fault()`, which the exception layer calls through a weak
-hook. `process.c` provides it and maps the vector to a signal number (#DE/#XF ->
-SIGFPE, #UD -> SIGILL, #BP -> SIGTRAP, everything else -> SIGSEGV). The signal is
-marked pending; the exit path delivers it, so the default action terminates the
-process with that signal recorded for `wait4`, and a handler the process installed
-runs instead. **No ring-3 fault may panic the kernel** — a bad userspace
-instruction is the process's problem.
-
-The hook being weak matters: if nothing defines it, the pointer is NULL and the
-exception layer falls back to a kernel panic. That is the correct fallback for a
-kernel without process support, but with userspace present it means a single
-wild pointer in a test program takes the machine down. Check the symbol is
-defined (`nm build/kernel.elf | grep process_terminate_from_fault` should say
-`T`, not `W`) when adding a new build configuration.
-
-Signal delivery for these faults follows [ipc/signals.md](../ipc/signals.md). The
-implementation status of that spec is recorded there.
+See [ipc/signals.md](../ipc/signals.md) for how the signal is delivered.
 
 ## Related Documents
 

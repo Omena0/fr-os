@@ -10,8 +10,11 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <sys/random.h>
+#include <sys/wait.h>
 
 #include <uapi/syscall.h>
 
@@ -88,7 +91,64 @@ static int test_getrandom(void) {
 
 /* ===== Test Suite Registration ===== */
 
+static sigjmp_buf denied;
+
+static void on_denied(int number)
+{
+    siglongjmp(denied, number);
+}
+
+/* Programs cannot use hardware: a map in the TSS that is wrong would let them. */
+static int test_no_ports(void)
+{
+    volatile int allowed = 0;
+    volatile unsigned port;
+
+    signal(SIGSEGV, on_denied);
+    /* All of the map that could overlap the TSS, and after that one in each 256. */
+    for (port = 0; port < 0x10000; port += port < 0x400 ? 1 : 0x100)
+        if (!sigsetjmp(denied, 1)) {
+            unsigned char value;
+
+            asm volatile("inb %w1, %b0" : "=a"(value) : "d"(port));
+            allowed++;
+        }
+    signal(SIGSEGV, SIG_DFL);
+    TEST_ASSERT_EQ(allowed, 0, "no port can be read");
+    return TEST_PASS;
+}
+
+/* Every exception that a program can cause is a signal, and nothing for the kernel. */
+static int test_exceptions(void)
+{
+    static const int wanted[] = { SIGTRAP, SIGTRAP, SIGTRAP, SIGILL, SIGFPE, SIGSEGV, SIGSEGV };
+
+    for (int i = 0; i < (int)(sizeof(wanted) / sizeof(wanted[0])); i++) {
+        int status = 0;
+        pid_t pid = fork();
+
+        if (!pid) {
+            switch (i) {
+            case 0: asm volatile("pushfq; orq $0x100, (%%rsp); popfq; nop" ::: "cc", "memory"); break;
+            case 1: asm volatile(".byte 0xf1"); break;      /* int1 */
+            case 2: asm volatile("int3"); break;
+            case 3: asm volatile("ud2"); break;
+            case 4: asm volatile("divl %0" :: "r"(0) : "eax", "edx"); break;
+            case 5: asm volatile("hlt"); break;
+            case 6: asm volatile("int $8"); break;          /* looks like a double fault */
+            }
+            _exit(0);
+        }
+        waitpid(pid, &status, 0);
+        TEST_ASSERT(WIFSIGNALED(status), "it ends");
+        TEST_ASSERT_EQ(WTERMSIG(status), wanted[i], "with the right signal");
+    }
+    return TEST_PASS;
+}
+
 static struct test_case cases[] = {
+    { "exceptions", test_exceptions, false },
+    { "no_ports", test_no_ports, false },
     { "arch_prctl_get_fs", test_arch_prctl_get_fs_basic, false },
     { "arch_prctl_get_gs", test_arch_prctl_get_gs_basic, false },
     { "arch_prctl_invalid_code", test_arch_prctl_invalid_code, false },

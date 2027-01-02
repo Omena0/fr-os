@@ -500,12 +500,6 @@ void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 
-void process_deliver_signal(int signo, struct interrupt_frame *frame)
-{
-    (void)frame;
-    signal_send(current_task(), signo);
-}
-
 /* ------------------------------------------------------- stop and exit ------ */
 
 /* The stop is complete, and the parent hears of it, when the last thread that
@@ -899,6 +893,11 @@ bool signal_is_discarded(const struct task *t, int sig)
 {
     return (t->sig_mask & SIG_BIT(sig)) ||
            t->sighand->actions[sig].sa_handler == SIGACT_IGN;
+}
+
+bool signal_ends_process(const struct task *t, int sig)
+{
+    return signal_is_discarded(t, sig) || t->sighand->actions[sig].sa_handler == SIGACT_DFL;
 }
 
 static bool signal_deliver(struct sig_regs *r)

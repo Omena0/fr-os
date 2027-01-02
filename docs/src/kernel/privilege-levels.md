@@ -107,37 +107,34 @@ The suite `Thread-Local Storage` tests that a program with another GS does no ha
 
 Each CPU has a TSS. The TSS in 64-bit mode is used exclusively for:
 
-- **RSP0**: Kernel stack pointer loaded on ring-3 → ring-0 transition (interrupt or syscall).
-- **IST1–IST7**: Interrupt Stack Table — alternate stacks for specific exception handlers (NMI, double fault).
-
-The TSS is updated on every context switch to point RSP0 at the incoming thread's kernel stack.
-
-Only `RSP0` and the IST pointers are used. `RSP1`/`RSP2` (ring 1/2 stacks) exist in the structure and stay zero, because rings 1 and 2 are unused. The I/O permission bitmap base is set to the end of the structure, which denies all port I/O from ring 3 — there is no bitmap, so there is nothing to permit.
+- **RSP0**: the stack of the kernel for an interrupt or an exception in a program. A context switch sets it to that of the next task. A system call does not use it.
+- **IST1–IST7**: stacks for gates that ask for one, whatever was interrupted.
+- **The map of the I/O ports**, which says what programs may use.
 
 ### TSS Layout
 
-The 64-bit TSS is 80 bytes, not counting any I/O permission bitmap that may follow it. The offsets are architectural and the interrupt path depends on two of them:
+It has 104 bytes, which the processor defines, and `gdt.c` checks the offsets when it is compiled:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0x00 | 4 | reserved |
-| 0x04 | 8 | `RSP0` |
-| 0x0C | 8 | `RSP1` |
-| 0x14 | 8 | `RSP2` |
+| 0x04 | 8×3 | `RSP0` to `RSP2`. Rings 1 and 2 are not used |
 | 0x1C | 8 | reserved |
-| 0x24 | 4×7 | `IST1`–`IST7` (32-bit each) |
-| 0x40 | 8 | reserved |
-| 0x48 | 8 | I/O permission bitmap base |
+| 0x24 | 8×7 | `IST1` to `IST7` |
+| 0x5C | 10 | reserved |
+| 0x66 | 2 | Where the map of the ports starts |
 
-`RSP0` is a full 64-bit field in long mode. The 16-bit interpretation applies only in 32-bit mode, and reading it as 16 bits here would truncate a kernel stack address and fault on the first interrupt from ring 3.
-
-`gdt.c` asserts every field offset at compile time rather than trusting the comment; if the struct and the table ever drift, the kernel does not build rather than faulting on the first user interrupt.
+A 0 in the map allows a port, and what is behind the end of the segment counts as 1. The offset is the size of the TSS, so the map is empty and every port is forbidden. An offset that is wrong is a hole: with 0, the zeros in the TSS itself would be the map.
 
 ### IST Stacks
 
-The IST field is 32 bits. The kernel is linked at `0xFFFFFFFF80000000` with its direct map at `0xFFFF800000000000`, so a page obtained from `vmalloc()` is not representable in that field — truncating it would point the CPU at a low linear address that is not mapped, and a double fault landing there would fault again with nowhere left to go.
+| Exception | Stack | Reason |
+|---|---|---|
+| Double fault | IST1 | That is how a full stack ends: the page below it is not mapped, so the page fault has no place for its frame. Without another stack the machine resets, and nobody knows why |
+| NMI | IST2 | It can come between `SYSCALL` and the instruction that loads the stack of the kernel, when `RSP` is that of the program |
+| Machine check | IST3 | The same |
 
-IST stacks are therefore mapped at *fixed low linear addresses* by writing directly into the kernel page tables. `gdt_set_ist_stack()` is the entry point and asserts that the address it is given is representable in 32 bits. The boot log states which vectors have a dedicated stack.
+Each has 8 KiB. All three end in a [panic](panic-system.md), which says so if the stack was full.
 
 ### Kernel Interfaces
 
@@ -177,44 +174,9 @@ Interrupts and exceptions always transition to ring 0, regardless of the current
 
 ### The Gate Type Byte: Interrupt Gate vs Trap Gate
 
-The IDT entry's type/attribute byte is `P | DPL | 0 | type`: present in bit 7,
-DPL in bits 6:5, the system bit (0 for a gate) in bit 4, and the four-bit gate
-type in bits 3:0. In long mode there are **exactly two valid gate types**, and
-they differ in one thing only:
+Every vector has an interrupt gate (type `0x8E`), which turns interrupts off on entry, and `IRETQ` brings the old flags back. A trap gate (`0x8F`) would leave them on, so an interrupt could come before the one at hand is acknowledged.
 
-| Type | `type_attr` (DPL 0) | Meaning |
-|---|---|---|
-| `0b1110` | `0x8E` | 64-bit **interrupt** gate — clears IF on entry, IRET restores it |
-| `0b1111` | `0x8F` | 64-bit **trap** gate — leaves IF unchanged |
-
-`IDT_TYPE_INTERRUPT_GATE` is `0x8E` (`idt.c:74`), which is the **interrupt** gate.
-
-**There is no size bit, and no 32-bit gate in a 64-bit IDT.** The gate types that
-are described as "16-bit" (`0x6`, `0x7`) and "32-bit" (`0xE`, `0xF`) belong to the
-*32-bit* IDT, whose entries are 8 bytes and whose offset is 32 bits wide. A 64-bit
-IDT is indexed with a 16-byte stride and its offset field is 64 bits wide, so the
-`offset_high` half is loaded in full. The same type values mean "64-bit" there.
-`0x8E` is the 64-bit interrupt gate; the three sources that agree on this are the
-SDM's 64-bit gate-descriptor table, Linux's `arch/x86/include/asm/desc_defs.h`
-(`GATE_INTERRUPT = 0xE`, `GATE_TRAP = 0xF`, in the same struct that carries
-`offset_high`), and the fact that the 16-byte `struct idt_entry` at `idt.c:42-50`
-splits the handler address across three fields and is correct — there is nothing
-for a gate to truncate.
-
-`0b1110` and `0b1111` are both 64-bit gates in long mode. They only differ in what happens to IF.
-
-**Why the interrupt gate matters.** An interrupt gate clears IF on entry; a trap
-gate does not. The entry stub in `interrupt_entry.S` has no `cli` and no `sti` —
-`iretq` is the only thing that restores flags, and it restores the flags that were
-saved on entry. So with `0x8E` (interrupt gate) an exception handler runs with
-interrupts **disabled** for its duration; with `0x8F` (trap gate) it would run with
-them **enabled**. No IST stack is installed, so a handler runs on the interrupted
-stack, and `idt_init()` unmasks IRQ0 and programs the PIT at 100 Hz. If the gate
-were a trap gate, a tick could land inside a page-fault handler, and a `#PF` raised
-inside the `#PF` handler would recurse immediately instead of being contained —
-the triple-fault path, on a stack with no dedicated alternative.
-
-That is a reading of the mechanism, not a measured fault: a handler that runs long enough for a tick to land in one must use an interrupt gate so that the nested fault is contained rather than recursing. The generalisation is the one this document keeps having to relearn — **a gate type that clears one flag instead of another is a behavioural change with no signature at build time and none at boot time either.**
+Bits 5 and 6 of the same byte say which ring may raise the vector with an instruction. That is 3 for the breakpoint (`INT3`) and 0 for all others, where `INT n` in a program is `SIGSEGV`.
 
 ## User/Kernel Memory Separation
 

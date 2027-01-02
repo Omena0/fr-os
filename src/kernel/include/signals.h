@@ -178,6 +178,10 @@ long sys_rt_sigsuspend(u64 umask, u64 sigsetsize);
 /* Whether `t` blocks or ignores `sig`. */
 bool signal_is_discarded(const struct task *t, int sig);
 
+/* Whether one for an exception ends the process. It does if there is no handler, and also if it
+ * is blocked or ignored, as the program cannot go on. */
+bool signal_ends_process(const struct task *t, int sig);
+
 /* Called on the way back to user mode, after the syscall has produced its
  * return value in regs->rax and before the return path reads the registers. */
 void signal_deliver_syscall(struct syscall_regs *regs, u64 number);

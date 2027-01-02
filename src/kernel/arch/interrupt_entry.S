@@ -151,7 +151,7 @@ interrupt_paranoid:
     save_regs
     movq    %rsp, %rdi
     pushq    %rbx
-    subq    $8, %rsp            /* for the alignment of the stack */
+    pushq    %rbp            /* where frame_interrupted_rbp() looks */
     xorl    %ebx, %ebx
     movl    $MSR_GS_BASE, %ecx
     rdmsr
@@ -165,7 +165,7 @@ interrupt_paranoid:
     testl    %ebx, %ebx
     jz    1f
     swapgs
-1:    addq    $8, %rsp
+1:    popq    %rbp
     popq    %rbx
     restore_regs
     addq    $16, %rsp

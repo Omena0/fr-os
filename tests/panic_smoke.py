@@ -27,6 +27,8 @@ CASES = {
              r"In: +crash_user\S*\+", r"Called from:", INIT, ENTRY),
     "write": (r"page fault: write of 0x\S+, which is not allowed", r"In: +crash_write\S*\+",
               r"Called from:", INIT, ENTRY),
+    "stack": (r"the stack of the kernel is full", r"In: +crash_stack\S*\+", r"Called from:",
+              r"crash_stack\S*\+", r"crash_stack\S*\+"),
     "panic": (r"the module wants it, 42", r"In: +crash_init\+", r"Called from:", ENTRY),
     "assert": (r'assertion failed: strcmp\(how, "assert"\)', r"it was asked for",
                r"In: +crash_init\+", r"Called from:", ENTRY),

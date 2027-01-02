@@ -62,8 +62,6 @@ it no longer depends on a byte the loader is currently emitting wrongly.
 And their absence:
 
   KERNEL PANIC                     src/kernel/core/panic.c
-  #EXC                             src/kernel/arch/idt.c:410
-  unrecoverable page fault         src/kernel/arch/idt.c:453
   could not create the init process  src/kernel/core/main.c:368
   [boot2] FATAL:                   src/boot/stage2.c:218
 
@@ -90,13 +88,6 @@ NULs are absent -- would make this test red for a defect in somebody else's
 file that is already reported, which is how a test teaches people to ignore
 it. The defect is somebody else's to fix and to test.
 
-One honest caveat on #EXC: the handler reports *some* exceptions and returns
-(idt.c:467 "delivering signal", idt.c:475, idt.c:503 "killing process"). On
-today's init path none of those occur -- a demand-fill #PF returns at idt.c:451
-without reporting -- so absence of #EXC is the right claim for this boot. If a
-future userspace program is *meant* to take a fault the kernel reports and
-recovers from, this check will need narrowing to the fatal action strings,
-and that should be a deliberate edit rather than a discovery here.
 
 Nothing volatile is asserted: no timestamps, no addresses, no PIDs beyond the
 existence of PID 1, no build stamp, no git revision, no line count. Several of
@@ -203,19 +194,10 @@ MILESTONES = (
 # (name, needle, source of truth)
 SIGNATURES = (
     ("kernel panic", "KERNEL PANIC", "src/kernel/core/panic.c"),
-    ("exception report", "#EXC", "src/kernel/arch/idt.c:410"),
-    ("unrecoverable page fault", "unrecoverable page fault",
-     "src/kernel/arch/idt.c:484"),
     ("init process creation failed", "could not create the init process",
      "src/kernel/core/main.c:368"),
     ("bootloader fatal", "[boot2] FATAL:", "src/boot/stage2.c:218"),
 )
-
-
-# Exception reports from ring 3 are a process's own faults, which the kernel
-# survives by design (a test does this on purpose). Only ring-0 reports count
-# as a boot failure, so these two signatures skip any line that says rpl=3.
-RING3_IS_NOT_A_FAILURE = ("exception report", "unrecoverable page fault")
 
 
 class SerialPort:
@@ -331,21 +313,7 @@ def scan(text):
         # The klog prefix is "<timestamp> cpuN <file>/<L>] " and every log
         # line carries a number that changes every boot, so the line number
         # is the only stable way to point a human at the offending line.
-        at = -1
-        pos = 0
-        while True:
-            hit = text.find(needle, pos)
-            if hit < 0:
-                break
-            line_start = text.rfind("\n", 0, hit) + 1
-            line_end = text.find("\n", hit)
-            if line_end < 0:
-                line_end = len(text)
-            line = text[line_start:line_end]
-            if name not in RING3_IS_NOT_A_FAILURE or "rpl=3" not in line:
-                at = hit
-                break
-            pos = hit + len(needle)
+        at = text.find(needle)
         if at < 0:
             continue
         line_no = text.count("\n", 0, at) + 1
