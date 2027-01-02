@@ -28,8 +28,9 @@ SOURCE = os.path.join(boot.ROOT, "src")
 CASE_TIMEOUT = 20
 
 # Those that only need what other systems have as well.
-TOOLS = """basename cat chmod chown cmp cp cut date dirname du env find grep head kill ln ls mkdir mktemp mv readlink realpath rm
-rmdir nohup sed seq sha256sum sleep sort stat sync tail tee timeout touch tr tty uname uniq wc which xargs""".split()
+# They need Fr OS itself. All other programs are compared, so that none is forgotten: one that is
+# not built here would be that of this machine, which is always right.
+NOT_ON_HOST = ("beep", "insmod", "poweroff", "rmmod", "showkey")
 TOOL_LIBRARIES = ("files", "util", "mode", "owner", "when")
 
 # Keyboard repeat is the only thing in the shell that no other system has.
@@ -119,9 +120,12 @@ def build_tools(directory):
     tools = os.path.join(SOURCE, "userspace", "coreutils")
     library = [os.path.join(tools, name + ".c") for name in TOOL_LIBRARIES]
     library += map(libc_source, ("args", "regex_compile", "regex_match", "wctype"))
+    programs = [name for name in (os.path.basename(path)[:-2] for path in
+                                  glob.glob(os.path.join(tools, "*.c")))
+                if name not in TOOL_LIBRARIES + NOT_ON_HOST]
     with ThreadPoolExecutor() as pool:
         list(pool.map(lambda name: compile_program(
-            directory, name, os.path.join(tools, name + ".c"), *library), TOOLS))
+            directory, name, os.path.join(tools, name + ".c"), *library), programs))
     return directory
 
 
