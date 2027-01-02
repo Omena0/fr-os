@@ -8,16 +8,7 @@ The file descriptor (fd) abstraction provides a uniform integer handle for all I
 
 Each process has a file descriptor table:
 
-```c
-#define MAX_FDS 1024   // per-process fd limit (default; adjustable via setrlimit)
-
-struct fd_table {
-    struct file *fds[MAX_FDS];  // NULL = closed
-    uint32_t    flags[MAX_FDS]; // FD_CLOEXEC per fd
-    spinlock_t  lock;
-    int         next_free;      // hint for next free slot
-};
-```
+The table, `struct fd_table` in `src/kernel/include/task.h`, has room for 256 descriptors (`TASK_MAX_FDS`), each with its `FD_CLOEXEC` flag. Threads share it.
 
 File descriptors 0, 1, 2 are conventionally stdin, stdout, stderr.
 
@@ -59,18 +50,14 @@ On `fork`:
 
 `epoll` (event poll):
 
-- Maintains a persistent interest set (rbtree, O(log N) add/remove).
+- Maintains a persistent list of what is of interest.
 - `epoll_wait` returns only ready events — O(M) where M is the number of ready fds.
 - Suitable for servers managing thousands of connections.
 - Backed by a per-epoll-fd ready list (doubly linked, protected by a spinlock).
 
 ## Limits
 
-| Parameter | Default | Adjustable via |
-|---|---|---|
-| Per-process open fds | 1024 | `setrlimit(RLIMIT_NOFILE)` |
-| System-wide open fds | 1M | Kernel compile-time constant |
-| `epoll` interest list | No limit beyond per-fd limit | — |
+A process can have 256 descriptors, and `setrlimit(RLIMIT_NOFILE)` can lower that. There is no limit for the whole system but the memory.
 
 ## Related Documents
 

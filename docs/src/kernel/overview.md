@@ -10,8 +10,8 @@
 The kernel is a **monolithic kernel** with the following characteristics:
 
 - Core subsystems (memory, scheduler) run in ring 0.
-- Device driver functionality is split: a minimal core driver runs in ring 0, the bulk of driver logic runs in ring 3 as a userspace process.
-- The kernel is **preemptible** outside of critical sections (spinlocks, interrupt handlers). Preemption is timer-driven via `need_resched`; there is no voluntary preemption from mutexes or RCU.
+- Drivers run in ring 0. Many are [modules](module-system.md).
+- The kernel is **preemptible** outside of critical sections (spinlocks, interrupt handlers). A tick, a timer or a task that wakes another can switch tasks.
 - Kernel threads and user threads share the same scheduling infrastructure.
 
 The following subsystems are designed into the kernel: VFS, networking stack, IPC

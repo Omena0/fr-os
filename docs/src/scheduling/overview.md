@@ -29,7 +29,7 @@ Priority (highest to lowest):
   └────────────────────────────────────┘
 ```
 
-A thread belongs to exactly one class. Class membership is set at thread creation and may be changed by privileged code (`sched_setscheduler` with `CAP_SYS_NICE` for RT/Deadline).
+A thread belongs to exactly one class. No system call changes it yet, so all programs are in the MLFQ class, and the two others have never been in use. Their pages say what is known to be wrong.
 
 ## MLFQ — Multi-Level Feedback Queue
 
@@ -90,9 +90,9 @@ Scheduler hot path (`schedule()`):
 
 Total time on the hot path: O(1), no global locks on the scheduling path.
 
-## Preemption Guard
+## Preemption
 
-`schedule()` in `sched.c` guards with `if (per_cpu(preempt_count) != 0) return;` to prevent rescheduling from interrupt context. This fixes MEGA_AUDIT finding 2.11.
+`schedule()` does nothing while `preempt_count` is not 0, which is so in an interrupt handler and while a spinlock is held.
 
 ## Related Documents
 

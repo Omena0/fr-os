@@ -2,7 +2,15 @@
 
 ## Status
 
-Deadline scheduling (EDF — Earliest Deadline First) is **implemented**.
+Parts of it are there. No system call puts a task into this class yet, so it has never run, and these parts are missing or wrong:
+
+- The queue has the latest deadline first, and not the earliest.
+- A tick counts as 1 ms for the deadline, and is 10 ms.
+- There is no next period: the deadline is set once, and the runtime is not enforced.
+- The share of a task is never given back, and a task that is refused has the new policy all the same.
+- Nobody is told of a missed deadline.
+
+The rest of this page is how it is meant to work.
 
 ## Overview
 

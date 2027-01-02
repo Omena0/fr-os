@@ -2,7 +2,7 @@
 
 ## Status
 
-CPU affinity is **implemented** in the kernel data structures and syscalls, but only CPU 0 is online so it has no practical effect.
+The kernel has the data structures and functions. The system calls do not exist yet, and only one processor runs, so it has no effect.
 
 ## Implementation
 
@@ -14,7 +14,7 @@ cpumask_t cpumask;    // 4 words = 256 bits for MAX_CPUS
 u64 affinity_mask;    // cached single-CPU mask (1 << cpu) or 0 if unpinned
 ```
 
-### Syscalls
+### Syscalls (Not There Yet)
 
 - `sched_setaffinity(pid, cpusetsize, mask)` — sets the task's CPU mask.
 - `sched_getaffinity(pid, cpusetsize, mask)` — reads the task's CPU mask.

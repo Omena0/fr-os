@@ -2,7 +2,7 @@
 
 ## Status
 
-Load balancing migrates tasks across CPUs to keep them evenly loaded. The balancer runs periodically and on CPU wake/idle transitions.
+Not implemented. This page is a design.
 
 ## What Would Be Needed
 

@@ -2,7 +2,12 @@
 
 ## Status
 
-The real-time scheduler class is **implemented**.
+The queues are there and come before those of normal tasks. No system call puts a task into them yet, so this has never run, and two parts are known to be wrong:
+
+- The slice of `SCHED_RR` is not filled up after its end, so the task gives way on each tick from then on.
+- A throttled task is picked again at once, as only the tick looks at `rt_throttled`. It does not let normal tasks run.
+
+The rest of this page is how it is meant to work.
 
 ## Design
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Work stealing distributes load across CPUs: an idle CPU steals tasks from a busy CPU's run queue when its own is empty.
+Not implemented. This page is a design.
 
 ## What Would Be Needed
 

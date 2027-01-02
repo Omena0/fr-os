@@ -301,6 +301,10 @@ process from ending: threads are never torn down from outside. `task_all_lock` i
 call anything that looks a task up (`task_find_by_pid`) or sends a signal with
 `signal_send`.
 
+**Time.** `timer.h` calls a function at a time, `ktime_mono_ns()` is the clock, and
+`sched_sleep_ns()` sleeps. They are exact to microseconds. The tick (`TICK_HZ`, 100) is for the
+scheduler: do not count ticks to measure time.
+
 **Logging.** Use `klog` with a `KLOG_SUBSYSTEM` name per file. Levels run from
 DEBUG to FATAL. Do not log from interrupt handlers: a full input ring must not
 recurse into the console. For boot-critical messages write to serial directly,

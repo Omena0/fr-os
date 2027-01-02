@@ -39,13 +39,19 @@ Needed for bigger software, but a lot works without it.
   - [ ] Setting the clock: `clock_settime` (for `date -s`), `adjtimex`
 
 - [ ] **Scheduler** ([docs](docs/src/syscalls/scheduling-syscalls.md))
-  - [x] Queues for deadlines, real time, 8 normal levels and idle
+  - [x] Queues for 8 normal levels and idle
+  - [ ] Queues for real time and deadlines, which are written but were never in use
+    - [ ] Fill up the slice of `SCHED_RR` after its end
+    - [ ] Let normal tasks run while a real-time task is throttled
+    - [ ] The earliest deadline first, and not the latest, in time and not in ticks
+    - [ ] Periods for `SCHED_DEADLINE`, with a runtime that is enforced, and give its share back
   - [x] `sched_yield`, `getcpu`
   - [ ] System calls to choose
     - [ ] `sched_setscheduler`, `sched_setparam`, and those that read them
     - [ ] `sched_setattr`, `sched_getattr`, for `SCHED_DEADLINE`
     - [ ] `sched_setaffinity`, `sched_getaffinity`
     - [ ] `sched_rr_get_interval`
+    - [ ] `nice`, `getpriority`, `setpriority`
   - [ ] Priority inheritance for futexes
   - [ ] Several processors
     - [x] A run queue for each, and a list for moving tasks

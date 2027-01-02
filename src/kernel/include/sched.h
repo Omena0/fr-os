@@ -56,12 +56,11 @@
 
 /* Aging: a runnable task in level L that has waited longer than
  * L * MLFQ_AGE_TICKS is promoted one level. Level 0 is never aged because it
- * is already the top. At 1 kHz and 100 ticks per level, the worst case wait
- * for a task stuck at the bottom level is 700 ticks before it moves, and a
- * task that keeps getting promoted reaches the top within 8 ticks of that. */
+ * is already the top. That is one second for each level, so a task at the bottom
+ * moves after 7 s at the latest, and reaches the top after 28 s. */
 #define MLFQ_AGE_TICKS 100
 
-/* How often the aging pass walks the queues. Every 10 ticks is 10 ms, which is
+/* How often the aging pass walks the queues. Every 10 ticks is 100 ms, which is
  * an order of magnitude finer than the threshold it is checking, so the
  * promotion latency is bounded by the threshold rather than by the interval. */
 #define SCHED_AGING_INTERVAL 10
