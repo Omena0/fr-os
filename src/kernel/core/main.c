@@ -225,6 +225,7 @@ void kmain(uint64_t bootinfo_phys)
      */
     vmm_init(usable_memory_end());
     vmm_switch_to_kernel_pgd();
+    cpu_protect();
     direct_map_ready = true;
 
     /*

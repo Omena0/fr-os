@@ -216,8 +216,15 @@ static phys_addr_t walk(phys_addr_t pgd, virt_addr_t virt, unsigned level,
 
 /* ------------------------------------------------- bootstrap mapping ------- */
 
+/* A page with this is not executable. Without the feature the bit has to be zero. */
+static uint64_t no_execute(void)
+{
+    return cpu_has(CPU_FEATURE_NX) ? PTE_NX : 0;
+}
+
 static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
 {
+    const uint64_t flags = PTE_PRESENT | PTE_WRITE | PTE_PS | no_execute();
     phys_addr_t pdpt = boot_table_alloc();
     uint64_t *pdpt_entries = early_phys(pdpt);
     unsigned gib;
@@ -246,8 +253,7 @@ static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
      */
     if (cpu_features.has_1gb_pages) {
         for (unsigned i = 0; i < gib; i++)
-            pdpt_entries[i] = ((phys_addr_t)i << 30) |
-                     PTE_PRESENT | PTE_WRITE | PTE_PS;
+            pdpt_entries[i] = ((phys_addr_t)i << 30) | flags;
         klog(KLOG_INFO, "vmm: direct map 0-%u GiB, 1 GiB pages\n", gib);
         return;
     }
@@ -259,8 +265,7 @@ static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
         pdpt_entries[i] = pd | PTE_PRESENT | PTE_WRITE;
         for (unsigned j = 0; j < 512; j++)
             entries[j] = (((phys_addr_t)i << 30) +
-                      (phys_addr_t)j * (2ULL << 20)) |
-                     PTE_PRESENT | PTE_WRITE | PTE_PS;
+                      (phys_addr_t)j * (2ULL << 20)) | flags;
     }
     klog(KLOG_INFO, "vmm: direct map 0-%u GiB, 2 MiB pages\n", gib);
 }
@@ -296,7 +301,20 @@ static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
  * deliberately not reproduced: nothing above the image is reached through the
  * window, since vmalloc and kstack live at VMALLOC_AREA, and vmm_map_page()
  * builds the PDPT entries for that range on first use.
+ *
+ * Code cannot be written, constants neither written nor executed, and the rest not executed.
+ * The same memory can still be written through the direct map, whose pages are larger.
  */
+static uint64_t window_flags(virt_addr_t virt)
+{
+    extern const char _etext[], _data[];
+
+    /* The sections start at the beginning of a page. The ELF header is before the code. */
+    if (virt < (virt_addr_t)(uintptr_t)_etext)
+        return PTE_PRESENT;
+    return PTE_PRESENT | no_execute() | (virt < (virt_addr_t)(uintptr_t)_data ? 0 : PTE_WRITE);
+}
+
 static void map_kernel_window(uint64_t *pml4)
 {
     phys_addr_t pdpt = boot_table_alloc();
@@ -325,11 +343,11 @@ static void map_kernel_window(uint64_t *pml4)
         phys_addr_t pt = boot_table_alloc();
         uint64_t *pte = early_phys(pt);
 
-        for (unsigned j = 0; j < 512; j++)
-            pte[j] = (KERNEL_LANDING_ADDR +
-                  (phys_addr_t)i * (2ULL << 20) +
-                  (phys_addr_t)j * PAGE_SIZE) |
-                 PTE_PRESENT | PTE_WRITE;
+        for (unsigned j = 0; j < 512; j++) {
+            phys_addr_t offset = (phys_addr_t)i * (2ULL << 20) + (phys_addr_t)j * PAGE_SIZE;
+
+            pte[j] = (KERNEL_LANDING_ADDR + offset) | window_flags(KERNEL_VIRT_BASE + offset);
+        }
         pd_entries[i] = pt | PTE_PRESENT | PTE_WRITE;
     }
 

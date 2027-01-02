@@ -17,7 +17,9 @@
 #include <klog.h>
 #include <kprintf.h>
 #include <panic.h>
+#include <cpu_features.h>
 #include <percpu.h>
+#include <uapi/errno.h>
 #include <sched.h>
 #include <signals.h>
 #include <types.h>
@@ -211,12 +213,15 @@ static void exception_handler(struct interrupt_frame *f){
      * #PF first, and before the ring check: it is the one exception that is
      * usually not a fault at all. Demand paging and stack growth both land
      * here, and the VMM owns the decision about whether the access was
-     * legitimate, because only it can tell a mapping from a bug.
+     * legitimate, because only it can tell a mapping from a bug. The kernel
+     * never uses the addresses of a process itself (mm/user.c), so a fault
+     * in ring 0 is always a bug.
      */
     if (f->vector == VECTOR_PAGE_FAULT) {
         /* CR2, not RIP: CR2 holds the address that was being accessed,
          * which is what the VMM has to look up. */
-        long r = mm_handle_fault(current_mm(), read_cr2(), f->error_code);
+        long r = from_user ? mm_handle_fault(current_mm(), read_cr2(), f->error_code)
+                           : -EFAULT;
         if (r == 0)
             return;
         /*
@@ -377,8 +382,10 @@ void interrupt_dispatch(struct interrupt_frame *f)
 {
     bool from_user = frame_from_user(f);
 
-    if (from_user)
+    if (from_user) {
+        cpu_forbid_user_access();
         usage_enter_kernel(current_task());
+    }
     dispatch(f);
     if (from_user)
         usage_leave_kernel(current_task());

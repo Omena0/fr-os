@@ -54,7 +54,6 @@ struct sig_saved {
  * forced on, and IOPL, NT, AC, ID and the rest stay as the kernel set them. */
 #define RFLAGS_USER_MASK 0xDD5ULL
 #define RFLAGS_FIXED     0x202ULL
-#define RFLAGS_DF        0x400ULL
 
 /* The registers a signal frame preserves, as pointers into whichever frame the
  * return path owns: struct syscall_regs or struct interrupt_frame. Both have all

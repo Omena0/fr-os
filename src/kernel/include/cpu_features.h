@@ -197,7 +197,11 @@
 /* CPUID.7.1:EAX — ID 56 */
 #define CPU_FEATURE_AVX_VNNI    (1ULL << 56)  /* 7:1:EAX 4                      */
 
-/* Next free feature ID: 59. cpu_features.h owns the allocation; 5 slots remain
+/* What keeps the kernel out of the memory of programs, and system registers out of their sight. */
+#define CPU_FEATURE_SMAP        (1ULL << 59)  /* 7:EBX 20                       */
+#define CPU_FEATURE_UMIP        (1ULL << 60)  /* 7:ECX  2                       */
+
+/* Next free feature ID: 61. cpu_features.h owns the allocation; 3 slots remain
  * of the 64. If the kernel ever needs more than that, this stops being a mask
  * and becomes a per-leaf array of the raw registers — which the struct below
  * already is, and which is where a reader should go for anything not listed. */
@@ -208,6 +212,7 @@
 #define CR4_PGE      (1u << 7)
 #define CR4_OSFXSR   (1u << 9)
 #define CR4_OSXMMEXCPT (1u << 10)
+#define CR4_UMIP     (1u << 11)
 #define CR4_PCIDE    (1u << 17)
 #define CR4_OSXSAVE  (1u << 18)   /* XGETBV/XSETBV legal */
 #define CR4_SMEP     (1u << 20)
@@ -345,6 +350,12 @@ struct cpu_features {
 extern struct cpu_features cpu_features;
 
 void cpu_features_init(void);
+
+/* Turn on what protects the kernel from programs and from itself. Needs its page tables. */
+void cpu_protect(void);
+
+/* For an interrupt from ring 3. Programs can set the flag AC, with which SMAP does nothing. */
+void cpu_forbid_user_access(void);
 
 /* Test one CPU_FEATURE_* bit. */
 static inline bool cpu_has(uint64_t feature)

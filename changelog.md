@@ -84,6 +84,7 @@
 - `setrlimit` with `RLIMIT_NOFILE` limits how many files a process has open.
 - Added `od` and `expr`, `cat -v`, `-e` and `-t`, and `/etc/termcap`, which describes the console to programs that ask for it.
 - Fixed a hole: a program could stop the whole system, and perhaps take it over, by changing the register GS. `WRGSBASE` and `WRFSBASE` are `SIGILL` now.
+- The kernel is protected from its own mistakes: its code is read-only, its data is not executable, and it cannot use the memory of programs by accident (SMEP, SMAP).
 - System calls take a third of the time.
 
 ## 0D

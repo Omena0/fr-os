@@ -328,12 +328,11 @@ void syscall_init(void)
      * trap flag on entry. IF because the handler runs with interrupts off
      * and re-enables them deliberately; DF because the ABI does not
      * define the direction on entry and a kernel that assumed one would
-     * corrupt its own string operations; AC because an unaligned user
-     * access must fault, not be silently fixed up; TF because a stray
+     * corrupt its own string operations; AC because SMAP does nothing while
+     * it is set; NT because IRET fails with it; TF because a stray
      * single-step trap out of a syscall is never what anyone wanted.
      */
-    wrmsr(MSR_SFMASK, (1ULL << 9) | (1ULL << 10) | (1ULL << 16) |
-                    (1ULL << 8));
+    wrmsr(MSR_SFMASK, RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_NT | RFLAGS_AC);
 
     /* A stack to land on before any task exists. */
     this_cpu()->ret_to_user = 1;

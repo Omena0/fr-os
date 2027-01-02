@@ -478,6 +478,8 @@ void cpu_features_init(void)
     FEAT(cpu_features.leaf7_ebx, 31, CPU_FEATURE_AVX512VL);
 
     /* CPUID leaf 7 subleaf 0, ECX */
+    FEAT(cpu_features.leaf7_ebx, 20, CPU_FEATURE_SMAP);
+    FEAT(cpu_features.leaf7_ecx, 2, CPU_FEATURE_UMIP);
     FEAT(cpu_features.leaf7_ecx, 16, CPU_FEATURE_LA57);
     FEAT(cpu_features.leaf7_ecx, 22, CPU_FEATURE_RDPID);
 
@@ -522,6 +524,34 @@ void cpu_features_init(void)
         klog(KLOG_FATAL, "cpu: PAE is required and not present\n");
     if (!cpu_has(CPU_FEATURE_NX))
         klog(KLOG_WARN, "cpu: no NX support; user/kernel separation is weaker than intended\n");
+}
+
+static bool has_smap;
+
+void cpu_protect(void)
+{
+    static const struct { u64 feature, bit; } bits[] = {
+        { CPU_FEATURE_SMEP, CR4_SMEP },     /* no execution of the code of programs */
+        { CPU_FEATURE_SMAP, CR4_SMAP },     /* nor access to their memory: mm/user.c does that
+                                               through the direct map */
+        { CPU_FEATURE_UMIP, CR4_UMIP },     /* SGDT and others in ring 3 are an error */
+    };
+    u64 cr4 = read_cr4();
+
+    for (size_t i = 0; i < ARRAY_SIZE(bits); i++)
+        if (cpu_has(bits[i].feature))
+            cr4 |= bits[i].bit;
+    write_cr4(cr4);
+    write_cr0(read_cr0() | CR0_WP);         /* what is read-only, is so for the kernel too */
+    has_smap = cr4 & CR4_SMAP;
+    klog(KLOG_INFO, "cpu: smep=%d smap=%d umip=%d\n", !!(cr4 & CR4_SMEP), has_smap,
+         !!(cr4 & CR4_UMIP));
+}
+
+void cpu_forbid_user_access(void)
+{
+    if (has_smap)
+        __asm__ volatile("clac" ::: "cc");
 }
 
 const char *cpu_vendor(void)

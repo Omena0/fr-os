@@ -185,6 +185,12 @@ static inline u64 read_cr4(void)
     return v;
 }
 
+#define RFLAGS_TF   (1ULL << 8)     /* single step */
+#define RFLAGS_IF   (1ULL << 9)     /* interrupts */
+#define RFLAGS_DF   (1ULL << 10)    /* string instructions go down */
+#define RFLAGS_NT   (1ULL << 14)    /* nested task */
+#define RFLAGS_AC   (1ULL << 18)    /* alignment check, and access to user pages with SMAP */
+
 static inline void write_cr0(u64 v)
 {
     __asm__ volatile("movq %0, %%cr0" :: "r"(v) : "memory");

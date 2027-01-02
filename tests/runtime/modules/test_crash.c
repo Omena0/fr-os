@@ -9,7 +9,7 @@
 MODULE_DESCRIPTION("Stops the kernel");
 
 static char how[16];
-MODULE_PARAM(how, "read, call, panic or assert");
+MODULE_PARAM(how, "read, call, user, write, panic or assert");
 
 static int *volatile nowhere = (int *)0x18;
 static void (*volatile no_code)(void);
@@ -25,12 +25,31 @@ static __attribute__((noinline)) int crash_call(void)
     return 1;
 }
 
+/* The stack of the program is mapped there, but that is not for the kernel. */
+static int *volatile of_program = (int *)0x7fffffffeff0;
+
+static __attribute__((noinline)) int crash_user(void)
+{
+    return *of_program + 1;
+}
+
+/* The code of the kernel is read-only. */
+static __attribute__((noinline)) int crash_write(void)
+{
+    *(volatile char *)(uintptr_t)strcmp = 0;
+    return 1;
+}
+
 static int crash_init(void)
 {
     if (!strcmp(how, "read"))
         return crash_read() + 1;
     if (!strcmp(how, "call"))
         return crash_call() + 1;
+    if (!strcmp(how, "user"))
+        return crash_user() + 1;
+    if (!strcmp(how, "write"))
+        return crash_write() + 1;
     if (!strcmp(how, "panic"))
         panic("the module wants it, %d", 42);
     ASSERT_MSG(strcmp(how, "assert"), "it was asked for");

@@ -46,23 +46,23 @@ void *code = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANONYMOUS 
 
 Note: Simultaneous `PROT_WRITE | PROT_EXEC` (W^X violation) is allowed for JIT compilers but logged as a security event. A strict mode prohibits `W+X` simultaneously and requires the JIT to `mprotect` the region to remove write permissions before executing.
 
-## SMEP (Supervisor Mode Execution Prevention)
+## The Image of the Kernel
 
-SMEP prevents the kernel from executing code from user pages[^intel-sdm-vol3a]. This is enabled via `CR4.SMEP`:
+`map_kernel_window()` (`mm/vmm.c`) maps the code read-only, constants read-only and not executable, and everything else not executable. Modules are mapped in the same way (`module/loader.c`), and `CR0.WP` makes read-only pages read-only for the kernel too. The direct map is not executable. It still allows writing to all memory, also that of the code, because its pages have up to 1 GiB.
 
-```c
-void enable_smep(void) {
-    uint64_t cr4 = read_cr4();
-    cr4 |= CR4_SMEP;
-    write_cr4(cr4);
-}
-```
+## SMEP, SMAP and UMIP
 
-With SMEP, an attacker who gains kernel control (e.g., via a kernel vulnerability) cannot redirect execution to shellcode placed in a user page (ret2usr attacks).
+`cpu_protect()` (`arch/cpu_features.c`) turns on what the processor has of these:
 
-## SMAP (Supervisor Mode Access Prevention)
+| | The effect |
+|---|---|
+| SMEP | The kernel cannot execute pages of programs[^intel-sdm-vol3a], so a wrong jump does not run what a program has prepared |
+| SMAP | The kernel cannot read or write them |
+| UMIP | `SGDT`, `SIDT`, `SLDT`, `STR` and `SMSW` in a program are an error. They would tell addresses of the kernel |
 
-SMAP prevents the kernel from inadvertently accessing user memory without explicit `copy_from_user`/`copy_to_user`.
+SMAP needs no exceptions: `copy_from_user()` and `copy_to_user()` look up each page, and use the direct map. So every page fault in ring 0 is a bug of the kernel, and panics. Programs can set the flag `AC`, which turns SMAP off, so the entry of system calls and interrupts clears it.
+
+`tests/panic_smoke.py` tests SMAP and the read-only code, with a module that does what is not allowed.
 
 ## Page Fault Handling for NX Violations
 

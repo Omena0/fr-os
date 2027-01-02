@@ -223,9 +223,7 @@ Page table entries carry a `U/S` (User/Supervisor) bit:
 - **U=0 (Supervisor)**: Page accessible only in ring 0. All kernel memory uses this.
 - **U=1 (User)**: Page accessible from ring 3.
 
-**Neither SMAP nor SMEP is enabled.** Both bits are defined
-(`CR4_SMEP`, `CR4_SMAP` in `src/kernel/include/cpu_features.h`) and neither is
-ever written to CR4.
+SMEP and SMAP keep the kernel from using pages of programs: see [nx-enforcement.md](../security/nx-enforcement.md).
 
 ## Related Documents
 
