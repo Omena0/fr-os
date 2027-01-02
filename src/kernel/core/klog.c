@@ -26,7 +26,6 @@ static bool klog_initialised;
 
 /* Set in klog_init(); before that, timestamps read as zero. */
 static uint64_t boot_tsc;
-static uint64_t tsc_khz;
 
 static const char level_names[] = { 'D', 'I', 'W', 'E', 'F' };
 
@@ -154,20 +153,16 @@ void klog_emit(klog_level_t level, const char *subsystem,
         len++;
 
     uint32_t cpu = percpu_num_cpus() ? this_cpu_id() : 0;
-    uint64_t now = 0;
+    uint64_t now = 0;       /* in microseconds */
 
     /*
      * Read the frequency live rather than from a snapshot. It is filled in by
      * cpu_features_init(), which runs *after* klog_init(), so a cached copy
      * would be zero for the whole boot and every line would read
-     * [    0.000 ...] -- a timestamp that looks real and says nothing.
+     * [    0.000000 ...] -- a timestamp that looks real and says nothing.
      */
     if (klog_initialised && cpu_features.tsc_khz) {
-        /* Convert TSC ticks to milliseconds. Integer arithmetic is used
-         * deliberately: this runs in interrupt context where dividing by a
-         * float would require enabling the FPU. */
-        uint64_t ticks = rdtsc() - boot_tsc;
-        now = ticks * 1000 / cpu_features.tsc_khz;
+        now = (rdtsc() - boot_tsc) * 1000 / cpu_features.tsc_khz;
     }
 
     /*
@@ -198,7 +193,7 @@ void klog_emit(klog_level_t level, const char *subsystem,
         LOG_SGR_GRAY "["
         LOG_SGR_TIME_SECONDS "%5llu"
         LOG_SGR_GRAY "."
-        LOG_SGR_TIME_MILLISECONDS "%03llu"
+        LOG_SGR_TIME_MILLISECONDS "%06llu"
         LOG_SGR_GRAY " cpu"
         LOG_SGR_CPU "%-2u"
         LOG_SGR_GRAY " "
@@ -207,8 +202,8 @@ void klog_emit(klog_level_t level, const char *subsystem,
         "%s%c"
         LOG_SGR_RESET LOG_SGR_GRAY "] "
         "%s%s" LOG_SGR_RESET "\n",
-        (unsigned long long)(now / 1000),
-        (unsigned long long)(now % 1000),
+        (unsigned long long)(now / 1000000),
+        (unsigned long long)(now % 1000000),
         cpu,
         subsystem ? subsystem : "?",
         log_level_color(level),
@@ -247,25 +242,12 @@ void klog_raw(const char *fmt, ...)
 }
 
 /*
- * Initialise logging. Called after the TSC frequency is known so timestamps are
- * real rather than raw cycle counts.
- *
- * The comment above used to be a lie about the call order: main() calls this
- * *before* cpu_features_init(), so the frequency cached here was always 0 and
- * every timestamp in the log read [    0.000 ...] no matter how good the
- * calibration was. The frequency is now read live in klog_emit() instead of
- * snapshotted, so the order stops mattering -- which is the actual fix, because
- * a cached copy of a value that is filled in later is a race with the
- * initialisation sequence, not a scheduling detail.
- *
- * boot_tsc is still taken here, and that is right: it is the origin, and taking
- * it at the first klog call makes timestamps relative to the start of kernel
- * logging rather than to whenever the frequency happened to be discovered.
+ * Initialise logging. Times in the log count from here. They are zero until
+ * cpu_features_init() has found out how fast the clock is.
  */
 void klog_init(void)
 {
     boot_tsc = rdtsc();
-    tsc_khz = 0;
     klog_initialised = true;
 
     for (int i = 0; i < 5; i++)
