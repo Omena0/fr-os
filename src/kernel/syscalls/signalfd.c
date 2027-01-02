@@ -35,6 +35,8 @@ static struct signalfd_siginfo to_record(const struct siginfo_t *info)
         rec.ssi_tid = (u32)info->si_timerid;
     if (info->si_signo == SIGCHLD && info->si_code > 0) {
         rec.ssi_status = info->si_status;
+    } else if (info->si_code > 0 && info->si_code != SI_KERNEL) {
+        rec.ssi_addr = (u64)(uintptr_t)info->si_addr;
     } else {
         rec.ssi_int = info->si_value.sival_int;
         rec.ssi_ptr = (u64)info->si_value.sival_ptr;

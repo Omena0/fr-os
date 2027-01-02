@@ -122,13 +122,18 @@ bool signal_group_is_orphaned(u32 pgid);
  * children still belong to `t`. */
 void signal_orphaned_groups_locked(struct task *t);
 
-long sys_sigaltstack(const struct sigaltstack *user_ss,
-                     const struct sigaltstack *user_oss);
+/* `rsp` is the stack pointer of the program, which tells whether it is on the alternate stack. */
+long sys_sigaltstack(u64 user_new, u64 user_old, u64 rsp);
 
 /* Send a signal to one thread, from the current task. Delivery happens on the
  * way back to user mode, never here, so this is safe from interrupt context.
  * Takes task_all_lock. */
 void signal_send(struct task *t, int sig);
+void signal_send_info(struct task *t, const struct siginfo_t *info);
+
+/* An exception that is the fault of the program, as its signal. `address` and `error` are those of
+ * a page fault: what it was about, and what mm_handle_fault() says. */
+void signal_exception(const struct interrupt_frame *f, u64 address, long error);
 
 /* Send a signal to a process, with what is known about it. Also for interrupt
  * context. */
@@ -186,10 +191,6 @@ bool signal_ends_process(const struct task *t, int sig);
  * return value in regs->rax and before the return path reads the registers. */
 void signal_deliver_syscall(struct syscall_regs *regs, u64 number);
 void signal_deliver_interrupt(struct interrupt_frame *frame);
-
-/* Called from the interrupt exit stub, after interrupt_dispatch and before the
- * frame is restored, to apply a redirect that delivery recorded. */
-void signal_apply_resume(struct interrupt_frame *frame);
 
 /* execve: caught signals return to SIG_DFL, ignored ones stay ignored, and there
  * is no alternate stack. The blocked and pending sets survive the exec, as they do in POSIX. */

@@ -27,26 +27,19 @@
 #include <uapi/syscall.h>
 #include <uapi/errno.h>
 
-/*
- * The register state at a syscall boundary. Only the registers the ABI passes
- * arguments in, plus the two the instruction itself clobbered, are modelled:
- * everything else either has to be preserved by the callee or is dead by the
- * time the return value is in RAX.
- */
+/* The registers of the program at a system call, on the kernel stack. What is here when the call
+ * returns is what the program goes on with. syscall_entry.S pushes and loads them. */
 struct syscall_regs {
-    u64 rax;     /* syscall number in, return value out */
-    u64 rdi;
-    u64 rsi;
-    u64 rdx;
-    u64 r10;
-    u64 r8;
-    u64 r9;
-    u64 rcx;     /* clobbered by SYSCALL: user RIP */
-    u64 r11;     /* clobbered by SYSCALL: user RFLAGS */
-    u64 rip;     /* user RIP, copied out of rcx */
-    u64 rflags;  /* user RFLAGS, copied out of r11 */
-    u64 rsp;     /* user RSP, saved by the entry before the kernel stack */
+    u64 rax;                    /* the number, and then the result */
+    u64 rdi, rsi, rdx, r10, r8, r9;             /* the arguments */
+    u64 rcx, r11;               /* SYSCALL puts RIP and RFLAGS there */
+    u64 rip, rflags, rsp;
+    u64 padding;
+    u64 r15, r14, r13, r12, rbx, rbp;
 };
+
+_Static_assert(offsetof(struct syscall_regs, rsp) == 88, "REG_RSP_OFF in syscall_entry.S");
+_Static_assert(offsetof(struct syscall_regs, r15) == 104, "REG_FRAME_BYTES in syscall_entry.S");
 
 /* The SYSCALL entry point, in syscall_entry.S. Named here because LSTAR is
  * loaded with its address and the two must not drift. */

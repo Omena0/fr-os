@@ -27,15 +27,33 @@ Signals are delivered at defined safe points:
 
 ## Signal Frame
 
-When a handler is invoked, the kernel puts this on the user stack, or on the alternate one, from the lowest address up:
+When a handler is invoked, the kernel puts a `struct sig_frame` (`proc/signal_frame.c`) on the user stack, or on the alternate one. From the lowest address up, it has:
 
-| What | Size |
+| What | |
 |---|---|
-| The address of the restorer, to which the handler returns | 8 |
-| `struct sig_saved`: the registers, `RIP`, `RFLAGS`, the signal mask, and the x87 and SSE registers as `FXSAVE` stores them | 624 |
-| With `SA_SIGINFO`, the `siginfo_t` and an empty context | 160 |
+| The address of the restorer | The handler returns to it, and it calls `rt_sigreturn` |
+| `ucontext_t` | All registers, the signal mask, the alternate stack, and the number, error code and address of the last exception |
+| `siginfo_t` | What is known about the signal |
+| The x87 and SSE registers | As `FXSAVE` stores them; `uc_mcontext.fpregs` points to them |
 
-The callee-saved registers are not in it, because the handler is a function and gives them back. It starts with `RSP` at the address of the restorer, and with the x87 and SSE registers as a new program has them. `rt_sigreturn` restores everything. It returns with `IRETQ` if `RCX` and `R11` have values of their own, which `SYSRETQ` would destroy: an interrupt can have stopped the program anywhere, and not only in a system call.
+The layouts of `ucontext_t` and `mcontext_t` are those of Linux (`uapi/ucontext.h`). The handler gets pointers to them as its second and third argument, and starts with the x87 and SSE registers as a new program has them.
+
+`rt_sigreturn` restores everything from there, so a handler can change where and with what the program goes on. It cannot choose the flags that are not for programs, such as the one for interrupts. The return is an `IRETQ` if `RCX` and `R11` have values of their own, which `SYSRETQ` would destroy: an interrupt can have stopped the program anywhere, and not only in a system call.
+
+## Exceptions
+
+An exception in a program is a signal to the thread that caused it (`proc/exception.c`). `si_code` says what was wrong and `si_addr` where:
+
+| Signal | `si_code` | `si_addr` |
+|---|---|---|
+| `SIGSEGV` | `SEGV_MAPERR`, `SEGV_ACCERR` | The address of the access |
+| `SIGSEGV` | `SI_KERNEL`: an instruction that is not for programs, or an address that cannot be one | None |
+| `SIGBUS` | `BUS_ADRERR` after the end of a file, `BUS_OBJERR` for an error of the disk | The address of the access |
+| `SIGFPE` | `FPE_INTDIV`, `FPE_FLTDIV`, `FPE_FLTINV`, ... | The instruction |
+| `SIGILL` | `ILL_ILLOPN` | The instruction |
+| `SIGTRAP` | `SI_KERNEL` for `INT3`, `TRAP_TRACE` for a single step | The instruction after the step |
+
+Such a signal is delivered also if it is blocked or ignored, and ends the program then, as it cannot go on.
 
 ## Shared and Private State
 
@@ -123,12 +141,9 @@ What exists today, measured against the sections above:
   restorer, which issues `rt_sigreturn`. The handler's signal is blocked during
   the call unless `SA_NODEFER`; `sa_mask` is added to the mask; `SA_RESETHAND`
   restores the default disposition on entry.
-- **SA_SIGINFO.** With `SA_SIGINFO` the handler receives three arguments —
-  the signal number, a pointer to a `siginfo_t` (with `si_signo`, `si_code`
-  (`SI_USER` for `kill`, `SI_TKILL` for `tkill`
-  and `raise`, `SI_QUEUE` for `sigqueue`), and `si_pid`/`si_uid` naming the
-  sender), and a pointer to an opaque context. A fault records the
-  faulting task as the sender, and the terminal's signal characters record 0.
+- **siginfo_t.** `si_code` is `SI_USER` for `kill`, `SI_TKILL` for `tkill` and `raise`, and
+  `SI_QUEUE` for `sigqueue`. `si_pid` and `si_uid` name the sender, and are 0 for the terminal's
+  signal characters and for exceptions.
 - **Interruption of blocking calls.** Only a signal that runs a handler or ends
   the process interrupts a call. A stop happens inside the call, which goes on
   waiting after SIGCONT, and ignored signals have no effect. With `SA_RESTART`

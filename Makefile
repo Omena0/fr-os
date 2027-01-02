@@ -670,6 +670,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_tty.c \
 		 tests/runtime/kernel/test_pty.c \
 		 tests/runtime/kernel/test_signals.c \
+		 tests/runtime/kernel/test_signal_context.c \
 		 tests/runtime/kernel/test_prctl.c \
 		 tests/runtime/kernel/test_users.c \
 		 tests/runtime/kernel/test_usage.c \

@@ -526,6 +526,14 @@ void cpu_features_init(void)
         klog(KLOG_WARN, "cpu: no NX support; user/kernel separation is weaker than intended\n");
 }
 
+void cpu_enable_fpu(void)
+{
+    /* Exceptions of the x87 and of SSE have vectors of their own. Without these bits they are an
+     * interrupt of the old PC and an invalid instruction. */
+    write_cr0((read_cr0() & ~(u64)CR0_EM) | CR0_MP | CR0_NE);
+    write_cr4(read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
+}
+
 static bool has_smap;
 
 void cpu_protect(void)

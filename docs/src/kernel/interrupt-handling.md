@@ -105,9 +105,7 @@ The static assertions in `interrupt.h` pin these offsets at compile time against
 4. Deliver signals, if the interrupt came from a program.
 5. If this is the outermost interrupt and the tick asked for it, call the scheduler. It may switch to another task, which is why the controller is told before.
 
-**Exit**: `iretq` restores the registers and returns to the interrupted code, user or kernel. Nothing is popped in C; the whole frame is consumed by the instruction that ends the stub, which is why the stub restores the stack pointer it saved before switching rather than relying on anything the C code left behind.
-
-Between `interrupt_dispatch` and the restore, the stub calls `signal_apply_resume(frame)`. That is the only place a redirect recorded during dispatch (a signal handler being entered, for example) is written into the CPU-saved frame. It copies the record from `struct task` and does nothing when no record is pending, so ordinary interrupts pay one comparison.
+**Exit**: the stub loads all registers from the `struct interrupt_frame` and ends with `iretq`. So whoever changes the frame changes what the interrupted code goes on with, which is how a program gets into the handler of a signal.
 
 ## Setting Up
 

@@ -23,6 +23,7 @@
 #include <waitqueue.h>
 #include <uapi/errno.h>
 #include <uapi/signal.h>
+#include "signal_frame.h"
 
 /* Signals that stop the process by default. */
 #define SIG_STOP_MASK (SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) | \
@@ -33,45 +34,14 @@
 #define SIG_FAULT_MASK (SIG_BIT(SIGSEGV) | SIG_BIT(SIGBUS) | SIG_BIT(SIGFPE) | \
                         SIG_BIT(SIGILL) | SIG_BIT(SIGTRAP))
 
-/* Below the user stack pointer, a leaf function may keep data in the 128 bytes
- * the SysV ABI calls the red zone; the handler frame has to go below that. */
-#define SIG_RED_ZONE    128
-
-/* The frame a handler finds on the user stack, at the address rt_sigreturn is
- * entered with. Field order is fixed: it is read back by sys_rt_sigreturn(). */
-struct sig_saved {
-    u64 rax, rdi, rsi, rdx, r10, r8, r9, rcx, r11, rip, rflags, rsp, blocked, unused;
-    u8 fpu[FPU_STATE_BYTES];
-} __attribute__((aligned(16)));
-#define SIG_FRAME_BYTES sizeof(struct sig_saved)
-
-/* SA_SIGINFO stages a struct siginfo_t and an unsigned context below the saved
- * frame in the same stack region. Both are 16-aligned and fixed-size. */
-#define SIG_INFO_BYTES 32       /* == sizeof(struct siginfo_t), rounded up */
-#define SIG_UC_BYTES   128      /* opaque ucontext placeholder, 16-aligned */
-
-/* The RFLAGS bits a user program may choose: CF PF AF ZF SF TF DF OF. IF is
- * forced on, and IOPL, NT, AC, ID and the rest stay as the kernel set them. */
-#define RFLAGS_USER_MASK 0xDD5ULL
-#define RFLAGS_FIXED     0x202ULL
-
-/* The registers a signal frame preserves, as pointers into whichever frame the
- * return path owns: struct syscall_regs or struct interrupt_frame. Both have all
- * twelve. */
-struct sig_regs {
-    u64 *rax, *rdi, *rsi, *rdx, *r10, *r8, *r9, *rcx, *r11, *rip, *rflags, *rsp;
-    bool restart;       /* the call returned -ERESTARTSYS */
-    u64 number;         /* and this is its system call number */
-};
-
 /* Length of the SYSCALL instruction that RIP points after. */
 #define SYSCALL_INSN_BYTES 2
 
 /* Make the interrupted system call run again when user mode resumes. */
 static void sig_restart_call(struct sig_regs *r)
 {
-    *r->rax = r->number;
-    *r->rip -= SYSCALL_INSN_BYTES;
+    *r->at[REG_RAX] = r->number;
+    *r->at[REG_RIP] -= SYSCALL_INSN_BYTES;
     r->restart = false;
 }
 
@@ -478,16 +448,20 @@ static struct siginfo_t info_from(const struct task *sender, int sig, int code)
     };
 }
 
+void signal_send_info(struct task *t, const struct siginfo_t *info)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+
+    send_locked(t, false, info);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+}
+
 void signal_send(struct task *t, int sig)
 {
     struct siginfo_t info = info_from(current_task(), sig, SI_USER);
-    u64 flags;
 
-    if (!t || !sig_in_range(sig))
-        return;
-    flags = spinlock_irqsave(&task_all_lock);
-    send_locked(t, false, &info);
-    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    if (t && sig_in_range(sig))
+        signal_send_info(t, &info);
 }
 
 void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info)
@@ -715,108 +689,20 @@ void signal_end_other_threads(struct task *me)
         task_exit_current(p->exit_code);
 }
 
-static void sig_setup_frame(struct task *t, int sig,
-                const struct kernel_sigaction *ka,
-                struct sig_regs *r, const struct siginfo_t *info)
+static void enter_handler(struct task *t, int sig, const struct kernel_sigaction *ka,
+                          const struct siginfo_t *info, struct sig_regs *r)
 {
-    struct sig_saved s;
-    u64 handler = ka->sa_handler;
-    u64 restorer = ka->sa_restorer;
-    u64 base, top, frame, entry_sp, info_addr, uc_addr;
-    bool on_alt = false;
-    bool with_info = (ka->sa_flags & SA_SIGINFO) != 0;
-    u64 extra = with_info ? (SIG_INFO_BYTES + SIG_UC_BYTES) : 0;
+    u64 mask = t->sig_mask_temporary ? t->sig_mask_saved : t->sig_mask;
 
-    if (!(ka->sa_flags & SA_RESTORER) || restorer == 0)
+    if (!signal_frame_push(t, sig, ka, info, mask, r))
         sig_terminate(SIGSEGV);
-    if (*r->rsp < SIG_RED_ZONE + SIG_FRAME_BYTES + 8 + extra)
-        sig_terminate(SIGSEGV);
-
-    /* SA_ONSTACK runs the handler on the task's alternate stack when it is
-     * configured and the task is not already running a handler there. Once we
-     * are on the alternate stack, *r->rsp already points into it, so a nested
-     * delivery keeps growing down through it rather than re-entering the top. */
-    base = *r->rsp;
-    if ((ka->sa_flags & SA_ONSTACK) && t->ss_size && t->ss_sp &&
-        !(t->ss_flags & SS_ONSTACK)) {
-        base = t->ss_sp + t->ss_size;
-        on_alt = true;
-    }
-    top = (base - SIG_RED_ZONE) & ~0xFULL;
-
-    /* Frame layout, lowest address first: the return address slot the handler
-     * is entered with, the saved context above it, and for SA_SIGINFO the
-     * siginfo_t and ucontext above that. The handler's entry point is the
-     * lowest byte of the block, so nothing the handler pushes can reach the
-     * staged siginfo/ucontext, and - critically - the ucontext region can
-     * never overlap the restorer slot at entry_sp. */
-    if (with_info) {
-        uc_addr = top - SIG_UC_BYTES;
-        info_addr = uc_addr - SIG_INFO_BYTES;
-        frame = info_addr - SIG_FRAME_BYTES;
-    } else {
-        frame = top - SIG_FRAME_BYTES;
-    }
-    entry_sp = frame - 8;
-    if (on_alt) {
-        u64 bottom = frame;
-
-        if (bottom < t->ss_sp || entry_sp < t->ss_sp)
-            sig_terminate(SIGSEGV);
-        t->ss_flags |= SS_ONSTACK;
-    }
-
-    s.rax = *r->rax;
-    s.rdi = *r->rdi;
-    s.rsi = *r->rsi;
-    s.rdx = *r->rdx;
-    s.r10 = *r->r10;
-    s.r8 = *r->r8;
-    s.r9 = *r->r9;
-    s.rcx = *r->rcx;
-    s.r11 = *r->r11;
-    s.rip = *r->rip;
-    s.rflags = *r->rflags;
-    s.rsp = *r->rsp;
-    s.blocked = t->sig_mask_temporary ? t->sig_mask_saved : t->sig_mask;
-    s.unused = 0;
-    /* The kernel does not use these registers, so they are still those of the program. */
-    fpu_save(s.fpu);
     t->sig_mask_temporary = false;
-
-    /* The handler is entered as if called: its return address (the restorer)
-     * sits at entry_sp, and entry_sp + 8 is the saved context. */
-
-    if (copy_to_user(frame, &s, sizeof(s)) < 0)
-        sig_terminate(SIGSEGV);
-    if (copy_to_user(entry_sp, &restorer, sizeof(restorer)) < 0)
-        sig_terminate(SIGSEGV);
-
-    if (with_info) {
-        u8 zero_uc[SIG_UC_BYTES] = { 0 };
-
-        if (copy_to_user(info_addr, info, sizeof(*info)) < 0 ||
-            copy_to_user(uc_addr, zero_uc, sizeof(zero_uc)) < 0)
-            sig_terminate(SIGSEGV);
-    }
-
     t->sig_mask |= ka->sa_mask;
     if (!(ka->sa_flags & SA_NODEFER))
         t->sig_mask |= SIG_BIT(sig);
     t->sig_mask &= ~SIG_UNBLOCKABLE;
-
     if (ka->sa_flags & SA_RESETHAND)
         action_set(t, sig, &(struct kernel_sigaction){ 0 });
-
-    *r->rsp = entry_sp;
-    *r->rip = handler;
-    *r->rdi = (u64)sig;
-    *r->rsi = with_info ? info_addr : 0;
-    *r->rdx = with_info ? uc_addr : 0;
-    *r->rcx = handler;
-    *r->rflags &= ~RFLAGS_DF;
-    *r->r11 = *r->rflags;
-    fpu_reset();
 }
 
 bool signal_interrupted(void)
@@ -900,12 +786,14 @@ bool signal_ends_process(const struct task *t, int sig)
     return signal_is_discarded(t, sig) || t->sighand->actions[sig].sa_handler == SIGACT_DFL;
 }
 
-static bool signal_deliver(struct sig_regs *r)
+/* Whether signal_deliver() has something to do, which is rare. */
+static bool has_news(const struct task *t)
 {
-    struct task *t = current_task();
+    return sig_next(t) || t->sig_mask_temporary || process_stopping(t) || must_die(t);
+}
 
-    if (!t)
-        return false;
+static void signal_deliver(struct task *t, struct sig_regs *r)
+{
     for (;;) {
         struct kernel_sigaction ka;
         struct siginfo_t info;
@@ -924,7 +812,7 @@ static bool signal_deliver(struct sig_regs *r)
         if (!sig) {
             if (r->restart)
                 sig_restart_call(r);
-            return false;
+            return;
         }
         effect = sig_effect(t, sig);
         if (!sig_take(t, sig, &info) || effect == SIG_NOTHING)
@@ -942,168 +830,28 @@ static bool signal_deliver(struct sig_regs *r)
             if (ka.sa_flags & SA_RESTART)
                 sig_restart_call(r);
             else
-                *r->rax = (u64)-EINTR;
+                *r->at[REG_RAX] = (u64)-EINTR;
         }
-        sig_setup_frame(t, sig, &ka, r, &info);
-        return true;
+        enter_handler(t, sig, &ka, &info, r);
+        return;
     }
 }
 
 void signal_deliver_syscall(struct syscall_regs *regs, u64 number)
 {
-    struct sig_regs r = {
-        .rax = &regs->rax, .rdi = &regs->rdi, .rsi = &regs->rsi,
-        .rdx = &regs->rdx, .r10 = &regs->r10, .r8 = &regs->r8,
-        .r9 = &regs->r9, .rcx = &regs->rcx, .r11 = &regs->r11,
-        .rip = &regs->rip, .rflags = &regs->rflags, .rsp = &regs->rsp,
-        .restart = (s64)regs->rax == -ERESTARTSYS, .number = number,
-    };
+    bool restart = (s64)regs->rax == -ERESTARTSYS;
+    struct task *t = current_task();
 
-    signal_deliver(&r);
+    if (t && (restart || has_news(t)))
+        signal_deliver(t, &(struct sig_regs){ SIG_REGS_OF(regs), restart, number });
 }
 
 void signal_deliver_interrupt(struct interrupt_frame *frame)
 {
     struct task *t = current_task();
-    struct sig_resume *rec;
-    struct sig_regs r = { 0 };
 
-    if (!t || (!sig_next(t) && !process_stopping(t) && !must_die(t)))
-        return;
-
-    rec = &t->sig_resume;
-    rec->rax = frame->rax;
-    rec->rdi = frame->rdi;
-    rec->rsi = frame->rsi;
-    rec->rdx = frame->rdx;
-    rec->rcx = frame->rcx;
-    rec->r8 = frame->r8;
-    rec->r9 = frame->r9;
-    rec->r10 = frame->r10;
-    rec->r11 = frame->r11;
-    rec->rip = frame->rip;
-    rec->rflags = frame->rflags;
-    rec->rsp = frame->rsp;
-
-    r.rax = &rec->rax;
-    r.rdi = &rec->rdi;
-    r.rsi = &rec->rsi;
-    r.rdx = &rec->rdx;
-    r.r10 = &rec->r10;
-    r.r8 = &rec->r8;
-    r.r9 = &rec->r9;
-    r.rcx = &rec->rcx;
-    r.r11 = &rec->r11;
-    r.rip = &rec->rip;
-    r.rflags = &rec->rflags;
-    r.rsp = &rec->rsp;
-
-    rec->valid = signal_deliver(&r);
-}
-
-void signal_apply_resume(struct interrupt_frame *frame)
-{
-    struct task *t = current_task();
-    struct sig_resume *rec;
-
-    if (!t || !t->sig_resume.valid)
-        return;
-    rec = &t->sig_resume;
-    rec->valid = false;
-    frame->rax = rec->rax;
-    frame->rdi = rec->rdi;
-    frame->rsi = rec->rsi;
-    frame->rdx = rec->rdx;
-    frame->rcx = rec->rcx;
-    frame->r8 = rec->r8;
-    frame->r9 = rec->r9;
-    frame->r10 = rec->r10;
-    frame->r11 = rec->r11;
-    frame->rip = rec->rip;
-    frame->rflags = rec->rflags;
-    frame->rsp = rec->rsp;
-}
-
-long sys_rt_sigreturn(struct syscall_regs *regs)
-{
-    struct task *t = current_task();
-    struct sig_saved s;
-
-    if (!t)
-        return -ESRCH;
-    if (copy_from_user(&s, regs->rsp, sizeof(s)) < 0)
-        sig_terminate(SIGSEGV);
-    if (s.rip >= USER_ADDRESS_MAX || s.rsp >= USER_ADDRESS_MAX)
-        sig_terminate(SIGSEGV);
-
-    regs->rdi = s.rdi;
-    regs->rsi = s.rsi;
-    regs->rdx = s.rdx;
-    regs->r10 = s.r10;
-    regs->r8 = s.r8;
-    regs->r9 = s.r9;
-    regs->rip = s.rip;
-    regs->rcx = s.rcx;
-    regs->r11 = s.r11;
-    regs->rflags = (s.rflags & RFLAGS_USER_MASK) | RFLAGS_FIXED;
-    fpu_restore_user(s.fpu);
-    regs->rsp = s.rsp;
-    t->sig_mask = s.blocked & ~SIG_UNBLOCKABLE;
-    /* Leaving a handler that ran on the alternate stack. */
-    t->ss_flags &= ~SS_ONSTACK;
-    return (long)s.rax;
-}
-
-long sys_sigaltstack(const struct sigaltstack *user_ss,
-                     const struct sigaltstack *user_oss)
-{
-    struct task *t = current_task();
-    struct sigaltstack nss;
-    struct sigaltstack oss;
-
-    if (!t)
-        return -ESRCH;
-
-    oss.ss_sp = (void *)(uintptr_t)t->ss_sp;
-    oss.ss_size = (size_t)t->ss_size;
-    oss.ss_flags = (int)(t->ss_flags & SS_ONSTACK);
-    if (!t->ss_sp && !t->ss_size)
-        oss.ss_flags |= SS_DISABLE;
-
-    if (user_oss) {
-        if (copy_to_user((u64)(uintptr_t)user_oss, &oss, sizeof(oss)) < 0)
-            return -EFAULT;
-    }
-
-    if (!user_ss)
-        return 0;
-
-    if (copy_from_user(&nss, (u64)(uintptr_t)user_ss, sizeof(nss)) < 0)
-        return -EFAULT;
-
-    if (nss.ss_flags == SS_DISABLE) {
-        /* Cannot disable or replace the stack we are currently running on. */
-        if (t->ss_flags & SS_ONSTACK)
-            return -EPERM;
-        t->ss_sp = 0;
-        t->ss_size = 0;
-        t->ss_flags = 0;
-        return 0;
-    }
-    if (nss.ss_flags != 0)
-        return -EINVAL;
-    if (t->ss_flags & SS_ONSTACK)
-        return -EPERM;
-    if (!nss.ss_sp || nss.ss_size < MINSIGSTKSZ)
-        return -EINVAL;
-    if ((uintptr_t)nss.ss_sp > USER_ADDRESS_MAX ||
-        nss.ss_size > USER_ADDRESS_MAX - (uintptr_t)nss.ss_sp)
-        return -EINVAL;
-
-    t->ss_sp = (u64)(uintptr_t)nss.ss_sp;
-    t->ss_size = nss.ss_size;
-    t->ss_flags = 0;
-    return 0;
+    if (t && has_news(t))
+        signal_deliver(t, &(struct sig_regs){ .at = SIG_REGS_OF(frame) });
 }
 
 /* SIGCONT is for everybody in the session: a shell has to be able to continue a program that
@@ -1397,5 +1145,4 @@ void signal_exec_reset(struct task *t)
     /* The alternate stack was in the old address space. */
     t->ss_sp = 0;
     t->ss_size = 0;
-    t->ss_flags = 0;
 }

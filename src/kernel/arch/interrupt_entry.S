@@ -31,6 +31,11 @@
 
 #define MSR_GS_BASE        0xC0000101
 
+/* Offsets in struct interrupt_frame, where static asserts compare them. */
+#define FRAME_VECTOR    120
+#define FRAME_RIP       136
+#define FRAME_CS        144
+
     .section .text
 
 /*
@@ -55,27 +60,9 @@
     .popsection
 .endm
 
-/*
- * Only the caller-saved registers are saved. R12-R15, RBX and RBP are
- * callee-saved, so the interrupted code already holds them somewhere safe;
- * saving them here would cost six stores on every interrupt to preserve values
- * no handler can have clobbered. RSP and RBP are excluded for the same reason.
- *
- * RAX is in the first list and used to be missing from it. The eight that were
- * saved are the System V caller-saved set *minus RAX* -- not a smaller job,
- * the same list with the one register every C function may destroy left out.
- * IRETQ does not restore general-purpose registers, so a handler that clobbers
- * RAX silently changes the interrupted code's RAX. See the note on
- * struct interrupt_frame for how that presents.
- *
- * Push order is the *reverse* of the declaration order, and that is load-bearing
- * rather than stylistic: a push decrements RSP first, so the register pushed
- * last ends up at the lowest address. Pushing rdi first put rdi at offset 56 and
- * r11 at offset 0 -- exactly backwards from the FRAME_* block below and from
- * struct interrupt_frame. save_regs and restore_regs were a matched pair and so
- * restored correctly, which is why nothing ever crashed: every frame the kernel
- * ever reported had its argument registers in reverse order.
- */
+/* All registers that the CPU has not pushed, as struct interrupt_frame has them. A handler in C
+ * gives the last six back by itself. They are here because a signal needs the whole state of the
+ * program, and panics want to show it. */
 .macro    save_regs
     pushq    %r11
     pushq    %r10
@@ -86,10 +73,21 @@
     pushq    %rsi
     pushq    %rdi
     pushq    %rax
+    pushq    %rbx
+    pushq    %rbp
+    pushq    %r12
+    pushq    %r13
+    pushq    %r14
+    pushq    %r15
 .endm
 
-/* The exact inverse, so the two cannot be updated independently. */
 .macro    restore_regs
+    popq    %r15
+    popq    %r14
+    popq    %r13
+    popq    %r12
+    popq    %rbp
+    popq    %rbx
     popq    %rax
     popq    %rdi
     popq    %rsi
@@ -116,8 +114,7 @@ interrupt_stubs:
     .noaltmacro
 
 /*
- * The body of all stubs but three. It builds struct interrupt_frame, whose offsets are at the
- * end of this file.
+ * The body of all stubs but three. It builds struct interrupt_frame.
  *
  * In ring 3 the base of GS is that of the program (percpu.h). The handler can sleep and another
  * task can run meanwhile, but the base is that of the kernel whenever the kernel runs. So what
@@ -130,8 +127,6 @@ interrupt_common:
 1:    save_regs
     movq    %rsp, %rdi            /* struct interrupt_frame * */
     call    interrupt_dispatch
-    movq    %rsp, %rdi            /* exit path: apply a signal redirect */
-    call    signal_apply_resume
     cli                    /* an interrupt after SWAPGS would find the wrong base */
     restore_regs
     addq    $16, %rsp            /* vector and the error-code slot */
@@ -150,8 +145,6 @@ interrupt_common:
 interrupt_paranoid:
     save_regs
     movq    %rsp, %rdi
-    pushq    %rbx
-    pushq    %rbp            /* where frame_interrupted_rbp() looks */
     xorl    %ebx, %ebx
     movl    $MSR_GS_BASE, %ecx
     rdmsr
@@ -165,9 +158,7 @@ interrupt_paranoid:
     testl    %ebx, %ebx
     jz    1f
     swapgs
-1:    popq    %rbp
-    popq    %rbx
-    restore_regs
+1:    restore_regs
     addq    $16, %rsp
     iretq
 
@@ -425,34 +416,3 @@ ret_to_user_regs:
     swapgs
     iretq
     .size    ret_to_user_regs, . - ret_to_user_regs
-
-/* ------------------------------------------------- frame layout asserts --- */
-
-/*
- * The authoritative frame offsets, measured from RSP at the moment
- * interrupt_dispatch is entered. interrupt.h mirrors these numbers in
- * struct interrupt_frame and static-asserts them, so a change here that is not
- * mirrored there fails the build.
- *
- * Ring-3 (user interrupt) frame:  128 bytes (includes CPU-pushed RSP/SS)
- * Ring-0 (kernel interrupt) frame: 112 bytes (no RSP/SS pushed by CPU)
- * The struct uses the ring-3 layout; for ring-0 only the prefix up to
- * FRAME_RFLAGS (offset 104) is valid. See frame_user_rsp() in interrupt.h.
- */
-    .set FRAME_RAX,        0
-    .set FRAME_RDI,        8
-    .set FRAME_RSI,        16
-    .set FRAME_RDX,        24
-    .set FRAME_RCX,        32
-    .set FRAME_R8,        40
-    .set FRAME_R9,        48
-    .set FRAME_R10,        56
-    .set FRAME_R11,        64
-    .set FRAME_VECTOR,    72
-    .set FRAME_ERROR_CODE,    80
-    .set FRAME_RIP,        88
-    .set FRAME_CS,        96
-    .set FRAME_RFLAGS,    104
-    .set FRAME_RSP,        112
-    .set FRAME_SS,        120
-    .set FRAME_SIZE,    128        /* ring-3 frame size; ring-0 is 112 */

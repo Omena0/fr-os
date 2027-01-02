@@ -112,6 +112,24 @@ typedef struct sigaltstack stack_t;
 #define CLD_STOPPED   5
 #define CLD_CONTINUED 6
 
+/* For exceptions, where si_addr says which address. That is where the access went for SIGSEGV and
+ * SIGBUS, and the instruction for the others. */
+#define ILL_ILLOPN    2    /* no such instruction */
+#define FPE_INTDIV    1    /* an integer divided by 0, or a quotient that does not fit */
+#define FPE_INTOVF    2
+#define FPE_FLTDIV    3
+#define FPE_FLTOVF    4
+#define FPE_FLTUND    5
+#define FPE_FLTRES    6    /* not exact */
+#define FPE_FLTINV    7    /* no meaning, such as 0/0 */
+#define SEGV_MAPERR   1    /* nothing is mapped there */
+#define SEGV_ACCERR   2    /* the protection does not allow it */
+#define BUS_ADRALN    1    /* not aligned */
+#define BUS_ADRERR    2    /* the file ends before it */
+#define BUS_OBJERR    3    /* the disk has an error */
+#define TRAP_BRKPT    1
+#define TRAP_TRACE    2
+
 union sigval {
     int   sival_int;
     void *sival_ptr;
@@ -130,6 +148,7 @@ struct siginfo_t {
     union {
         union sigval si_value;  /* sigqueue, or set for the timer */
         int si_status;   /* SIGCHLD: exit code or signal, by si_code */
+        void *si_addr;   /* an exception */
     };
 };
 

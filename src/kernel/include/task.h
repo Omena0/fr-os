@@ -255,11 +255,6 @@ STATIC_ASSERT(offsetof(struct fork_regs, r11) == 128, "fork_regs.r11 offset");
 struct sighand;
 struct sig_process;
 
-struct sig_resume {
-    bool valid;
-    u64 rax, rdi, rsi, rdx, rcx, r8, r9, r10, r11, rip, rflags, rsp;
-};
-
 struct task {
     /* --- identity ------------------------------------------------------- */
     u32 pid;
@@ -377,17 +372,15 @@ struct task {
      * back to. See signal_wait_mask_begin(). */
     u64 sig_mask_saved;
     bool sig_mask_temporary;
-    /* Alternate signal stack (sigaltstack). Zeroed by task_alloc: the default
-     * is "no alternate stack". SS_ONSTACK in ss_flags records that the task is
-     * currently executing a handler on it. */
+    /* The alternate stack for signals, or none if the size is 0. */
     u64 ss_sp;
     u64 ss_size;
-    u32 ss_flags;
+    /* The last exception of the program, for the context that a handler gets. */
+    struct {
+        u64 vector, error_code, address;
+    } exception;
     /* Signal that ended this thread, or 0. wait4 reports it as a signal death. */
     int term_signal;
-    /* A redirect recorded by signal delivery on an interrupt exit. The exit
-     * path copies it into the CPU-saved frame; dispatch never writes the frame. */
-    struct sig_resume sig_resume;
 
     /* --- process relationships ------------------------------------------- */
     struct list_head sibling;   /* on the parent's children list */

@@ -354,6 +354,9 @@ void cpu_features_init(void);
 /* Turn on what protects the kernel from programs and from itself. Needs its page tables. */
 void cpu_protect(void);
 
+/* Programs may use the x87 and SSE, and their exceptions are reported as such. */
+void cpu_enable_fpu(void);
+
 /* For an interrupt from ring 3. Programs can set the flag AC, with which SMAP does nothing. */
 void cpu_forbid_user_access(void);
 

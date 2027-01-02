@@ -94,6 +94,9 @@
 - Fixed: programs could use the I/O ports of some hardware, such as the disk and the keyboard controller, and could stop the whole system with the trap flag. Neither needed to be root.
 - A kernel whose stack is full says so, and does not just reset the machine.
 - `int3` is `SIGTRAP`, as debuggers expect, and not `SIGSEGV`. There is one message for a program that ends because of an exception, and none if it handles the signal.
+- Handlers for signals get a real `ucontext_t`, with all registers of the program, and can change them. For exceptions, `siginfo_t` has the address and the reason.
+- Fixed: exceptions of SSE calculations were `SIGILL` and not `SIGFPE`.
+- Fixed: after a handler had returned, the kernel thought that the program was off its alternate stack, also if another handler was still on it.
 
 ## 0D
 

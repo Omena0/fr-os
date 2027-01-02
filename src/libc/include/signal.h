@@ -9,6 +9,7 @@
 #define SIGNAL_H
 
 #include <uapi/signal.h>
+#include <uapi/ucontext.h>
 #include <uapi/syscall.h>
 #include <sys/types.h>
 

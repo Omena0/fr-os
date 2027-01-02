@@ -132,49 +132,12 @@ static const char *const exception_names[VECTOR_EXCEPTIONS_MAX] = {
     [31]                          = "reserved",
 };
 
-static const char *exception_name(uint64_t vector)
+const char *exception_name(u64 vector)
 {
     if (vector >= VECTOR_EXCEPTIONS_MAX)
         return "unknown vector";
     return exception_names[vector] ? exception_names[vector]
                        : "unnamed vector";
-}
-
-/* An exception in a program becomes a signal. `address` is the one that a page fault was about. */
-static void blame_program(const struct interrupt_frame *f, u64 address, long error)
-{
-    struct task *t = current_task();
-    int sig;
-
-    switch (f->vector) {
-    case VECTOR_DIVIDE_ERROR:
-    case VECTOR_FP_ERROR:
-    case VECTOR_SIMD_FP_ERROR:
-        sig = SIGFPE;
-        break;
-    case VECTOR_INVALID_OPCODE:
-        sig = SIGILL;
-        break;
-    case VECTOR_DEBUG:
-    case VECTOR_BREAKPOINT:
-        sig = SIGTRAP;
-        break;
-    default:
-        /* A mapping that is fine, of a file that has no such page or cannot be read, is SIGBUS. */
-        sig = error == -ENXIO || error == -EIO || error == -ENOSPC ? SIGBUS : SIGSEGV;
-        break;
-    }
-    if (signal_ends_process(t, sig)) {
-        char access[48] = "";
-
-        if (f->vector == VECTOR_PAGE_FAULT)
-            ksnprintf(access, sizeof(access), ", %s of %#lx",
-                      f->error_code & PF_FETCH ? "execution" :
-                      f->error_code & PF_WRITE ? "write" : "read", (unsigned long)address);
-        klog(KLOG_WARN, "#EXC %s in %s (pid %u) at %#lx%s: signal %d",
-             exception_name(f->vector), t->comm, t->pid, (unsigned long)f->rip, access, sig);
-    }
-    signal_send(t, sig);
 }
 
 /* The access that led to a double fault was to the page below the stack, where nothing is. */
@@ -206,19 +169,19 @@ static void exception_handler(struct interrupt_frame *f)
             if (!error)
                 return;
         }
-        blame_program(f, address, error);
+        signal_exception(f, address, error);
         return;
     }
 
     if (f->vector == VECTOR_PAGE_FAULT)
-        panic_exception(f, frame_interrupted_rbp(f), "page fault: %s of 0x%016lx, which %s",
-                        f->error_code & 16 ? "execution" : f->error_code & 2 ? "write"
+        panic_exception(f, "page fault: %s of 0x%016lx, which %s",
+                        f->error_code & PF_FETCH ? "execution" : f->error_code & PF_WRITE ? "write"
                                                                              : "read",
                         (unsigned long)read_cr2(),
                         f->error_code & 1 ? "is not allowed" : "is not mapped");
     if (f->vector == VECTOR_DOUBLE_FAULT && stack_is_full())
-        panic_exception(f, frame_interrupted_rbp(f), "the stack of the kernel is full");
-    panic_exception(f, frame_interrupted_rbp(f), "%s (vector %lu, error 0x%lx) in ring %lu",
+        panic_exception(f, "the stack of the kernel is full");
+    panic_exception(f, "%s (vector %lu, error 0x%lx) in ring %lu",
                     exception_name(f->vector), (unsigned long)f->vector,
                     (unsigned long)f->error_code, (unsigned long)(f->cs & 3));
 }

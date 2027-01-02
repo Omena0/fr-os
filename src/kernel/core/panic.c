@@ -80,16 +80,18 @@ static void show_where(u64 rip, bool is_return)
         (unsigned long long)now % 1000);
 }
 
-static void show_registers(const struct interrupt_frame *f, u64 rbp)
+static void show_registers(const struct interrupt_frame *f)
 {
     const struct {
         const char *name;
         u64 value;
     } r[] = {
-        { "rip", f->rip }, { "rsp", f->rsp }, { "rbp", rbp },
+        { "rip", f->rip }, { "rsp", f->rsp }, { "rbp", f->rbp },
         { "rax", f->rax }, { "rcx", f->rcx }, { "rdx", f->rdx },
         { "rsi", f->rsi }, { "rdi", f->rdi }, { "r8", f->r8 },
         { "r9", f->r9 }, { "r10", f->r10 }, { "r11", f->r11 },
+        { "rbx", f->rbx }, { "r12", f->r12 }, { "r13", f->r13 },
+        { "r14", f->r14 }, { "r15", f->r15 }, { "ss", f->ss },
         { "cr2", read_cr2() }, { "cr3", read_cr3() }, { "flags", f->rflags },
     };
 
@@ -223,7 +225,7 @@ static __noreturn void panic_common(const char *fmt, __builtin_va_list ap,
     say("\n\033[0;97;41m KERNEL PANIC \033[0;1m %s\033[0m\n\n", message);
     show_where(f ? f->rip : ((const u64 *)(uintptr_t)frame_pointer)[1], !f);
     if (f) {
-        show_registers(f, frame_pointer);
+        show_registers(f);
         show_code(f->rip);
     }
     show_calls(f, frame_pointer);
@@ -243,10 +245,10 @@ void panic(const char *fmt, ...)
 }
 EXPORT_SYMBOL(panic);
 
-void panic_exception(const struct interrupt_frame *f, u64 frame_pointer, const char *fmt, ...)
+void panic_exception(const struct interrupt_frame *f, const char *fmt, ...)
 {
     __builtin_va_list ap;
 
     __builtin_va_start(ap, fmt);
-    panic_common(fmt, ap, f, frame_pointer);
+    panic_common(fmt, ap, f, f->rbp);
 }

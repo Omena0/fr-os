@@ -15,10 +15,9 @@ struct interrupt_frame;
 __noreturn void panic(const char *fmt, ...)
     __attribute__((format(printf, 1, 2)));
 
-/* The same for an exception. `frame_pointer` is the rbp of the code that it hit. */
-__noreturn void panic_exception(const struct interrupt_frame *f, u64 frame_pointer,
-                                const char *fmt, ...)
-    __attribute__((format(printf, 3, 4)));
+/* The same for an exception. */
+__noreturn void panic_exception(const struct interrupt_frame *f, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
 
 /*
  * Panic if something does not hold that always has to: where going on would corrupt

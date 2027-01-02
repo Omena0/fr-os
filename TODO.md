@@ -34,10 +34,6 @@ Needed for bigger software, but a lot works without it.
   - [ ] Read-write locks, spinlocks, barriers, semaphores
   - [ ] `pthread_setname_np`
 
-- [ ] **Signals**
-  - [x] Sessions, process groups, job control
-  - [ ] A real `ucontext_t` for handlers, which is all zero now
-
 - [ ] **System calls for processes**
   - [x] `prctl`, and those for users and groups
   - [ ] `setfsuid`, `setfsgid`

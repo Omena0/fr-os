@@ -23,12 +23,9 @@
  * kernel stack of the current task. Both are reached with one instruction that changes no
  * register.
  *
- * Frame layout on the kernel stack, from the bottom up (&regs is the
- * struct syscall_regs the C dispatcher is handed):
+ * Frame layout on the kernel stack, from the bottom up:
  *
- *     [rax][rdi][rsi][rdx][r10][r8][r9][rcx][r11][rip][rflags][rsp]
- *     [padding]
- *     [rbp][rbx][r12][r13][r14][r15]
+ *     struct syscall_regs, which the C dispatcher gets
  *     [user rip][user rflags]
  *     [padding]
  *
@@ -45,8 +42,7 @@
 #include <gdt.h>
 #include <percpu_offsets.h>
 
-/* sizeof(struct syscall_regs) plus the alignment padding above it, i.e. the
- * distance from &regs to the first register the return path pops. */
+/* offsetof(struct syscall_regs, r15), the first register that the return path pops. */
 #define REG_FRAME_BYTES   104
 
 /* Total frame size, &regs to the topmost padding slot. */
