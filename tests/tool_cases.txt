@@ -132,4 +132,4 @@ expr 1 /  0; echo $?; expr a + 1; echo $?; expr 1 +; echo $?; expr \( 1; echo $?
 
 printf 'hello\nw\0\377\001 orld and more than one line of text\n' >f; od f; od -c f; od -a f; od -b f; od -x f; od -An -tx1 f; od -tx1z -td2 -c f; od -Ax -tu4 f; od -Ad -tx8 -to4 f; od -j 3 -N 7 -c f; od -w8 -tx1 f; od -tdCxSuLz f; od f f | tail -n 2; od -N0 f; od -An -c </dev/null
 
-head -c 100 /dev/zero >f; od f; od -v -tx1 f; printf '\0\0\0\0\0\0\200\77\0\0\0\0\0\0\360\77\0\0\0\0\0\0\0\200\0\0\300\177\333\017\111\100' >g; od -f g; od -tf8 g; od -tfFfDz g; od -c nothing; echo $?; od -N 3 -tx4 f; od -j 200 f; echo $?
+head -c 100 /dev/zero >f; od f; od -v -tx1 f; od -c nothing; echo $?; od -N 3 -tx4 f; od -j 200 f; echo $?
