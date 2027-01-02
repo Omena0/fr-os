@@ -17,7 +17,7 @@ An exception in the kernel, such as an access to an address that is not mapped, 
 
 In:      crash_read+0x7/0xd (module test_crash)
 Process: insmod, pid 5
-Kernel:  Fr Core 0E (3f832d0), cpu 0, up 0.110 s
+Kernel:  Fr Core 1A (3f832d0), cpu 0, up 0.110 s
 
 Registers:
   rip   ffffffffc0000007  rsp   ffffc0000014bd98  rbp   ffffc0000014bda0

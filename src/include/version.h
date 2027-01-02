@@ -16,7 +16,7 @@
 #define VERSION_H
 
 #ifndef KERNEL_VERSION
-#define KERNEL_VERSION "0E"
+#define KERNEL_VERSION "1A"
 #endif
 
 #ifndef KERNEL_BUILD_STAMP

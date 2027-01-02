@@ -1,104 +1,66 @@
 
 # Changelog
 
-## Unreleased
+## 1A
 
-- Added `mount` and `umount`, as system calls and as programs: a second disk, a directory at another place, or a new filesystem in memory. Options such as `ro`, `noexec`, `nodev` and `noatime` can be set for each place.
-- Added `statfs`, `statvfs` and `df`.
-- Disks are in `/dev`, as `vda` or `hda` and so on, and `DISKS=` attaches more of them to QEMU.
-- Paths can have up to 4095 bytes; more than 255 were an error. `stat` says which filesystem a file is on (`st_dev`), and disks are block devices (`S_ISBLK`).
-- Added `prctl` with `PR_SET_NAME`, `PR_SET_PDEATHSIG`, `PR_SET_CHILD_SUBREAPER` and `PR_SET_NO_NEW_PRIVS`, and `wait`.
-- A process whose parent ended is reported to its new parent with `SIGCHLD`.
-- `getppid` is right in every thread, also after the thread that created it or the parent process ended.
-- `fork` is fast, whatever the size of the program: memory is copied when one of the two processes writes to it.
-- `mremap` can move a mapping (`MREMAP_MAYMOVE`, `MREMAP_FIXED`), and `mmap` knows `MAP_FIXED_NOREPLACE`. The libc has `mremap`, `madvise`, `mlock` and `munlock`.
-- `mprotect` and `munmap` work on any range, also over several mappings, and report errors as Linux does. `munmap` of nothing is not an error, and `brk` returns the current end of the heap when it cannot change it.
-- Files that were read or written stay in memory as long as nobody else needs it, so reading them again is fast. The limit was 1/16 of the memory.
-- `mmap` can map files, and `MAP_SHARED` memory is shared with child processes. Added `msync`. An access behind the end of a mapped file is `SIGBUS`, and futexes work between processes.
-- Directories with many files are fast, and names that were looked up no longer fill the memory: those that were not used for a long time are dropped.
-- Added `/proc`, with the formats of Linux: the system (`meminfo`, `cpuinfo`, `stat`, `uptime`, `mounts` and more) and each process (`status`, `maps`, `fd`, `cmdline`, `exe` and more).
-- Added kernel modules: `insmod`, `rmmod`, `lsmod` and `modinfo`, with parameters and dependencies. `modules=` on the command line of the kernel loads them at boot.
-- The drivers for IDE disks and the Sound Blaster 16, and FrFS, are modules that are only loaded when they are needed. `run.sh` takes care of it.
-- Added `beep`. Sound can be written at any rate from 4000 to 48000 Hz. Without a sound card, `audio_write` is an error (`ENODEV`).
-- A kernel panic says in which function, source file, module and process it was, lists the calls that led there and what all other processes were doing, and is shown on the screen too.
-- Added `/proc/kallsyms`, and `/proc/PID/stack`, which says where in the kernel a process waits.
-- Interrupts go through the APIC, and the clock is the timer in the processor, where there are such. `noapic` on the command line of the kernel uses the old ones. Added `/proc/interrupts`.
-- Added a driver for Intel High Definition Audio, the sound card of current PCs. `run.sh` uses it, and `AUDIO_CARD=sb16` the Sound Blaster.
-- Added drivers for NVMe and SATA (AHCI) disks, also for the root filesystem: `FS_BUS=nvme` or `FS_BUS=ahci` with `run.sh`.
-- The keyboard has Home, End, Page Up and Down, Insert, Delete, the function keys, the keypad, Caps Lock and Num Lock with their lights, Alt, and Ctrl with the keys around the letters. `keyboard.layout=` on the command line of the kernel chooses `us` or `fi`.
-- Fixed keyboard layouts: `^`, `~` and the backtick do not wait for a letter on a US keyboard, and a Finnish one has the right `´` and `¤`, and `€`, `£`, `µ` and `|` where they belong.
-- The mouse has a wheel. Added `showkey`.
-- Added USB (xHCI), with hubs, keyboards, mice and tablets, which can be plugged in at any time. `run.sh` uses them, and `INPUT=ps2` the PS/2 ones. Added `lsusb` and `/proc/usb`.
-- Added USB sticks and disks. They are `/dev/sda` and so on, and can be mounted. One that is pulled out while it is in use gives errors, and can be unmounted.
-- Partitions of disks (MBR and GPT) are in `/dev`, such as `/dev/sda1`, and in `/proc/partitions`. `root=` on the command line of the kernel chooses the disk or partition for `/`, and `ro` mounts it read-only. A partition is never used for `/` without that.
-- Added a driver for the graphics card of QEMU (virtio-gpu). The screen has the size of the window, also when that changes, and programs in the foreground get `SIGWINCH`. `GPU=vga ./run.sh` uses the old card.
-- The screen has a visible cursor, and knows many more escape sequences: moving the cursor relatively, inserting and deleting characters and lines, erasing parts, and scrolling a region. Text that fills the last column no longer scrolls too early.
-- The text comes back when a program that draws on the screen ends, and a panic is visible even if a program had the screen.
-- Modules for PCI devices are loaded when their device is there.
-- Added `ps` and `free`. `mount` and `df` without arguments list everything that is mounted, and `lscpu` says which processor it is. The libc has `mntent.h`.
-- `fstat` of a pipe says that it is one (`S_ISFIFO`).
-- Programs can get up to 2 MiB of arguments and environment. It was an error to have more than 16 of them, or one with more than 127 characters. Running a directory is `EACCES`.
-- Fixed processes that sometimes never let go of their files, memory and the screen when they ended, so that the screen kept the picture of a program that was gone.
-- The last line of a file is visible when it does not end with a newline. The prompt was written over it; now it is marked with `%`, as in zsh.
-- Reading a directory, as with `cat`, is `EISDIR` and no longer `EBADF`.
-- Added a real shell, `/bin/sh`, in place of the few commands that init knew: pipes, redirection, variables, `if`, `for`, `while`, `case`, functions, patterns such as `*.c`, scripts, and most of what POSIX asks for. What you type has colours, suggestions, completion with Tab, a history that stays, and a search with `^R`.
-- `exit` ends the session, and no longer turns the machine off. `poweroff` does.
-- `init=` on the command line of the kernel takes anything that the shell does, and names in capitals, such as `PS1=`, are variables for all programs.
-- Scripts that start with `#!` can be run like programs.
-- The libc has `glob`, `fnmatch`, `setjmp`, `strsignal` and `getpwnam`, and `fopen` knows `e`.
-- Fixed `realloc`: making a block smaller by 16 or 32 bytes damaged the memory after it.
-- There are users: `login` on the console when a session ends, passwords, `su`, `passwd`, `useradd`, `userdel` and `id`. After the start, root is logged in without a question; `/etc/autologin` or `AUTOLOGIN=` changes that.
-- Added `chmod`, `chown` and `chgrp`, and `umask` in the shell. `ls -l` shows names of users, and the special permissions.
-- Users and groups count: each process acts for some, files have an owner and permissions, and the kernel checks them. There are the set-user-ID, set-group-ID and sticky bits, `umask`, and `setuid`, `setgroups` and the like. `/proc` and signals are limited in the same way.
-- Added `/dev/random`, `/dev/urandom`, `getrandom` and `getentropy`.
-- `rm` has `-r`, `-f`, `-i`, `-d` and `-v`. Without `-r` or `-d` it does not remove directories any more, and the new `rmdir` removes empty ones.
-- The libc has `nftw`, `fdopendir`, `execl`, `execlp` and `execle`, and the functions for `/etc/group`.
-- The libc has `fdopen`, `freopen`, `fseek`, `ftell`, `popen`, `crypt`, `getpass` and `getspnam`. `setenv`, `unsetenv` and `system` work, which always failed before, and files that are open when a program ends are written completely.
-- Options of programs can be combined, have long names, and can come after the files, as in `ls /tmp -lA`. Each program explains itself with `--help`.
-- New programs: `grep`, `find`, `sort`, `uniq`, `cut`, `tr`, `wc`, `tee`, `seq`, `xargs`, `basename`, `dirname`, `mv`, `ln`, `stat`, `du`, `readlink`, `realpath`, `mktemp`, `cmp`, `kill`, `timeout`, `which`, `tty` and `sync`. `time` now times a command and `env` can run one, `sleep` takes parts of seconds, and `mem` and `strlen` are gone.
-- `ls` has columns, colours and most of the usual options, `cp` copies directories, and `mkdir -p`, `tail -f`, `head -c`, `cat -n`, `touch -d` and `date -d` work.
-- Directories in `/tmp`, `/dev` and `/proc` list `.` and `..` too.
-- The libc has regular expressions, `realpath`, `mkstemp`, `mkdtemp`, `getdelim`, `scandir`, `wctype.h`, and `args.h` for the options of a program. Reading large blocks with `fread` is much faster, and an error while reading is no longer taken for the end of the file.
-- The kernel needs 700 KiB less memory.
-- Fixed the clock: on a busy host it sometimes was wrong by some percent, or only counted in steps of 10 ms, and it was several times too fast or slow on many processors of Intel. KVM now says what the frequency is, so that it does not have to be measured.
-- Fixed `truncate` of a file in `/host` that another program has open for reading. It failed with `EINVAL`.
-- Files in `/tmp` can be as large as the memory allows, holes in them take none, and directories there can have any number of files. The limits were 8 MiB and 64 files. `df` shows how much is left.
-- The console scrolls faster: it only draws the characters that change.
-- Machines with little memory can use all of it. The first 16 MiB were only for old devices, and programs ran out of memory while they were free.
-- Fixed a crash that was possible when one task freed a large piece of kernel memory while another asked for one, and a limit of 768 such pieces.
-- Added `sed`, `stty`, `nohup` and `sha256sum`. `df`, `ps`, `mount`, `su`, `useradd` and the others that had their own way of reading options have long names and `--help` too.
-- The CPU time of processes is counted, apart for the program and the kernel: `time` and `ps` show it, the shell has `times`, and the libc `getrusage`, `times`, `clock`, `wait3` and the clocks `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID`.
-- `sysconf` answers what programs usually ask, with the real number of processors. Added `pathconf` and `confstr`.
-- The C library has floating-point numbers in `printf`, `scanf` and `strtod`, and `math.h`. All digits are right.
-- The C library has wide characters, `setlocale` and `nl_langinfo`, streams in memory (`fmemopen`, `open_memstream`, `fopencookie`), `inttypes.h`, `strings.h`, `err.h` and many more functions that programs from elsewhere use.
-- Output to a file or a pipe is written when the buffer is full, and not after each line, which is faster. Streams that are opened for reading and writing do both.
+The first full version: users and a real shell, drivers for current hardware, kernel modules, and a C library that is complete enough for bash, dash and Lua.
+
+### Shell and programs
+
+- A real shell, `/bin/sh`: pipes, redirection, variables, conditions, loops, functions, patterns and scripts, most of what POSIX asks for. What you type has colours, suggestions, completion with Tab, and a history that stays. Scripts can start with `#!`.
+- About 60 new programs, among them `grep`, `sed`, `find`, `sort`, `diff`, `less`, `ps`, `df`, `mount`, `stat`, `xargs`, `stty` and `dmesg`. `ls`, `cp`, `rm`, `head`, `tail`, `cat` and `date` have most of the usual options.
+- Options can be combined, have long names and can come after the files, as in `ls /tmp -lA`. Each program explains itself with `--help`. `mem` and `strlen` are gone.
 - Programs from elsewhere: `tools/port.py build bash dash lua` downloads, compiles and installs them, and `tools/fr-cc` compiles others.
-- `strftime` knows all letters, flags and widths, and `strptime`, `timegm`, `getpwnam_r`, `getlogin` and others are new. Threads can use the same stream.
-- Fixed signal handlers of programs that do not clear all of `struct sigaction`, which crashed when they returned.
-- Times in the log of the kernel are in seconds.
-- Added `/proc/loadavg`, and the load in `uptime` and `sysinfo`, which also has the number of processes.
-- Columns are right in the shell, `ls` and others when there are wide characters, such as those of East Asia.
-- Fixed programs that went wrong after a signal had interrupted them: a handler changed `rcx`, `r11` and the floating-point registers of what it had interrupted.
-- Added pipes with a name (`mkfifo`) and device nodes (`mknod`), on ext4, in memory and in `/host`, and programs for both. `cp -r` copies them.
-- Added `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. A pipe can be opened through them.
-- `setrlimit` with `RLIMIT_NOFILE` limits how many files a process has open.
-- Added `od` and `expr`, `cat -v`, `-e` and `-t`, and `/etc/termcap`, which describes the console to programs that ask for it.
-- Fixed a hole: a program could stop the whole system, and perhaps take it over, by changing the register GS. `WRGSBASE` and `WRFSBASE` are `SIGILL` now.
-- The kernel is protected from its own mistakes: its code is read-only, its data is not executable, and it cannot use the memory of programs by accident (SMEP, SMAP).
-- System calls take a third of the time, starting a program and switching between two less than half. Copying memory is 30 times as fast in programs, and reading and writing files and pipes about four times.
-- Added `bench`, which measures how fast the system is, and `make bench`, which compares it with Linux.
-- Added `dmesg` and `/dev/kmsg`: the last messages of the kernel, also those that were not shown. The report of a panic ends with the last ten.
-- Added `diff`, for files and directories, with the unified and the context format.
-- The screen has an alternate one for full-screen programs, so that the text from before comes back when they end.
-- Added `less`, with search, filters, marks, line numbers, colours and following a file.
-- Fixed: programs could use the I/O ports of some hardware, such as the disk and the keyboard controller, and could stop the whole system with the trap flag. Neither needed to be root.
-- A kernel whose stack is full says so, and does not just reset the machine.
-- `int3` is `SIGTRAP`, as debuggers expect, and not `SIGSEGV`. There is one message for a program that ends because of an exception, and none if it handles the signal.
-- Handlers for signals get a real `ucontext_t`, with all registers of the program, and can change them. For exceptions, `siginfo_t` has the address and the reason.
+- `exit` ends the session and no longer turns the machine off; `poweroff` does. `rm` needs `-r` or `-d` for directories.
+
+### Users and security
+
+- Users, groups and passwords: `login`, `su`, `passwd`, `useradd`, `userdel` and `id`. Root is logged in without a question after the start; `/etc/autologin` or `AUTOLOGIN=` changes that.
+- Files have owners and permissions that count, with the set-user-ID, set-group-ID and sticky bits. `/proc` and signals are limited in the same way.
+- Added `/dev/random`, `/dev/urandom`, `getrandom` and `getentropy`.
+- The code of the kernel is read-only, its data is not executable, and it cannot use the memory of programs by accident (SMEP, SMAP).
+- Fixed two holes: any program could take over or stop the system by changing the register GS, or through I/O ports and the trap flag.
+
+### Files and disks
+
+- `mount` and `umount`, for other disks, directories at another place and filesystems in memory, with options such as `ro` and `noexec`.
+- Disks and their partitions (MBR and GPT) are in `/dev`. `root=` on the command line of the kernel chooses the one for `/`; a partition is never used without that.
+- Added `/proc`, with the formats of Linux.
+- Added named pipes, device nodes, `/dev/fd` and `/dev/stdin`, `stdout` and `stderr`.
+- Files that were read stay in memory while there is room. Large directories are fast, and `/tmp` is limited only by the memory.
+
+### Drivers and modules
+
+- Kernel modules, with parameters and dependencies: `insmod`, `rmmod`, `lsmod` and `modinfo`. Those for PCI devices are loaded when their device is there.
+- Disks: NVMe and SATA (AHCI). IDE is a module for old machines.
+- USB (xHCI) with hubs, keyboards, mice, tablets and disks, which can be plugged in and pulled out at any time.
+- Sound: Intel High Definition Audio, at any rate from 4000 to 48000 Hz. The Sound Blaster 16 is a module.
+- Graphics: virtio-gpu, whose screen follows the size of the window.
+- The keyboard has all its keys and lights, and the layouts `us` and `fi` are right. The mouse has a wheel.
+
+### Console
+
+- A visible cursor, many more escape sequences, wide characters and an alternate screen for full-screen programs. Scrolling is faster.
+- The text comes back when a program that draws on the screen ends.
+
+### Kernel
+
+- `fork` copies memory only when it is written to. `mmap` maps files, shared memory works between processes, and `mprotect`, `munmap` and `mremap` work on any range.
+- System calls take a third of the time, and starting programs and switching between them less than half. Files and pipes are about four times as fast. `make bench` compares the speed with that of Linux.
+- Interrupts go through the APIC, and the clock is the timer in the processor. Fixed the clock, which was wrong on busy hosts and many processors of Intel.
 - Programs can use AVX, AVX2 and AVX-512.
-- Fixed: a signal from a timer reached a program that computes up to 10 ms late.
-- Fixed: exceptions of SSE calculations were `SIGILL` and not `SIGFPE`.
-- Fixed: after a handler had returned, the kernel thought that the program was off its alternate stack, also if another handler was still on it.
+- Handlers for signals get a real `ucontext_t` with all registers and the reason of an exception. Fixed handlers that changed registers of what they had interrupted, and signals of timers that came up to 10 ms late.
+- The CPU time of processes is counted, for `time`, `ps`, `getrusage` and others.
+- Arguments and environment can have up to 2 MiB, and paths up to 4095 bytes.
+- A panic is always visible. It names the function, source file and process, and lists the calls that led there, the other processes and the last messages.
+- Fixed processes that did not let go of their files, memory and the screen when they ended, and a crash when two tasks used large pieces of kernel memory. The kernel needs 700 KiB less.
+
+### C library
+
+- Floating-point numbers in `printf`, `scanf` and `strtod` with all digits right, and `math.h`.
+- Wide characters, locales, regular expressions, `glob`, `popen`, `setjmp`, streams in memory, the databases of users and groups, and many more functions that programs from elsewhere use.
+- Output to a file or a pipe is written when the buffer is full and not after each line, and everything is written when a program ends.
+- Fixed `realloc`, which damaged memory when it made a block a little smaller, and `setenv`, `unsetenv` and `system`, which always failed.
 
 ## 0D
 
