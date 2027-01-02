@@ -29,11 +29,6 @@ Needed for bigger software, but a lot works without it.
   - [ ] `clone3`
   - [ ] `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`
 
-- [ ] **Time**
-  - [x] Clocks and high-resolution timers
-  - [x] CPU time of each thread and process, and the most memory it had
-  - [ ] Setting the clock: `clock_settime` (for `date -s`), `adjtimex`
-
 - [ ] **Scheduler** ([docs](docs/src/syscalls/scheduling-syscalls.md))
   - [x] Queues for 8 normal levels and idle
   - [ ] Queues for real time and deadlines, which are written but were never in use
@@ -83,6 +78,9 @@ Needed for bigger software, but a lot works without it.
     - [ ] UDP
     - [ ] TCP
     - [ ] DHCP and DNS, in userspace
+    - [ ] NTP, in userspace
+      - [x] `adjtimex` for the speed of the clock
+      - [ ] `ADJ_OFFSET`, and writing the time to the RTC
   - [ ] System calls
     - [ ] `socket`, `bind`, `connect`, `listen`, `accept`, `accept4`, `shutdown`
     - [ ] `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg`

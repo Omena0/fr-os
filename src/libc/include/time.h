@@ -54,11 +54,13 @@ struct tm {
 };
 
 /* The CLOCK_* ids and struct itimerspec come from <uapi/syscall.h>. CLOCK_BOOTTIME and
- * CLOCK_MONOTONIC_RAW are the monotonic clock: the system is never suspended, and
- * nothing adjusts the clock. CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID are the CPU time that was
- * used, and cannot be waited for. */
+ * CLOCK_MONOTONIC_RAW are the monotonic clock: the system is never suspended, and adjtimex()
+ * only changes CLOCK_REALTIME. CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID are the
+ * CPU time that was used, and cannot be waited for. */
 
 extern int  clock_gettime(clockid_t clk_id, struct timespec *tp);
+/* Only CLOCK_REALTIME, and only by root. See also sys/timex.h. */
+extern int  clock_settime(clockid_t clock, const struct timespec *ts);
 extern int  clock_getres(clockid_t clk_id, struct timespec *res);
 extern time_t time(time_t *t);
 extern clock_t clock(void);     /* the CPU time of this process */

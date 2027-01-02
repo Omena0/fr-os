@@ -12,7 +12,7 @@ The range also holds audio calls and a few process calls that no longer fit in 0
 | 134 | `sys_rt_sigqueueinfo` | `int sys_rt_sigqueueinfo(pid_t pid, int sig, const siginfo_t *info)` | Send a signal with a value. |
 | 135 | `sys_eventfd2` | `int sys_eventfd2(unsigned int initval, int flags)` | A counter behind a descriptor. |
 | 136 | `sys_timerfd_create` | `int sys_timerfd_create(clockid_t clock, int flags)` | A timer behind a descriptor. |
-| 137 | `sys_timerfd_settime` | `int sys_timerfd_settime(int fd, int flags, const struct itimerspec *value, struct itimerspec *old)` | Start or stop it. |
+| 137 | `sys_timerfd_settime` | `int sys_timerfd_settime(int fd, int flags, const struct itimerspec *value, struct itimerspec *old)` | Start or stop it. With `TFD_TIMER_CANCEL_ON_SET`, reads tell when somebody has set the clock. |
 | 138 | `sys_timerfd_gettime` | `int sys_timerfd_gettime(int fd, struct itimerspec *value)` | The time that is left. |
 | 139 | `sys_signalfd4` | `int sys_signalfd4(int fd, const sigset_t *mask, size_t sigsetsize, int flags)` | Pending signals behind a descriptor. |
 | 140 | `sys_waitid` | `int sys_waitid(idtype_t type, id_t id, siginfo_t *info, int options)` | Wait for a child. |

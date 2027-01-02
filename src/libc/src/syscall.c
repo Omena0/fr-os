@@ -23,6 +23,7 @@
 #include <uapi/mount.h>
 #include <fcntl.h>
 #include <time.h>
+#include <uapi/timex.h>
 #include <unistd.h>
 #include "thread_impl.h"
 
@@ -668,6 +669,16 @@ int sys_sched_yield(void)
 int sys_getcpu(unsigned *cpu, void *cache)
 {
     return (int)check0(__syscall2(SYS_getcpu, (long)cpu, (long)cache));
+}
+
+int sys_clock_settime(clockid_t clock, const struct timespec *ts)
+{
+    return (int)check0(__syscall2(SYS_clock_settime, clock, (long)ts));
+}
+
+int sys_clock_adjtime(clockid_t clock, struct timex *tx)
+{
+    return (int)check0(__syscall2(SYS_clock_adjtime, clock, (long)tx));
 }
 
 int sys_clock_gettime(clockid_t clk_id, struct timespec *tp)

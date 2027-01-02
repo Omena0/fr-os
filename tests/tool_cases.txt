@@ -76,7 +76,7 @@ mkdir -p d/e; touch d/e/f x y; rm x; rm d; echo $?; rm nothing; echo $?; rm -f n
 
 touch -d '2001-02-03 04:05:06' f; date -r f '+%F %T'; touch -r f g; date -u -r g +%s; touch -t 200203040506.07 f; date -r f +%F_%T; touch -t 0304 f 2>/dev/null; echo $?; touch -c new; ls; touch -a -d @5 f; date -r f +%Y; touch -m -d @86400 f; date -u -r f +%F; touch -d rubbish f 2>/dev/null; echo $?
 
-date -u -d @0 '+%c'; date -u -d @1000000000 '+%Y-%m-%d %H:%M:%S %j %a %A %b %B %e %I %p %y %% %u %w'; date -u -d '2027-01-02 15:04:05' +%s; date -u -d '2027-01-02T15:04' +%s; date -u -d 2027-03-01 +%F; date -u -d '2024-02-29 1 day' +%F; date -u -d '2024-01-31 2 days ago' +%F; date -d nonsense 2>/dev/null; echo $?; date -u -d @0 -I; date -u -R -d @0; date -u -d '2027-01-02 15:04:05' '+%D %R %H%M%S %h%n%t|'
+date -u -d @0 '+%c'; date -u -d @1000000000 '+%Y-%m-%d %H:%M:%S %j %a %A %b %B %e %I %p %y %% %u %w'; date -u -d '2027-01-02 15:04:05' +%s; date -u -d '2027-01-02T15:04' +%s; date -u -d 2027-03-01 +%F; date -u -d '2024-02-29 1 day' +%F; date -u -d '2024-01-31 2 days ago' +%F; date -d nonsense 2>/dev/null; echo $?; date -u -d @0 -I; date -u -R -d @0; date -u -d '2027-01-02 15:04:05' '+%D %R %H%M%S %h%n%t|'; date 02300000 2>/dev/null; echo $?; date 0102 2>/dev/null; echo $?; date -s rubbish 2>/dev/null; echo $?
 
 env -i A=1 B=2 env; A=5 env -u A sh -c 'echo ${A-none}'; env X=y sh -c 'echo $X'; env nothing-here; echo $?; env -i; env -C / pwd; env false; echo $?; uname | wc -l; uname -srm | wc -l; sleep 0; sleep 0.01 0; echo $?; sleep x; echo $?; pwd -P >/dev/null; echo $?
 

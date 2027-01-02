@@ -5,7 +5,8 @@
  * source on a PC, and QEMU programs it from the host clock at machine reset
  * (base=utc by default), so it is a real Unix timestamp rather than an
  * arbitrary epoch. The value is read once, after the boot-time port I/O is
- * safe, and the rest of the kernel works from a monotonic counter.
+ * safe, and the rest of the kernel works from a monotonic counter. What becomes
+ * of it after that is in wall_clock.c.
  *
  * Monotonic: the TSC when the CPU feature probe measured its frequency. The
  * measurement is done against the PIT (see cpu_features), so the timebase is
@@ -22,6 +23,7 @@
 #include <sched.h>
 #include <klog.h>
 #include <ktime.h>
+#include <wall_clock.h>
 
 #define CMOS_ADDR 0x70
 #define CMOS_DATA 0x71
@@ -43,8 +45,6 @@ struct rtc_fields {
 
 static u64 tsc_base;
 static u64 pit_base_ns;
-static u64 realtime_base_ns;
-static bool rtc_valid;
 
 static u8 cmos_read(u8 reg)
 {
@@ -161,14 +161,13 @@ static bool rtc_unix_seconds(u64 *out)
 void ktime_init(void)
 {
     u64 unix_seconds = 0;
+    bool rtc_valid;
 
     tsc_base = rdtsc();
     pit_base_ns = sched_now_ns();
 
-    if (rtc_unix_seconds(&unix_seconds)) {
-        realtime_base_ns = unix_seconds * NSEC_PER_SEC;
-        rtc_valid = true;
-    }
+    rtc_valid = rtc_unix_seconds(&unix_seconds);
+    wall_clock_init(unix_seconds * NSEC_PER_SEC);
 
     klog_emit(KLOG_INFO, "time",
               "rtc %llu unix s (%s), clocksource tsc %llu kHz",
@@ -206,19 +205,12 @@ u64 ktime_mono_to_tsc(u64 ns)
     return tsc_base + ns / 1000000 * khz + (ns % 1000000 * khz + 999999) / 1000000;
 }
 
-u64 ktime_realtime_ns(void)
-{
-    u64 mono = ktime_mono_ns();
-
-    return rtc_valid ? realtime_base_ns + mono : mono;
-}
-
 bool clock_is_valid(int clock)
 {
     switch (clock) {
     case CLOCK_REALTIME:
     case CLOCK_MONOTONIC:
-    case CLOCK_MONOTONIC_RAW:   /* nothing adjusts the clock */
+    case CLOCK_MONOTONIC_RAW:   /* nothing adjusts that one */
     case CLOCK_BOOTTIME:        /* nothing suspends the system */
         return true;
     default:
@@ -233,9 +225,7 @@ u64 clock_now(int clock)
 
 u64 clock_to_mono(int clock, u64 ns)
 {
-    u64 base = clock == CLOCK_REALTIME && rtc_valid ? realtime_base_ns : 0;
-
-    return ns > base ? ns - base : 0;
+    return clock == CLOCK_REALTIME ? wall_clock_to_mono(ns) : ns;
 }
 
 u64 ktime_deadline(u64 ns)

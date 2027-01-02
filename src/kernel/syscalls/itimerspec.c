@@ -31,7 +31,8 @@ void timer_set_from_user(struct timer *timer, int clock, bool absolute,
 {
     if (!value)
         timer_stop(timer, old);
+    else if (absolute && clock == CLOCK_REALTIME)
+        timer_start_wall(timer, value, interval, old);
     else
-        timer_start(timer, absolute ? clock_to_mono(clock, value)
-                                    : ktime_deadline(value), interval, old);
+        timer_start(timer, absolute ? value : ktime_deadline(value), interval, old);
 }

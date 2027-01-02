@@ -30,8 +30,8 @@ long sc_getcpu(struct syscall_regs *r)
     return copy_to_user(arg0(r), &pair, sizeof(pair)) < 0 ? -EFAULT : 0;
 }
 
-/* The time limit of a wait, which is a time from now or one of a clock. */
-static long futex_deadline(u64 utimespec, bool absolute, int clock, u64 *deadline)
+/* The time limit of a wait, which is a time of a clock, or one from now. */
+static long futex_deadline(u64 utimespec, bool absolute, u64 *deadline)
 {
     struct timespec ts;
     u64 ns;
@@ -43,7 +43,7 @@ static long futex_deadline(u64 utimespec, bool absolute, int clock, u64 *deadlin
         return -EFAULT;
     if (!timespec_to_ns(&ts, &ns))
         return -EINVAL;
-    *deadline = absolute ? clock_to_mono(clock, ns) : ktime_deadline(ns);
+    *deadline = absolute ? ns : ktime_deadline(ns);
     return 0;
 }
 
@@ -60,11 +60,10 @@ long sc_futex(struct syscall_regs *r)
     switch (op) {
     case FUTEX_WAIT:
     case FUTEX_WAIT_BITSET:
-        rc = futex_deadline(arg3(r), op == FUTEX_WAIT_BITSET,
-                            realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, &deadline);
+        rc = futex_deadline(arg3(r), op == FUTEX_WAIT_BITSET, &deadline);
         if (rc < 0)
             return rc;
-        return futex_wait(arg0(r), value, deadline,
+        return futex_wait(arg0(r), value, realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, deadline,
                           op == FUTEX_WAIT ? FUTEX_BITSET_MATCH_ANY : value3);
     case FUTEX_WAKE:
         return futex_wake(arg0(r), value, FUTEX_BITSET_MATCH_ANY);

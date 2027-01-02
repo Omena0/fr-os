@@ -4,8 +4,9 @@
  * Two clocks:
  *   ktime_mono_ns()      monotonic since ktime_init(), TSC-backed when the
  *                        CPU frequency was measured, ticks otherwise.
- *   ktime_realtime_ns()  Unix time: the CMOS RTC read once at init plus the
- *                        monotonic delta since then.
+ *   ktime_realtime_ns()  Unix time: the CMOS RTC read once at init, and from
+ *                        then on the monotonic clock. Programs can set it and
+ *                        change its speed (wall_clock.h).
  *
  * The RTC is the only wall-clock source a PC guest has; QEMU sets it from the
  * host at start-up (UTC by default). The TSC gives the resolution the 100 Hz
@@ -40,7 +41,8 @@ u64 ktime_cycles_to_ns(u64 cycles);
 u64 ktime_realtime_ns(void);
 
 /* The clocks of clock_gettime(2), by their CLOCK_* number. clock_to_mono() converts a
- * time of one to ktime_mono_ns(), and a time before that started to 0. */
+ * time of one to ktime_mono_ns(). For CLOCK_REALTIME that is right until somebody changes the
+ * clock, and a time that has passed becomes some time that has passed. */
 bool clock_is_valid(int clock);
 u64 clock_now(int clock);
 u64 clock_to_mono(int clock, u64 ns);

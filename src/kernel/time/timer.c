@@ -6,6 +6,7 @@
 #include <sched.h>
 #include <spinlock.h>
 #include <tick.h>
+#include <wall_clock.h>
 
 /* A timer with an interval does not interrupt more often than this. It counts what it
  * missed. */
@@ -57,7 +58,8 @@ static struct timer_setting setting_locked(const struct timer *timer)
     return s;
 }
 
-static void change(struct timer *timer, bool run, u64 next, u64 interval,
+/* With `wall`, that says when, and not `next`. */
+static void change(struct timer *timer, bool run, u64 next, u64 wall, u64 interval,
                    struct timer_setting *old)
 {
     u64 flags = spinlock_irqsave(&timer_lock);
@@ -65,7 +67,8 @@ static void change(struct timer *timer, bool run, u64 next, u64 interval,
     if (old)
         *old = setting_locked(timer);
     remove_locked(timer);
-    timer->next = next;
+    timer->wall = wall;
+    timer->next = wall ? wall_clock_to_mono(wall) : next;
     timer->interval = interval;
     timer->expirations = 0;
     if (run) {
@@ -79,12 +82,36 @@ static void change(struct timer *timer, bool run, u64 next, u64 interval,
 void timer_start(struct timer *timer, u64 next, u64 interval,
                  struct timer_setting *old)
 {
-    change(timer, true, next, interval, old);
+    change(timer, true, next, 0, interval, old);
+}
+
+void timer_start_wall(struct timer *timer, u64 wall, u64 interval,
+                      struct timer_setting *old)
+{
+    change(timer, true, 0, wall, interval, old);
+}
+
+void timers_wall_clock_changed(void)
+{
+    u64 flags = spinlock_irqsave(&timer_lock);
+    struct list_head old = LIST_HEAD_INIT(old);
+
+    list_splice_init(&running, &old);
+    while (!list_empty(&old)) {
+        struct timer *timer = list_entry(old.next, struct timer, node);
+
+        list_del_init(&timer->node);
+        if (timer->wall)
+            timer->next = wall_clock_to_mono(timer->wall);
+        insert_locked(timer);
+    }
+    program_locked(0);
+    spinlock_unlock_irqrestore(&timer_lock, flags);
 }
 
 void timer_stop(struct timer *timer, struct timer_setting *old)
 {
-    change(timer, false, 0, 0, old);     /* an interrupt that is too early does no harm */
+    change(timer, false, 0, 0, 0, old);     /* an interrupt that is too early does no harm */
 }
 
 struct timer_setting timer_get(struct timer *timer)
@@ -106,6 +133,21 @@ u64 timer_take(struct timer *timer)
     return n;
 }
 
+/* To the next expiry of a timer with an interval. Returns how many have passed. */
+static u64 advance_locked(struct timer *timer, u64 now)
+{
+    u64 *due = timer->wall ? &timer->wall : &timer->next, times = 1;
+
+    if (timer->wall)
+        now = ktime_realtime_ns();
+    if (now > *due)
+        times = (now - *due) / timer->interval + 1;
+    *due += times * timer->interval;
+    if (timer->wall)
+        timer->next = wall_clock_to_mono(timer->wall);
+    return times;
+}
+
 void timer_run(void)
 {
     u64 now = ktime_mono_ns(), not_before = 0;
@@ -119,10 +161,7 @@ void timer_run(void)
             break;
         remove_locked(timer);
         if (timer->interval) {
-            u64 times = (now - timer->next) / timer->interval + 1;
-
-            timer->expirations += times;
-            timer->next += times * timer->interval;
+            timer->expirations += advance_locked(timer, now);
             insert_locked(timer);
             not_before = now + INTERVAL_MIN;
         } else {

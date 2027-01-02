@@ -1,11 +1,14 @@
 /*
- * time.c - reading the clocks and sleeping by them.
+ * time.c - reading and setting the clocks, and sleeping by them.
  */
 #include <time.h>
 #include <errno.h>
 #include <stdint.h>
+#include <sys/time.h>
+#include <sys/timex.h>
 
-
+extern int sys_clock_settime(clockid_t clock, const struct timespec *ts);
+extern int sys_clock_adjtime(clockid_t clock, struct timex *tx);
 extern int sys_clock_gettime(clockid_t clk_id, struct timespec *tp);
 extern int sys_nanosleep(const struct timespec *req, struct timespec *rem);
 extern int sys_clock_nanosleep(clockid_t clk_id, int flags,
@@ -76,6 +79,60 @@ int gettimeofday(struct timeval *tv, void *tz)
         return -1;
     tv->tv_sec = ts.tv_sec;
     tv->tv_usec = ts.tv_nsec / 1000;
+    return 0;
+}
+
+/* ------------------------------------------------------------ setting them ----- */
+
+int clock_settime(clockid_t clock, const struct timespec *ts)
+{
+    return sys_clock_settime(clock, ts);
+}
+
+int settimeofday(const struct timeval *tv, const void *zone)
+{
+    struct timespec ts;
+
+    (void)zone;
+    if (!tv)
+        return 0;
+    if (tv->tv_usec < 0 || tv->tv_usec >= 1000000) {
+        errno = EINVAL;
+        return -1;
+    }
+    ts = (struct timespec){ tv->tv_sec, tv->tv_usec * 1000 };
+    return sys_clock_settime(CLOCK_REALTIME, &ts);
+}
+
+int clock_adjtime(clockid_t clock, struct timex *tx)
+{
+    return sys_clock_adjtime(clock, tx);
+}
+
+int adjtimex(struct timex *tx)
+{
+    return sys_clock_adjtime(CLOCK_REALTIME, tx);
+}
+
+int ntp_adjtime(struct timex *tx)
+{
+    return sys_clock_adjtime(CLOCK_REALTIME, tx);
+}
+
+/* Make up for `delta` bit by bit, and say what was left of the last time. */
+int adjtime(const struct timeval *delta, struct timeval *left)
+{
+    struct timex tx = { .modes = delta ? ADJ_OFFSET_SINGLESHOT : ADJ_OFFSET_SS_READ };
+
+    if (delta && (__builtin_mul_overflow(delta->tv_sec, 1000000, &tx.offset) ||
+                  __builtin_add_overflow(tx.offset, delta->tv_usec, &tx.offset))) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (sys_clock_adjtime(CLOCK_REALTIME, &tx) < 0)
+        return -1;
+    if (left)
+        *left = (struct timeval){ tx.offset / 1000000, tx.offset % 1000000 };
     return 0;
 }
 

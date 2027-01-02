@@ -19,7 +19,9 @@
 | 11 | `sys_setpgid` | `int sys_setpgid(pid_t pid, pid_t pgid)` | Set process group ID. |
 | 12 | `sys_setsid` | `pid_t sys_setsid(void)` | Create new session (detach from terminal). |
 | 13 | `sys_nanosleep` | `int sys_nanosleep(const struct timespec *req, struct timespec *rem)` | Sleep for at least `req` nanoseconds. |
-| 14 | `sys_clock_gettime` | `int sys_clock_gettime(clockid_t clk, struct timespec *tp)` | Read a POSIX clock (`CLOCK_MONOTONIC`, `CLOCK_REALTIME`). |
+| 14 | `sys_clock_gettime` | `int sys_clock_gettime(clockid_t clk, struct timespec *tp)` | Read a clock. [Time](../kernel/timekeeping.md) has the list. |
+| 210 | `sys_clock_settime` | `int sys_clock_settime(clockid_t clk, const struct timespec *tp)` | Set `CLOCK_REALTIME`. |
+| 211 | `sys_clock_adjtime` | `int sys_clock_adjtime(clockid_t clk, struct timex *tx)` | Change its speed. |
 | 15 | `sys_getuid` | `uid_t sys_getuid(void)` | Return the calling process's real UID. |
 | 16 | `sys_getgid` | `gid_t sys_getgid(void)` | Return the calling process's real GID. |
 | 17 | `sys_arch_prctl` | `int sys_arch_prctl(int code, uint64_t addr)` | Per-thread register control (FS/GS base). |

@@ -2,7 +2,7 @@
  * timerfd.c - timerfd_create(2): a timer behind a descriptor.
  *
  * A read returns how often the timer has expired since the last one, and waits until
- * that is at least once.
+ * that is at least once. It can also tell that somebody has set the clock.
  */
 #include <types.h>
 #include <kstring.h>
@@ -13,6 +13,7 @@
 #include <task.h>
 #include <timer.h>
 #include <waitqueue.h>
+#include <wall_clock.h>
 #include <uapi/errno.h>
 #include "syscalls.h"
 
@@ -20,6 +21,10 @@ struct timerfd {
     struct timer timer;
     int clock;
     struct wait_queue expired;
+    /* With TFD_TIMER_CANCEL_ON_SET: */
+    bool tell_jumps;
+    u32 jumps;                  /* that the program knows of */
+    struct wait_entry clock_changes;
 };
 
 static void timerfd_expired(struct timer *timer)
@@ -27,12 +32,29 @@ static void timerfd_expired(struct timer *timer)
     wait_queue_wake(&list_entry(timer, struct timerfd, timer)->expired);
 }
 
+static void clock_changed(struct wait_entry *entry)
+{
+    wait_queue_wake(&list_entry(entry, struct timerfd, clock_changes)->expired);
+}
+
+static bool has_jumped(const struct timerfd *tfd)
+{
+    return __atomic_load_n(&tfd->tell_jumps, __ATOMIC_ACQUIRE) &&
+           tfd->jumps != wall_clock_jumps();
+}
+
 static ssize_t timerfd_try_read(struct file *f, void *buf, size_t count)
 {
     struct timerfd *tfd = f->private;
-    u64 times = timer_take(&tfd->timer);
+    u64 times;
 
     (void)count;
+    if (has_jumped(tfd)) {
+        tfd->jumps = wall_clock_jumps();
+        timer_take(&tfd->timer);
+        return -ECANCELED;
+    }
+    times = timer_take(&tfd->timer);
     if (!times)
         return -EAGAIN;
     memcpy(buf, &times, sizeof(times));
@@ -53,7 +75,7 @@ static u32 timerfd_poll_op(struct file *f, struct poll_table *table)
     struct timerfd *tfd = f->private;
 
     poll_wait(table, &tfd->expired);
-    return __atomic_load_n(&tfd->timer.expirations, __ATOMIC_ACQUIRE)
+    return __atomic_load_n(&tfd->timer.expirations, __ATOMIC_ACQUIRE) || has_jumped(tfd)
                ? POLL_READABLE : 0;
 }
 
@@ -62,6 +84,7 @@ static int timerfd_release(struct file *f)
     struct timerfd *tfd = f->private;
 
     timer_stop(&tfd->timer, NULL);
+    wait_queue_remove(&tfd->clock_changes);
     kfree(tfd, sizeof(*tfd));
     return 0;
 }
@@ -87,6 +110,8 @@ long sc_timerfd_create(struct syscall_regs *r)
     timer_init(&tfd->timer, timerfd_expired);
     wait_queue_init(&tfd->expired);
     tfd->clock = clock;
+    if (clock == CLOCK_REALTIME)
+        wait_queue_add(&wall_clock_changes, &tfd->clock_changes, clock_changed);
     return fd_create(&timerfd_ops, tfd, O_RDWR | flags);
 }
 
@@ -108,17 +133,20 @@ long sc_timerfd_settime(struct syscall_regs *r)
     struct timer_setting old;
     struct timerfd *tfd;
     struct file *f;
-    u64 value, interval;
+    u64 value, interval, flags = arg1(r);
     long rc;
 
-    if (arg1(r) & ~(u64)TFD_TIMER_ABSTIME)
+    if (flags & ~(u64)(TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET))
         return -EINVAL;
     rc = itimerspec_from_user(arg2(r), &value, &interval);
     if (rc < 0 || !(f = timerfd_get((s32)arg0(r), &rc)))
         return rc;
     tfd = f->private;
-    timer_set_from_user(&tfd->timer, tfd->clock, arg1(r) != 0, value, interval,
-                        &old);
+    tfd->jumps = wall_clock_jumps();
+    __atomic_store_n(&tfd->tell_jumps, tfd->clock == CLOCK_REALTIME &&
+                     flags == (TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET), __ATOMIC_RELEASE);
+    timer_set_from_user(&tfd->timer, tfd->clock, (flags & TFD_TIMER_ABSTIME) != 0, value,
+                        interval, &old);
     file_put(f);
     return arg3(r) ? itimerspec_to_user(arg3(r), old) : 0;
 }

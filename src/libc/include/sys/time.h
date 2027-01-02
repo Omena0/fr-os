@@ -1,8 +1,8 @@
 /*
- * sys/time.h — time types and gettimeofday.
+ * sys/time.h — time types, and the clock in microseconds.
  *
  * The timespec and timeval structs are defined in the kernel ABI; this header
- * re-exports them under the POSIX names and adds the gettimeofday wrapper.
+ * re-exports them under the POSIX names.
  */
 #ifndef SYS_TIME_H
 #define SYS_TIME_H
@@ -15,6 +15,8 @@ extern "C" {
 #endif
 
 int gettimeofday(struct timeval *tv, void *tz);
+int settimeofday(const struct timeval *tv, const void *tz);
+int adjtime(const struct timeval *delta, struct timeval *left);
 int utimes(const char *path, const struct timeval times[2]);
 int setitimer(int which, const struct itimerval *value, struct itimerval *old);
 int getitimer(int which, struct itimerval *value);

@@ -192,6 +192,8 @@ long sc_eventfd2(struct syscall_regs *r);
 
 /* timerfd.c */
 long sc_timerfd_create(struct syscall_regs *r);
+long sc_clock_settime(struct syscall_regs *r);
+long sc_clock_adjtime(struct syscall_regs *r);
 long sc_timerfd_settime(struct syscall_regs *r);
 long sc_timerfd_gettime(struct syscall_regs *r);
 

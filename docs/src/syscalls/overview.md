@@ -43,13 +43,13 @@ Return value: non-negative = success; negative = `-errno` (e.g., `-ENOENT = -2`)
 
 | Document | Domain | Syscall numbers |
 |---|---|---|
-| [process-syscalls.md](process-syscalls.md) | Process management | 0–17 |
-| [memory-syscalls.md](memory-syscalls.md) | Memory management | 32–38 |
-| [file-syscalls.md](file-syscalls.md) | Filesystem | 64–127 |
-| [ipc-syscalls.md](ipc-syscalls.md) | IPC and signals | 128–139 |
-| [socket-syscalls.md](socket-syscalls.md) | Networking | 160–170 |
-| [scheduling-syscalls.md](scheduling-syscalls.md) | Scheduler control | 180–194 |
-| [security-syscalls.md](security-syscalls.md) | Security and capabilities | 200–210 |
+| [process-syscalls.md](process-syscalls.md) | Process management | 0–31 |
+| [memory-syscalls.md](memory-syscalls.md) | Memory management | 32–63 |
+| [file-syscalls.md](file-syscalls.md) | Filesystem | 64–127, 232–255 |
+| [ipc-syscalls.md](ipc-syscalls.md) | IPC and signals | 128–159 |
+| [socket-syscalls.md](socket-syscalls.md) | Networking | 160–199 |
+| [scheduling-syscalls.md](scheduling-syscalls.md) | Scheduler control | 200–231 |
+| [security-syscalls.md](security-syscalls.md) | Security and capabilities | 256–287 |
 
 ## Error Handling
 

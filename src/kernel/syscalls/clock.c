@@ -7,6 +7,8 @@
 #include <signals.h>
 #include <syscall.h>
 #include <waitqueue.h>
+#include <wall_clock.h>
+#include <cred.h>
 #include <uapi/errno.h>
 #include "syscalls.h"
 
@@ -29,18 +31,58 @@ long sc_clock_gettime(struct syscall_regs *r)
     return copy_to_user(arg1(r), &ts, sizeof(ts)) < 0 ? -EFAULT : 0;
 }
 
-/* Returns 0 at the deadline, or -EINTR. */
-static long sleep_until(u64 deadline)
+long sc_clock_settime(struct syscall_regs *r)
 {
+    struct timespec ts;
+    u64 ns;
+
+    if (copy_from_user(&ts, arg1(r), sizeof(ts)) < 0)
+        return -EFAULT;
+    if ((int)(s32)arg0(r) != CLOCK_REALTIME || !timespec_to_ns(&ts, &ns))
+        return -EINVAL;
+    return capable(CAP_SYS_TIME) ? wall_clock_set(ns) : -EPERM;
+}
+
+/* Everybody may look. */
+long sc_clock_adjtime(struct syscall_regs *r)
+{
+    struct timex tx;
+    long rc;
+
+    if ((int)(s32)arg0(r) != CLOCK_REALTIME)
+        return -EINVAL;
+    if (copy_from_user(&tx, arg1(r), sizeof(tx)) < 0)
+        return -EFAULT;
+    if (tx.modes && tx.modes != ADJ_OFFSET_SS_READ && !capable(CAP_SYS_TIME))
+        return -EPERM;
+    rc = wall_clock_adjust(&tx);
+    if (rc >= 0 && copy_to_user(arg1(r), &tx, sizeof(tx)) < 0)
+        rc = -EFAULT;
+    return rc;
+}
+
+/* Returns 0 at the time `ns` of the clock, or -EINTR. */
+static long sleep_until(int clock, u64 ns)
+{
+    struct waiter_entry changes = { 0 };
     struct waiter waiter;
+    long rc = 0;
 
     waiter_init(&waiter);
-    while (ktime_mono_ns() < deadline) {
-        if (signal_interrupted())
-            return -EINTR;
-        waiter_sleep(&waiter, deadline);
+    if (clock == CLOCK_REALTIME)
+        waiter_add(&waiter, &changes, &wall_clock_changes);
+    for (;;) {
+        waiter_reset(&waiter);
+        if (clock_now(clock) >= ns)
+            break;
+        if (signal_interrupted()) {
+            rc = -EINTR;
+            break;
+        }
+        waiter_sleep(&waiter, clock_to_mono(clock, ns));
     }
-    return 0;
+    wait_queue_remove(&changes.entry);
+    return rc;
 }
 
 /* Sleep for the time at `ureq`, and store what is left of it at `urem`, if that is
@@ -56,7 +98,7 @@ static long sleep_for(u64 ureq, u64 urem)
     if (!timespec_to_ns(&ts, &ns))
         return -EINVAL;
     deadline = ktime_deadline(ns);
-    rc = sleep_until(deadline);
+    rc = sleep_until(CLOCK_MONOTONIC, deadline);
     if (!urem)
         return rc;
     now = ktime_mono_ns();
@@ -83,5 +125,5 @@ long sc_clock_nanosleep(struct syscall_regs *r)
         return -EFAULT;
     if (!timespec_to_ns(&ts, &ns))
         return -EINVAL;
-    return sleep_until(clock_to_mono(clock, ns));
+    return sleep_until(clock, ns);
 }

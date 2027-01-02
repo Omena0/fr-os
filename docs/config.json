@@ -72,6 +72,7 @@
         "kernel/overview": "Overview",
         "kernel/early-boot": "Early Boot",
         "kernel/interrupt-handling": "Interrupts",
+        "kernel/timekeeping": "Time",
         "kernel/context-switching": "Context Switching",
         "kernel/privilege-levels": "Privilege Levels",
         "kernel/module-system": "Modules",

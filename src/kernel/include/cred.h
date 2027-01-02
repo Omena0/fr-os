@@ -36,6 +36,7 @@ enum capability {
     CAP_SYS_BOOT     = 22,
     CAP_SYS_NICE     = 23,
     CAP_SYS_RESOURCE = 24,
+    CAP_SYS_TIME     = 25,      /* set the clock */
     CAP_SYS_TTY_CONFIG = 26,
     CAP_MKNOD        = 27,      /* make a name for a device */
 };

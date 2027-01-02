@@ -24,6 +24,7 @@ struct timer {
     timer_fn expired;
     bool running;
     u64 next;                   /* ktime_mono_ns() of the next expiry */
+    u64 wall;                   /* `next` as a time of the wall clock, or 0 if it is not one */
     u64 interval;               /* ns, or 0 to expire once */
     u64 expirations;            /* that nobody has taken yet */
 };
@@ -41,6 +42,11 @@ void timer_init(struct timer *timer, timer_fn expired);
  * that were not taken. `old` may be NULL. */
 void timer_start(struct timer *timer, u64 next, u64 interval,
                  struct timer_setting *old);
+
+/* The same until a time of the wall clock, also if that is set or changes its speed. */
+void timer_start_wall(struct timer *timer, u64 wall, u64 interval,
+                      struct timer_setting *old);
+void timers_wall_clock_changed(void);
 
 /* When this returns, timer->expired is not running and will not run again. Not to be
  * called with a lock held that the function takes. */

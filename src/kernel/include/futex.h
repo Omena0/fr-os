@@ -9,9 +9,9 @@
 struct task;
 
 /* Sleep while the word at `address` is `expected`, until a wakeup with a bit that is also in
- * `bits`, or until `deadline` (ktime_mono_ns(), or WAIT_FOREVER). A wait without a deadline
+ * `bits`, or until `deadline`, a time of `clock` or WAIT_FOREVER. A wait without a deadline
  * starts again after a signal whose handler has SA_RESTART. */
-long futex_wait(u64 address, u32 expected, u64 deadline, u32 bits);
+long futex_wait(u64 address, u32 expected, int clock, u64 deadline, u32 bits);
 
 /* Wake up to `count` tasks. Returns how many. */
 long futex_wake(u64 address, u32 count, u32 bits);

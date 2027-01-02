@@ -16,6 +16,7 @@
 #include <task.h>
 #include <types.h>
 #include <waitqueue.h>
+#include <wall_clock.h>
 #include <uapi/errno.h>
 #include <uapi/syscall.h>
 
@@ -86,9 +87,9 @@ static void enter(struct futex_waiter *w)
     spinlock_unlock_irqrestore(&b->lock, flags);
 }
 
-/* Returns false if somebody has woken the waiter, which took it out. After this, nobody uses
- * `w` any more. */
-static bool leave(struct futex_waiter *w)
+/* Returns false if somebody has woken the waiter, which took it out. Otherwise this does so
+ * with `leave`, or makes it ready to sleep again. Nobody uses `w` any more after it is out. */
+static bool still_waits(struct futex_waiter *w, bool leave)
 {
     for (;;) {
         struct bucket *b = __atomic_load_n(&w->bucket, __ATOMIC_ACQUIRE);
@@ -99,8 +100,10 @@ static bool leave(struct futex_waiter *w)
             return false;
         flags = bucket_lock(b);
         found = w->bucket == b;
-        if (found)
+        if (found && leave)
             list_del_init(&w->node);
+        else if (found)
+            waiter_reset(&w->waiter);
         spinlock_unlock_irqrestore(&b->lock, flags);
         if (found)
             return true;
@@ -121,9 +124,10 @@ static void wake_locked(struct futex_waiter *w)
     task_put(task);
 }
 
-long futex_wait(u64 address, u32 expected, u64 deadline, u32 bits)
+long futex_wait(u64 address, u32 expected, int clock, u64 deadline, u32 bits)
 {
     struct futex_waiter w = { .bits = bits };
+    struct waiter_entry changes = { 0 };
     u32 value;
     long rc;
 
@@ -133,22 +137,26 @@ long futex_wait(u64 address, u32 expected, u64 deadline, u32 bits)
     if (rc < 0)
         return rc;
     waiter_init(&w.waiter);
+    if (clock == CLOCK_REALTIME && deadline != WAIT_FOREVER)
+        waiter_add(&w.waiter, &changes, &wall_clock_changes);
     enter(&w);
 
     if (copy_from_user(&value, address, sizeof(value)) < 0)
         rc = -EFAULT;
     else if (value != expected)
         rc = -EAGAIN;
-    while (!rc && __atomic_load_n(&w.bucket, __ATOMIC_ACQUIRE)) {
+    while (!rc && still_waits(&w, false)) {
         if (signal_interrupted())
             rc = deadline == WAIT_FOREVER ? -ERESTARTSYS : -EINTR;
-        else if (deadline != WAIT_FOREVER && ktime_mono_ns() >= deadline)
+        else if (deadline != WAIT_FOREVER && clock_now(clock) >= deadline)
             rc = -ETIMEDOUT;
         else
-            waiter_sleep(&w.waiter, deadline);
+            waiter_sleep(&w.waiter, deadline == WAIT_FOREVER ? WAIT_FOREVER
+                                                             : clock_to_mono(clock, deadline));
     }
+    wait_queue_remove(&changes.entry);
     /* A wakeup that came at the last moment counts, or it would be lost. */
-    return leave(&w) ? rc : 0;
+    return still_waits(&w, true) ? rc : 0;
 }
 
 long futex_wake(u64 address, u32 count, u32 bits)

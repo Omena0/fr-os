@@ -284,6 +284,7 @@ struct iovec {
 
 /* timerfd(2). */
 #define TFD_TIMER_ABSTIME 0x0001u
+#define TFD_TIMER_CANCEL_ON_SET 0x0002u   /* a read fails with ECANCELED after somebody set the clock */
 #define TFD_CLOEXEC       O_CLOEXEC
 #define TFD_NONBLOCK      O_NONBLOCK
 
@@ -337,6 +338,8 @@ struct iovec {
 #define SYS_mouse_info      207u
 #define SYS_kbd_typematic   208u
 #define SYS_kbd_state       209u
+#define SYS_clock_settime   210u
+#define SYS_clock_adjtime   211u    /* uapi/timex.h */
 
 /* More about files: 64 - 127 are all in use. */
 #define SYS_mknodat     232u
