@@ -193,6 +193,43 @@ void idt_request_reschedule(void)
     need_resched[this_cpu_id() & (MAX_CPUS - 1)] = 1;
 }
 
+static void reschedule(void)
+{
+    /*
+     * Reschedule only at the outermost level: a timer that fires inside a
+     * handler has interrupted work that is not finished.
+     *
+     * The run-queue check is not a workaround, it is the contract sched.h
+     * states for itself: "One run queue per CPU, allocated by that CPU in
+     * sched_init(). Indexed by this_cpu_id(); NULL before sched_init() has
+     * run on that CPU." sched_tick() dereferences it on its second
+     * statement (`rq->clock = now`), so calling it before then is a NULL
+     * dereference — and a timer turns "the scheduler was not started yet"
+     * from a silent non-event into a #PF on the first tick, 10 ms into the
+     * boot, on whatever code happened to be running.
+     *
+     * sched_init() runs before the first user task is created, so by the
+     * time a tick can arrive this branch reaches the scheduler. A tick that
+     * lands before sched_init() (during early boot) still only counts, which
+     * is why the run-queue check above is load-bearing rather than defensive.
+     *
+     * The request is cleared whether or not the tick runs. Leaving it set
+     * would be a latch with no reader, and a latch whose only effect is to
+     * surprise whoever reads it next.
+     */
+    struct percpu_data *cpu_data = this_cpu();
+    unsigned cpu = this_cpu_id();
+
+    if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) != 0 ||
+        !need_resched[cpu & (MAX_CPUS - 1)])
+        return;
+
+    need_resched[cpu & (MAX_CPUS - 1)] = 0;
+
+    if (sched_runqueues[cpu])
+        sched_tick();
+}
+
 static void dispatch(struct interrupt_frame *f)
 {
     unsigned vector = (u8)f->vector;
@@ -216,6 +253,9 @@ static void dispatch(struct interrupt_frame *f)
 
     __atomic_sub_fetch(&cpu_data->preempt_count, 1, __ATOMIC_RELEASE);
 
+    /* A tick runs the timers, and they send signals, which the program gets at once. */
+    reschedule();
+
     /*
      * Signals are delivered only when the interrupted code was ring 3. A kernel
      * frame has no handler to enter, and a signal raised in kernel context waits
@@ -223,39 +263,6 @@ static void dispatch(struct interrupt_frame *f)
      */
     if ((f->cs & 3) == 3)
         signal_deliver_interrupt(f);
-
-    /*
-     * Reschedule only at the outermost level: a timer that fires inside a
-     * handler has interrupted work that is not finished.
-     *
-     * The run-queue check is not a workaround, it is the contract sched.h
-     * states for itself: "One run queue per CPU, allocated by that CPU in
-     * sched_init(). Indexed by this_cpu_id(); NULL before sched_init() has
-     * run on that CPU." sched_tick() dereferences it on its second
-     * statement (`rq->clock = now`), so calling it before then is a NULL
-     * dereference — and a timer turns "the scheduler was not started yet"
-     * from a silent non-event into a #PF on the first tick, 10 ms into the
-     * boot, on whatever code happened to be running.
-     *
-     * sched_init() runs before the first user task is created, so by the
-     * time a tick can arrive this branch reaches the scheduler. A tick that
-     * lands before sched_init() (during early boot) still only counts, which
-     * is why the run-queue check above is load-bearing rather than defensive.
-     *
-     * The request is cleared whether or not the tick runs. Leaving it set
-     * would be a latch with no reader, and a latch whose only effect is to
-     * surprise whoever reads it next.
-     */
-    unsigned cpu = this_cpu_id();
-
-    if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) != 0 ||
-        !need_resched[cpu & (MAX_CPUS - 1)])
-        return;
-
-    need_resched[cpu & (MAX_CPUS - 1)] = 0;
-
-    if (sched_runqueues[cpu])
-        sched_tick();
 }
 
 void interrupt_dispatch(struct interrupt_frame *f)
