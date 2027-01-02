@@ -341,7 +341,7 @@ offsets, not all of them.
   so a sleeping lock could replace it.
 - Sockets: none. `SYS_socket` (160) has a number, but no handler. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- `setrlimit` and `getrlimit` store limits, but nothing enforces them.
+- `setrlimit` and `getrlimit` store limits, but only `RLIMIT_NOFILE` is enforced.
 
 For what is being built right now, see `TODO.md` and `git log`.
 

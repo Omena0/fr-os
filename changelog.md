@@ -81,6 +81,7 @@
 - Fixed programs that went wrong after a signal had interrupted them: a handler changed `rcx`, `r11` and the floating-point registers of what it had interrupted.
 - Added pipes with a name (`mkfifo`) and device nodes (`mknod`), on ext4, in memory and in `/host`, and programs for both. `cp -r` copies them.
 - Added `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. A pipe can be opened through them.
+- `setrlimit` with `RLIMIT_NOFILE` limits how many files a process has open.
 
 ## 0D
 

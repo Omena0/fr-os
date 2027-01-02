@@ -183,6 +183,12 @@ int fd_table_inherit(struct task *child, struct task *parent, bool share)
     return 0;
 }
 
+/* New descriptors are below this. Those above it from before the limit stay open. */
+static u32 fd_limit(const struct task *t)
+{
+    return (u32)MIN(t->rlim[RLIMIT_NOFILE].rlim_cur, (u64)TASK_MAX_FDS);
+}
+
 int fd_install(struct task *t, struct file *f, u8 fd_flags)
 {
     struct fd_table *table;
@@ -192,7 +198,7 @@ int fd_install(struct task *t, struct file *f, u8 fd_flags)
         return -EMFILE;
 
     u64 flags = spinlock_irqsave(&table->lock);
-    for (u32 i = 0; i < TASK_MAX_FDS; i++) {
+    for (u32 i = 0; i < fd_limit(t); i++) {
         if (table->files[i])
             continue;
         table->files[i] = f; /* transfers the caller's reference */
@@ -325,7 +331,7 @@ int fd_dup_min(struct task *t, int oldfd, int minfd, bool cloexec)
     if (!t || !(table = t->fdtable) ||
         oldfd < 0 || (u32)oldfd >= TASK_MAX_FDS)
         return -EBADF;
-    if (minfd < 0 || minfd >= TASK_MAX_FDS)
+    if (minfd < 0 || (u32)minfd >= fd_limit(t))
         return -EINVAL;
 
     u64 flags = spinlock_irqsave(&table->lock);
@@ -337,7 +343,7 @@ int fd_dup_min(struct task *t, int oldfd, int minfd, bool cloexec)
     }
 
     result = -EMFILE;
-    for (u32 i = (u32)minfd; i < TASK_MAX_FDS; i++) {
+    for (u32 i = (u32)minfd; i < fd_limit(t); i++) {
         if (table->files[i])
             continue;
         file_get(f);
@@ -358,7 +364,7 @@ int fd_dup_to(struct task *t, int oldfd, int newfd, bool cloexec)
 
     if (!t || !(table = t->fdtable) ||
         oldfd < 0 || newfd < 0 ||
-        (u32)oldfd >= TASK_MAX_FDS || (u32)newfd >= TASK_MAX_FDS)
+        (u32)oldfd >= TASK_MAX_FDS || (u32)newfd >= fd_limit(t))
         return -EBADF;
     if (oldfd == newfd)
         return -EINVAL;

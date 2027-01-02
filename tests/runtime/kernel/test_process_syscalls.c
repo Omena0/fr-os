@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <pthread.h>
 
 /* include libc headers that come with the kernel's uapi headers */
@@ -1258,6 +1260,33 @@ static int test_setrlimit_roundtrip(void) {
     return TEST_PASS;
 }
 
+static int test_limit_of_files(void)
+{
+    int status;
+    pid_t pid = fork();
+
+    if (pid == 0) {
+        const struct rlimit few = { 5, 5 };
+        int fds[2];
+
+        for (int fd = 3; fd < 10; fd++)
+            close(fd);
+        dup2(1, 7);
+        setrlimit(RLIMIT_NOFILE, &few);
+        if (dup(1) != 3 || dup(1) != 4)
+            _exit(1);
+        if (dup(1) != -1 || errno != EMFILE || pipe(fds) != -1 || errno != EMFILE ||
+            open("/", O_RDONLY) != -1 || errno != EMFILE)
+            _exit(2);
+        if (dup2(1, 5) != -1 || errno != EBADF || fcntl(1, F_DUPFD, 5) != -1 || errno != EINVAL)
+            _exit(3);
+        _exit(fcntl(7, F_GETFD) == 0 && close(4) == 0 && dup2(7, 4) == 4 ? 0 : 4);
+    }
+    waitpid(pid, &status, 0);
+    TEST_ASSERT_EQ(status, 0, "no more files than the limit says");
+    return TEST_PASS;
+}
+
 static int test_setrlimit_cur_above_max(void) {
     struct rlimit rl = { 10, 5 };
     TEST_ASSERT_EQ(syscall2(SYS_setrlimit, RLIMIT_NOFILE, (long)&rl), -EINVAL, "soft limit above hard limit should return EINVAL");
@@ -1512,6 +1541,7 @@ static struct test_case cases[] = {
     { "getrlimit_invalid_resource", test_getrlimit_invalid_resource, false },
     { "getrlimit_null", test_getrlimit_null, false },
     { "setrlimit_roundtrip", test_setrlimit_roundtrip, false },
+    { "limit_of_files", test_limit_of_files, false },
     { "setrlimit_cur_above_max", test_setrlimit_cur_above_max, false },
     { "setrlimit_raise_hard_eperm", test_setrlimit_raise_hard_eperm, false },
     { "clock_gettime_monotonic", test_clock_gettime_monotonic, false },

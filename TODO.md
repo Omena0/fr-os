@@ -66,7 +66,8 @@ Needed for bigger software, but a lot works without it.
 - [ ] **Resource limits**
   - [x] `getrlimit` and `setrlimit` store them
   - [ ] Enforce them
-    - [ ] Files: `NOFILE`, `FSIZE`
+    - [x] Files: `NOFILE`
+    - [ ] Files: `FSIZE`
     - [ ] Memory: `AS`, `DATA`, `STACK`, `RSS`, `MEMLOCK`
     - [ ] Processes: `NPROC`, `CPU`, `CORE`, `SIGPENDING`, `MSGQUEUE`
     - [ ] Scheduling: `NICE`, `RTPRIO`, `RTTIME`
