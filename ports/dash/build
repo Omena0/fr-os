@@ -1,0 +1,3 @@
+./configure --build=$BUILD --host=$HOST CC_FOR_BUILD=gcc
+make -j$JOBS
+install -D -s src/dash "$DESTDIR/bin/dash"

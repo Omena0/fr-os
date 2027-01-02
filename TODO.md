@@ -10,10 +10,9 @@ In this order, except that the programs can be improved at any time.
 
 - [ ] **A shell from elsewhere**
   - [x] Build programs from outside the tree with Fr Libc
-  - [ ] `dash`
-    - [ ] Builds
-    - [ ] Runs scripts, and is usable at the prompt
-    - [ ] Fix what it reveals
+  - [x] `dash`, and Lua, which passes its own tests
+  - [ ] `bash`
+  - [ ] A test that builds the ports and runs them
   - [ ] `zsh`, later
     - [x] Wide characters and locales in the libc
     - [ ] `ncurses`
@@ -49,6 +48,7 @@ Needed for bigger software, but a lot works without it.
   - [ ] Detached threads
   - [ ] Cancellation
   - [ ] Robust futexes
+  - [ ] Timeouts of futexes, and with them `pthread_cond_timedwait` and `pthread_mutex_timedlock`
   - [ ] `pthread_once`, thread-specific keys
   - [ ] Read-write locks, spinlocks, barriers, semaphores
   - [ ] `pthread_setname_np`
@@ -339,10 +339,7 @@ From `prompt.txt`, and not done yet.
 - [ ] **The rest of the C library** ([docs](docs/src/userspace/libc.md))
   - [ ] `iconv`
   - [ ] More than 32 functions with `atexit`, and arguments of `__cxa_atexit`
-  - [ ] Locks in the streams, for threads
-  - [ ] Times: `strptime`, `timegm`
   - [ ] Processes: `posix_spawn`, `wordexp`
-  - [ ] Users: `getlogin`
   - [ ] `syslog`
   - [ ] `aio_*`
   - [ ] `argp`

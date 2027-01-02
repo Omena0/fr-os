@@ -1,0 +1,5 @@
+# LUA_USE_POSIX is everything but dlopen() and readline, which Fr OS does not have.
+make -C src -j$JOBS lua luac CC="$CC -std=gnu99" AR="$AR rcu" RANLIB="$RANLIB" \
+    SYSCFLAGS="-DLUA_USE_POSIX" SYSLIBS=
+install -D -s src/lua "$DESTDIR/bin/lua"
+install -D -s src/luac "$DESTDIR/bin/luac"

@@ -72,7 +72,10 @@
 - The C library has floating-point numbers in `printf`, `scanf` and `strtod`, and `math.h`. All digits are right.
 - The C library has wide characters, `setlocale` and `nl_langinfo`, streams in memory (`fmemopen`, `open_memstream`, `fopencookie`), `inttypes.h`, `strings.h`, `err.h` and many more functions that programs from elsewhere use.
 - Output to a file or a pipe is written when the buffer is full, and not after each line, which is faster. Streams that are opened for reading and writing do both.
-- `tools/fr-cc` compiles programs from elsewhere for Fr OS.
+- Programs from elsewhere: `tools/port.py build dash lua` downloads, compiles and installs them, and `tools/fr-cc` compiles others.
+- `strftime` knows all letters, flags and widths, and `strptime`, `timegm`, `getpwnam_r`, `getlogin` and others are new. Threads can use the same stream.
+- Fixed signal handlers of programs that do not clear all of `struct sigaction`, which crashed when they returned.
+- Times in the log of the kernel are in seconds.
 - Added `/proc/loadavg`, and the load in `uptime` and `sysinfo`, which also has the number of processes.
 - Columns are right in the shell, `ls` and others when there are wide characters, such as those of East Asia.
 

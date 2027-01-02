@@ -1,0 +1,45 @@
+#!/bin/sh
+# fr-cc - compile and link programs from elsewhere for Fr OS.
+#
+# It is gcc with the headers and the library of Fr OS in place of those of the host, so it
+# can be the CC of a configure script or a makefile. `make libc` builds what it links with.
+# See docs/src/userspace/ports.md.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+gcc=${FR_GCC:-gcc}
+library=${FR_LIBC:-$root/build/libc.a}
+
+# What the program sees is not Linux. Only SSE is saved when the kernel changes tasks.
+compile="-m64 -nostdinc -isystem $($gcc -m64 -print-file-name=include)
+    -isystem $root/src/libc/include -isystem $root/src/include
+    -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__fros__=1
+    -fno-pic -fno-pie -fno-stack-protector -mno-red-zone -mno-avx"
+link="-no-pie -nostdlib -static -z noexecstack -Wl,--build-id=none -Wl,--gc-sections"
+
+links=yes
+inputs=no
+for argument; do
+    case $argument in
+    -c|-E|-S|-M|-MM|-fsyntax-only) links=no ;;
+    -shared) echo "fr-cc: there are no shared libraries yet" >&2; exit 1 ;;
+    -) inputs=yes ;;
+    -*) ;;
+    *) inputs=yes ;;
+    esac
+done
+
+# Without files it is a question about the compiler, such as --version.
+if [ $inputs = no ]; then
+    exec $gcc -m64 "$@"
+elif [ $links = no ]; then
+    exec $gcc $compile "$@"
+fi
+[ -e "$library" ] || { echo "fr-cc: $library is missing. Run make libc" >&2; exit 1; }
+# The library is whole in itself, and -lm and the like have nothing to add.
+mkdir -p "$root/build/ports/empty"
+for name in c m pthread dl rt util crypt; do
+    [ -e "$root/build/ports/empty/lib$name.a" ] || ar rc "$root/build/ports/empty/lib$name.a"
+done
+exec $gcc $compile $link "-L$root/build/ports/empty" "$@" \
+    -Wl,--start-group "$library" -lgcc -Wl,--end-group
