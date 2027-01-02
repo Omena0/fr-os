@@ -254,9 +254,8 @@ static void show_status(struct textbuf *out, struct task *t, bool thread)
     text_printf(out, "Name:\t%s\nState:\t%c (%s)\n", t->comm, state, state_name(state));
     text_printf(out, "Tgid:\t%u\nPid:\t%u\nPPid:\t%u\nTracerPid:\t0\n", t->tgid, t->pid,
                 t->ppid);
-    /* The last one is for access to files. There is no way to make it another one. */
-    text_printf(out, "Uid:\t%u\t%u\t%u\t%u\n", cred.uid, cred.euid, cred.suid, cred.euid);
-    text_printf(out, "Gid:\t%u\t%u\t%u\t%u\n", cred.gid, cred.egid, cred.sgid, cred.egid);
+    text_printf(out, "Uid:\t%u\t%u\t%u\t%u\n", cred.uid, cred.euid, cred.suid, cred.fsuid);
+    text_printf(out, "Gid:\t%u\t%u\t%u\t%u\n", cred.gid, cred.egid, cred.sgid, cred.fsgid);
     text_printf(out, "FDSize:\t%u\nGroups:\t", TASK_MAX_FDS);
     for (u32 i = 0; i < cred.group_count; i++)
         text_printf(out, "%u ", cred.groups[i]);

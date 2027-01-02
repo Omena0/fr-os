@@ -819,6 +819,16 @@ int sys_setresuid(uid_t real, uid_t effective, uid_t saved)
     return (int)check0(__syscall3(SYS_setresuid, real, effective, saved));
 }
 
+int sys_setfsuid(uid_t uid)
+{
+    return (int)check0(__syscall1(SYS_setfsuid, uid));
+}
+
+int sys_setfsgid(gid_t gid)
+{
+    return (int)check0(__syscall1(SYS_setfsgid, gid));
+}
+
 int sys_setresgid(gid_t real, gid_t effective, gid_t saved)
 {
     return (int)check0(__syscall3(SYS_setresgid, real, effective, saved));

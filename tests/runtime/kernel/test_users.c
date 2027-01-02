@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/fsuid.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -111,6 +112,33 @@ static void ids(void)
     FAILS(setgid(STAFF), EPERM);
     FAILS(setgroups(0, NULL), EPERM);
     CHECK(setresuid(-1, -1, -1) == 0);
+}
+
+static void for_files(void)
+{
+    struct stat st;
+    int fd;
+
+    unlink(DIR "-fsuid");
+    fd = open(DIR "-fsuid", O_CREAT | O_RDWR, 0600);
+    CHECK(fd >= 0 && close(fd) == 0);
+    CHECK(setfsuid(ALICE) == 0 && setfsuid(-1) == ALICE);
+    CHECK(geteuid() == 0);
+    FAILS(open(DIR "-fsuid", O_RDONLY), EACCES);    /* root's */
+    FAILS(chown(DIR "-fsuid", BOB, BOB), EPERM);
+    CHECK(access(DIR "-fsuid", R_OK) == 0);         /* the real user may */
+    CHECK(kill(1, 0) == 0);                         /* it still is root */
+    CHECK(seteuid(0) == 0 && setfsuid(-1) == 0);    /* follows the effective one */
+    CHECK(unlink(DIR "-fsuid") == 0);
+
+    CHECK(setfsgid(STAFF) == 0 && setfsuid(ALICE) == 0);
+    fd = open(DIR "-fsuid", O_CREAT | O_RDWR, 0640);
+    CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_uid == ALICE && st.st_gid == STAFF);
+    CHECK(setgid(0) == 0 && setfsgid(-1) == 0 && setfsuid(-1) == ALICE);
+    CHECK(unlink(DIR "-fsuid") == 0);
+
+    CHECK(setresuid(ALICE, ALICE, BOB) == 0);
+    CHECK(setfsuid(BOB) == ALICE && setfsuid(0) == BOB && setfsuid(-1) == BOB);
 }
 
 static void groups(void)
@@ -473,6 +501,7 @@ static int run_case(void (*body)(void))
 
 #define CASE(name) static int test_##name(void) { return run_case(name); }
 CASE(ids)
+CASE(for_files)
 CASE(groups)
 CASE(threads)
 CASE(permissions)
@@ -509,6 +538,7 @@ static int test_execution(void)
 
 static struct test_case cases[] = {
     { "users_ids", test_ids, false },
+    { "users_for_files", test_for_files, false },
     { "users_groups", test_groups, false },
     { "users_threads", test_threads, false },
     { "users_permissions", test_permissions, false },

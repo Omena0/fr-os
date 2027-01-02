@@ -10,6 +10,7 @@ They are in `struct cred` (`cred.h`), which all threads of a process share:
 |---|---|
 | `uid`, `gid` | The real ones: who started the process |
 | `euid`, `egid` | The effective ones: who it acts for. These count for what it may do, and new files belong to them |
+| `fsuid`, `fsgid` | The ones for files, which are the effective ones until `setfsuid` changes them. A file server uses that to act for a client |
 | `suid`, `sgid` | The saved ones, which it can go back to |
 | `groups` | Up to 32 more groups (`NGROUPS_MAX`) |
 

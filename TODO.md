@@ -25,7 +25,6 @@ Needed for bigger software, but a lot works without it.
 
 - [ ] **System calls for processes**
   - [x] `prctl`, and those for users and groups
-  - [ ] `setfsuid`, `setfsgid`
   - [ ] `clone3`
   - [ ] `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`
 

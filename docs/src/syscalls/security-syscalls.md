@@ -14,6 +14,7 @@
 | 267 | `sys_setgroups` | `int sys_setgroups(size_t count, const gid_t *list)` | Set them, for root |
 | 268 | `sys_getsid` | `pid_t sys_getsid(pid_t pid)` | The session of a process, or with 0 of this one |
 | 269 | `sys_getrandom` | `ssize_t sys_getrandom(void *buf, size_t size, unsigned flags)` | Random numbers, as from `/dev/urandom` |
+| 271, 272 | `sys_setfsuid`, `sys_setfsgid` | `int sys_setfsuid(uid_t uid)` | Set the id that counts for files, to any for root and else to one that the process has. Returns the one before |
 
 They change all threads of the process. The libc builds `geteuid`, `seteuid`, `setreuid` and the like from them. What the ids mean is in [user-group-model.md](../security/user-group-model.md).
 

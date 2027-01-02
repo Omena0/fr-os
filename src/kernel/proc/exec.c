@@ -445,8 +445,8 @@ static struct cred program_cred(const struct program *p)
         if (path->dentry->d_inode->mode & VFS_SET_GID)
             cred.egid = path->dentry->d_inode->gid;
     }
-    cred.suid = cred.euid;
-    cred.sgid = cred.egid;
+    cred.suid = cred.fsuid = cred.euid;
+    cred.sgid = cred.fsgid = cred.egid;
     return cred;
 }
 

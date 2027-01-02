@@ -14,6 +14,8 @@ extern int sys_setuid(uid_t uid);
 extern int sys_setgid(gid_t gid);
 extern int sys_setresuid(uid_t real, uid_t effective, uid_t saved);
 extern int sys_setresgid(gid_t real, gid_t effective, gid_t saved);
+extern int sys_setfsuid(uid_t uid);
+extern int sys_setfsgid(gid_t gid);
 extern int sys_getgroups(int size, gid_t *list);
 extern int sys_setgroups(size_t count, const gid_t *list);
 
@@ -73,6 +75,16 @@ int setresuid(uid_t real, uid_t effective, uid_t saved)
 int setresgid(gid_t real, gid_t effective, gid_t saved)
 {
     return sys_setresgid(real, effective, saved);
+}
+
+int setfsuid(uid_t uid)
+{
+    return sys_setfsuid(uid);
+}
+
+int setfsgid(gid_t gid)
+{
+    return sys_setfsgid(gid);
 }
 
 static int not_an_id(void)

@@ -360,6 +360,8 @@ struct iovec {
 #define SYS_getsid       268u
 #define SYS_getrandom    269u
 #define SYS_prlimit      270u
+#define SYS_setfsuid     271u
+#define SYS_setfsgid     272u
 
 /* Flags of getrandom(2). There always are enough random numbers, so they change nothing. */
 #define GRND_NONBLOCK    0x1u

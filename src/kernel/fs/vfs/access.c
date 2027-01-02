@@ -12,7 +12,7 @@
 
 static bool is_owner(const struct vfs_inode *in)
 {
-    return current_euid() == in->uid || capable(CAP_FOWNER);
+    return current_fsuid() == in->uid || capable(CAP_FOWNER);
 }
 
 static bool is_member(u32 gid)
@@ -28,9 +28,9 @@ static int check(const struct vfs_inode *in, u32 want, const struct cred *cred)
 {
     u32 mode = in->mode;
 
-    if (cred->euid == 0)        /* who can run what nobody can? */
+    if (cred->fsuid == 0)       /* who can run what nobody can? */
         return (want & X_OK) && !vfs_is_dir(in) && !(mode & ANY_EXEC) ? -EACCES : 0;
-    if (cred->euid == in->uid)
+    if (cred->fsuid == in->uid)
         mode >>= 6;
     else if (cred_in_group(cred, in->gid))
         mode >>= 3;
@@ -51,8 +51,8 @@ int vfs_permission_real(const struct vfs_inode *in, u32 want)
     struct cred cred;
 
     cred_read(current_task(), &cred);
-    cred.euid = cred.uid;
-    cred.egid = cred.gid;
+    cred.fsuid = cred.uid;
+    cred.fsgid = cred.gid;
     return check(in, want, &cred);
 }
 
@@ -136,8 +136,8 @@ void vfs_inode_init_owner(struct vfs_inode *in, const struct vfs_inode *dir, u32
     struct cred cred;
 
     cred_read(current_task(), &cred);
-    in->uid = cred.euid;
-    in->gid = cred.egid;
+    in->uid = cred.fsuid;
+    in->gid = cred.fsgid;
     /* In a directory with the set-group-ID bit, everything belongs to its group. */
     if (dir->mode & VFS_SET_GID) {
         in->gid = dir->gid;

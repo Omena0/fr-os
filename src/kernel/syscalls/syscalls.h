@@ -51,6 +51,8 @@ long sc_setuid(struct syscall_regs *r);
 long sc_setgid(struct syscall_regs *r);
 long sc_setresuid(struct syscall_regs *r);
 long sc_setresgid(struct syscall_regs *r);
+long sc_setfsuid(struct syscall_regs *r);
+long sc_setfsgid(struct syscall_regs *r);
 long sc_getgroups(struct syscall_regs *r);
 long sc_setgroups(struct syscall_regs *r);
 long sc_umask(struct syscall_regs *r);

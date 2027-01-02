@@ -85,11 +85,48 @@ static long set_three(const u32 ids[3], bool privileged, u32 *real, u32 *effecti
     return 0;
 }
 
-static long finish(long rc, const struct cred *cred)
+enum kind { USERS, GROUPS };
+
+/* A new effective id is also the one for files. */
+static long finish(long rc, struct cred *cred, enum kind kind)
 {
+    if (kind == USERS)
+        cred->fsuid = cred->euid;
+    else
+        cred->fsgid = cred->egid;
     if (rc == 0)
         cred_write(cred);
     return rc;
+}
+
+/* setfsuid(2) and setfsgid(2) return what it was before, whether they have changed it or not. */
+static long set_for_files(u32 id, bool privileged, const u32 others[3], u32 *now,
+                          const struct cred *cred)
+{
+    u32 before = *now;
+
+    if (id != NO_ID && id != before &&
+        (privileged || id == others[0] || id == others[1] || id == others[2])) {
+        *now = id;
+        cred_write(cred);
+    }
+    return (long)before;
+}
+
+long sc_setfsuid(struct syscall_regs *r)
+{
+    struct cred cred = mine();
+    const u32 others[3] = { cred.uid, cred.euid, cred.suid };
+
+    return set_for_files((u32)arg0(r), capable(CAP_SETUID), others, &cred.fsuid, &cred);
+}
+
+long sc_setfsgid(struct syscall_regs *r)
+{
+    struct cred cred = mine();
+    const u32 others[3] = { cred.gid, cred.egid, cred.sgid };
+
+    return set_for_files((u32)arg0(r), capable(CAP_SETGID), others, &cred.fsgid, &cred);
 }
 
 long sc_setuid(struct syscall_regs *r)
@@ -97,7 +134,7 @@ long sc_setuid(struct syscall_regs *r)
     struct cred cred = mine();
 
     return finish(set_one((u32)arg0(r), capable(CAP_SETUID), &cred.uid, &cred.euid,
-                          &cred.suid), &cred);
+                          &cred.suid), &cred, USERS);
 }
 
 long sc_setgid(struct syscall_regs *r)
@@ -105,7 +142,7 @@ long sc_setgid(struct syscall_regs *r)
     struct cred cred = mine();
 
     return finish(set_one((u32)arg0(r), capable(CAP_SETGID), &cred.gid, &cred.egid,
-                          &cred.sgid), &cred);
+                          &cred.sgid), &cred, GROUPS);
 }
 
 long sc_setresuid(struct syscall_regs *r)
@@ -114,7 +151,7 @@ long sc_setresuid(struct syscall_regs *r)
     struct cred cred = mine();
 
     return finish(set_three(ids, capable(CAP_SETUID), &cred.uid, &cred.euid, &cred.suid),
-                  &cred);
+                  &cred, USERS);
 }
 
 long sc_setresgid(struct syscall_regs *r)
@@ -123,7 +160,7 @@ long sc_setresgid(struct syscall_regs *r)
     struct cred cred = mine();
 
     return finish(set_three(ids, capable(CAP_SETGID), &cred.gid, &cred.egid, &cred.sgid),
-                  &cred);
+                  &cred, GROUPS);
 }
 
 /* getgroups(size, list): with size 0, only how many there are. */

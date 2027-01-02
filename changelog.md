@@ -15,6 +15,7 @@
 - Fixed: `pthread_kill` in a signal handler could wait for ever, and a handler could run on the stack of a thread that was ending.
 - The clock can be set, with `date -s`, `clock_settime` and `settimeofday`, and go faster or slower, with `adjtimex` and `adjtime`. Sleeps and timers until a time of day follow it.
 - Fixed: in a program with threads, `read` and other calls that failed with `ECANCELED` ended the thread.
+- `setfsuid` and `setfsgid`: a file server can be its client for files, and stay root for the rest.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A
