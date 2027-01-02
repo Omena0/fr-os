@@ -375,11 +375,9 @@ $(eval $(call kernel_rules,kernel-runtime,initrd-runtime))
 # any -m flag appended later wins, and inline asm can slip a vector encoding
 # past the compiler entirely. tools/verify_isa.py reads the machine code.
 #
-#   kernel  GPR-only: no x87, XMM, YMM, ZMM, opmask or XSAVE. fxsave/fxrstor
-#           are exempt because context.S saves the FPU with them.
-#   user    SSE2 (XMM) is allowed, wider is not: the 512-byte FXSAVE image
-#           covers x87 and XMM but not AVX upper halves, so an AVX task would
-#           silently lose them on the next switch.
+#   kernel  No x87, XMM, YMM, ZMM or opmask: they belong to the program that
+#           runs. Only what saves and loads them in arch/fpu.c is exempt.
+#   user    SSE2 is allowed, AVX is not, as not every processor has it.
 #
 # The gate is a prerequisite of each linked image, not of objects: a change to
 # the checker re-validates artefacts, not compiles.
@@ -671,6 +669,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_pty.c \
 		 tests/runtime/kernel/test_signals.c \
 		 tests/runtime/kernel/test_signal_context.c \
+		 tests/runtime/kernel/test_fpu.c \
 		 tests/runtime/kernel/test_prctl.c \
 		 tests/runtime/kernel/test_users.c \
 		 tests/runtime/kernel/test_usage.c \

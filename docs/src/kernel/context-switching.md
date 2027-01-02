@@ -30,14 +30,11 @@ struct context {
 
 ### SIMD / FPU State
 
-`context.S` saves and restores the FPU state eagerly on every switch, with
-`fxsave`/`fxrstor`, into a per-task `fpu_state` buffer. `TS` is never set to
-trigger a #NM, and there is no FPU exception handler.
+The kernel does not use the registers of the x87, SSE, AVX and AVX-512, so they always have what the current program has in them. Only a switch to another task saves and loads them, and it does so every time: there is no #NM and `TS` is never set. `arch/fpu.c` has all of it.
 
-The buffer has the 512 bytes of `fxsave`: x87 and XMM0-15, but not the upper halves of the YMM
-registers. The kernel uses none of them, and programs are built without AVX (`USER_CFLAGS` in
-`src/config.mk`), which `tools/verify_isa.py` checks. A program from elsewhere that uses AVX would
-lose those halves when another one does too. For that, this has to use `xsave` and `xrstor`.
+`fpu_init()` turns on in `XCR0` what the processor has, up to AVX-512, and CPUID says then how much memory the registers of a task need: 512 bytes without `XSAVE`, 832 with AVX and 2432 or more with AVX-512. Programs find that out with CPUID and `XGETBV`, as on any system. Memory protection keys and AMX are left off.
+
+The programs in this tree are built without AVX (`USER_CFLAGS` in `src/config.mk`), because they have to run on processors without it, and `tools/verify_isa.py` checks that. A function that runs only after asking the processor has a name that ends in `_if_avx`.
 
 ### Scheduling Metadata
 
@@ -106,7 +103,7 @@ On return to userspace (`SYSRET` or `IRETQ`):
 ## Fast Path
 
 - Switch between threads in the same process: no CR3 change, no TLB flush.
-- **Eager FPU**: `fxsave64`/`fxrstor64` on every context switch (see FPU State section above).
+- **Eager FPU**: `xsave64`/`xrstor64` on every context switch (see FPU State section above).
 - Callee-saved register save/restore: 6 pushes + 6 pops = 12 instructions on the critical path.
 
 ## Related Documents

@@ -201,7 +201,7 @@ is ever entered by a CPU of the wrong width.
      `PML4_ENTRY_OF`/`PDPT_ENTRY_OF` so stage 2 and the kernel cannot disagree.
 2. Fill `gdtr64` in C and load it.
 3. Repoint every IDT gate at the 64-bit reporter.
-4. Set CR4.PAE, EFER.LME and EFER.NXE; enable XCR0 for x87 + SSE + AVX.
+4. Set CR4.PAE, EFER.LME and EFER.NXE, and let SSE run.
 5. Load CR3, set CR0.PG, and far-jump into 64-bit code.
 
 There is **no direct map in stage 2.** The kernel builds its own when it starts,

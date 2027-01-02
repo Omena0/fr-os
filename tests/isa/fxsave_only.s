@@ -1,21 +1,15 @@
 /*
- * fxsave_only.s -- the kernel's two exemptions, and the neighbours of them
- * that are not exempt.
- *
- * context.S defines fpu_save/fpu_restore on fxsave and fxrstor and the
- * scheduler calls them on every task switch, so the kernel profile allows
- * exactly those two. Everything below the divider is x87 or a conversion or
- * a state-management instruction that is *not* on the list, and the gate has
- * to report it: allowing the whole x87 family to hide a compiler-emitted fld
- * would defeat the point of having a gate at all.
+ * fxsave_only.s -- the four instructions that the kernel may use to save and load the registers of
+ * programs, and others like them that it may not.
  */
 
     .text
     .globl exempt
 exempt:
-    /* allowed: state management, moves 512 bytes, interprets none of them */
-    fxsave    (%rdi)
-    fxrstor    (%rdi)
+    fxsave64    (%rdi)
+    fxrstor64    (%rdi)
+    xsave64    (%rdi)
+    xrstor64    (%rdi)
 
     /* --- everything below must be reported by the kernel profile --- */
 
@@ -29,8 +23,9 @@ exempt:
     fmul    %st(1)
     fchs
     fnstsw    %ax
-    fxsave64    (%rdi)
-    fxrstor64    (%rdi)
+    fxsave    (%rdi)
+    fxrstor    (%rdi)
+    xsaveopt64    (%rdi)
     ldmxcsr    (%rdi)
     stmxcsr    (%rdi)
     emms

@@ -59,22 +59,15 @@ stage2_enter_long_mode:
      * instruction fetch, and the loader stops a few characters after
      * announcing that it is entering long mode.
      *
-     * Frame layout after `pushl %ebp; movl %esp,%ebp; pushl %ebx`:
+     * Frame layout after `pushl %ebp; movl %esp,%ebp`:
      *   [ebp+0]  saved ebp
      *   [ebp+4]  return address
      *   [ebp+8]  pml4_phys
      *   [ebp+12] entry
      *   [ebp+16] bootinfo_phys
-     *
-     * [ebp+4] is the return address, not a saved register: the `pushl %ebx`
-     * has already consumed one word, so everything the caller pushed is at
-     * +8 and above. Reading +4 as an argument is off by exactly one word and
-     * produces a perfectly plausible value, because a return address into
-     * stage2.c looks like nothing in particular.
      */
     pushl    %ebp
     movl    %esp, %ebp
-    pushl    %ebx
 
     /*
      * Interrupts off for the whole transition.
@@ -163,77 +156,6 @@ stage2_enter_long_mode:
     movl    %eax, %cr4
 
     /*
-     * Enable the AVX state, which is a separate thing from SSE.
-     *
-     * VEX-encoded instructions -- vmovdqu and the rest of the AVX2 set -- are
-     * not SSE with a different prefix: they imply the upper half of the YMM
-     * registers, and those only exist if the OS has asked for them through
-     * XSETBV. Until XCR0 says so, every VEX instruction raises #UD, even with
-     * CR0.EM clear and CR4.OSFXSR set.
-     *
-     * The note on the XSETBV below explains the sequence's ordering; the short
-     * version is that each step is a precondition for the next, and CPUID is
-     * the one that gates all of them.
-     */
-    movl    $1, %eax
-    movl    $0, %ecx
-    cpuid
-    movl    %ecx, %ebx
-    andl    $(1 << 27), %ebx        /* AVX */
-    jz    .Lno_avx
-    testl    $(1 << 28), %ecx        /* OSXSAVE */
-    jz    .Lno_avx
-
-    movl    %cr4, %eax
-    orl    $(1 << 18), %eax        /* CR4.OSXSAVE */
-    movl    %eax, %cr4
-
-    /*
-     * The order above is fixed and each step depends on the last, and it is
-     * correct as far as it goes: CPUID has to report AVX and OSXSAVE before
-     * either is usable, CR4.OSXSAVE has to be set before XGETBV itself will
-     * execute since the instruction is #UD until OSXSAVE is on, and XSETBV turns
-     * on x87, SSE and AVX together because enabling AVX while leaving x87 state
-     * off produces a CPU that faults on the first FPU instruction instead.
-     *
-     * What was missing is that XCR0 was OR-ed into blindly. XSETBV raises #GP
-     * -- not #UD, so no amount of looking for a "not implemented" signature
-     * finds it -- if the value being written has a bit set that the CPU does not
-     * implement. Every bit the firmware happened to leave in XCR0 was therefore
-     * passed straight through unchecked, and the failure lands on the XSETBV
-     * itself: the loader stops between the "entering long mode" line and the
-     * kernel's first, with nothing printed, because the instruction that faults
-     * is the one that would have been the last chance to say so.
-     *
-     * Firmware that enables PKRU (XCR0 bit 9) without the CPU advertising
-     * support for it in CPUID.0x0D is the realistic case, and it is a
-     * firmware bug rather than ours -- but the alternative to honouring it is a
-     * loader that cannot boot on it, and the mask costs one CPUID.
-     *
-     * CPUID leaf 0x0D, subleaf 0, returns in EAX the XCR0 states this CPU
-     * supports, and that read is safe unconditionally *here* even though the
-     * leaf is optional: XSAVE -- and therefore CPUID.0x0D -- exists on every
-     * CPU that reports CPUID.1:ECX.OSXSAVE, and OSXSAVE has already been tested
-     * two instructions above. So there is no state in which this path is taken
-     * and the leaf is missing.
-     *
-     * The OR of 0x7 is applied after the mask and does not need one of its own:
-     * the three states are x87, SSE and YMM_Hi128, and YMM_Hi128 is only
-     * reachable on a CPU that reports AVX, which is the test above.
-     */
-    movl    $0, %ecx
-    xgetbv                /* EAX = XCR0 as the firmware left it */
-    movl    %eax, %esi
-    movl    $0x0D, %eax
-    movl    $0, %ecx
-    cpuid                /* EAX = XCR0 states this CPU supports */
-    andl    %esi, %eax        /* drop anything it does not */
-    orl    $0x7, %eax        /* x87 | SSE | AVX */
-    xsetbv
-
-.Lno_avx:
-
-    /*
      * Point the gates at the 32-bit reporter before the far jump.
      *
      * The static table that stage2_entry.S emits points every one of the 256
@@ -242,10 +164,8 @@ stage2_enter_long_mode:
      * here because boot_gdt_init() rewrites the table to the 64-bit reporter
      * earlier in the sequence, on the reasonable but wrong assumption that
      * nothing faults between that point and the transition. Things do fault in
-     * between -- the CR0/CR4 and XGETBV/XSETBV writes above are privileged
-     * instructions that raise #UD and #GP respectively when the CPU is not in
-     * the state they require, which is exactly the state this code is in the
-     * business of establishing.
+     * between -- the writes to CR0 and CR4 above raise #GP for a value that the
+     * CPU does not accept.
      *
      * A 64-bit instruction stream executed in compatibility mode decodes as a
      * different, still-plausible stream: `pushq %rax` is not `pushl %eax`, the
@@ -385,20 +305,6 @@ long_mode_entry:
     movl    16(%rbp), %edx        /* bootinfo_phys */
     movq    %rdx, %rdi        /* SysV: first argument in RDI */
 
-    /*
-     * Give the caller its EBX back. This is an ordinary cdecl function as far
-     * as stage2.c is concerned -- it is declared and called like one, and
-     * GCC is entitled to keep a live value in EBX across the call -- but the
-     * body never returns to it: it ends in `jmp *%rax` into the kernel. Without
-     * this pop the kernel starts with EBX holding whatever the CPUID above left
-     * there, which is ECX's AVX/OSXSAVE bits rather than anything of the
-     * caller's.
-     *
-     * `popq`, not `popl`: the push was a 32-bit push in the prologue and this
-     * is 64-bit code, but the width has to match -- a `popl` would pop four
-     * bytes and leave the stack pointer eight short of where the frame started.
-     */
-    popq    %rbx
     jmp    *%rax
 
 .LMA_missing:

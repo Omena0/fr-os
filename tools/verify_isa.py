@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-verify_isa.py -- fail the build if a linked image contains register state that
-nothing on the kernel side carries across a context switch.
+verify_isa.py -- fail the build if a linked image has instructions that it must
+not have: in the kernel, those that change the registers of the program that
+called it, and in a program, those that only newer processors know.
 
 Why a script and not a grep pipeline
 ------------------------------------
@@ -30,20 +31,17 @@ nobody can review in one screen, and to test the gate itself.
 
 The two profiles
 ----------------
-kernel   GPR-only. No x87, no XMM, no YMM, no ZMM, no opmask, no XSAVE.
-         fxsave/fxrstor are exempt -- context.S needs them and they do not
-         compute anything.
+kernel   GPR-only. No x87, no XMM, no YMM, no ZMM, no opmask. These are the
+         registers of the program that runs, and the kernel only saves them
+         when it switches to another task. The instructions of arch/fpu.c that
+         save and load all of them are exempt.
 
-user     XMM is legal, everything wider is not. The x86-64 baseline already
-         provides SSE2, and fpu_save/fpu_restore in context.S are
-         FXSAVE/FXRSTOR: the legacy 512-byte image, which is x87 plus
-         XMM0-XMM15 plus MXCSR and nothing else. So a legacy SSE instruction
-         in userland is preserved across a preemption and a VEX one is not.
-         This is the profile init.elf and hello.elf are held to, and it is
-         what makes USER_CFLAGS' -mno-avx/-mno-avx2/-mno-fma/-mno-f16c a
-         statement rather than a hope: those flags are the *policy*, and an
-         explicit `-mavx`/`-mavx2` appended after them would acquire YMM
-         without anybody noticing.
+user     XMM is legal, everything wider is not. SSE2 is part of x86-64, and AVX
+         is not, so a program has to ask the processor before it uses it. The
+         compiler does not, so none of its code may have AVX. A function that
+         only runs after asking has a name that ends in `_if_avx`, and is not
+         checked. USER_CFLAGS has -mno-avx and others for this, but a `-mavx`
+         after them would win without anybody noticing.
 
          One claim that used to be written here was false, and it is worth
          keeping the correction because a test was built on it. It said that
@@ -107,9 +105,10 @@ def _tokens(line):
     return line.split()
 
 
-def iter_instructions(path):
+def iter_instructions(path, unchecked=None):
     """
-    Yield (mnemonic, operand_text, raw_line) for every instruction in `path`.
+    Yield (mnemonic, operand_text, raw_line) for every instruction in `path`, but for the
+    functions whose name ends in `unchecked`.
 
     Handles the two objdump layouts (with and without the raw-byte column)
     because relying on tab positions was the original defect.
@@ -129,8 +128,13 @@ def iter_instructions(path):
             % (OBJDUMP, path, proc.stderr.decode("utf-8", "replace").strip())
         )
 
+    skip = False
     for line in proc.stdout.decode("utf-8", "replace").splitlines():
         if "\t" not in line:
+            if line.endswith(">:"):
+                skip = bool(unchecked) and line.endswith(unchecked + ">:")
+            continue
+        if skip:
             continue
         fields = line.split("\t")
         if not _RE_ADDR.match(fields[0]):
@@ -210,11 +214,7 @@ _RE_KMASK = re.compile(
     r"^k(?:ortest|andn|and|or|xor|not|shiftl|shiftr|mov|add|unpck|unord|test)[a-z0-9]*$"
 )
 
-# XSAVE/XRSTOR. These write vector state *and* the state-area header, and the
-# kernel deliberately does not pass -mxsave: nothing reconciles a compiler's
-# XSAVE header with what context.S wrote into the task's state area. XGETBV
-# and XSETBV are excluded on purpose -- they are control-register operations
-# and kmain/cpu_features already use XGETBV.
+# XGETBV and XSETBV are not here, as they are about a control register.
 _RE_XSAVE = re.compile(r"^(?:xsave|xrstor)[a-z0-9]*$")
 
 _RE_MNEMONIC = re.compile(r"^[a-z][a-z0-9]*$")
@@ -306,13 +306,9 @@ def _is_vector(mnemonic, operands):
 # Policy
 # --------------------------------------------------------------------------
 
-# context.S defines fpu_save/fpu_restore on these two and the scheduler calls
-# them on every task switch. They are state management, not computation: they
-# move 512 bytes without interpreting any of it. The exemption is exactly two
-# instructions, because the 512 bytes *are* the whole contract and a wider
-# exemption would hide a compiler-emitted fld or cvtsi2sd, which is the bug
-# this gate exists to catch.
-KERNEL_ALLOWED = frozenset(("fxsave", "fxrstor"))
+# What arch/fpu.c uses to save and load the registers of a program. The list is exact, because a
+# wider one would hide an instruction that the compiler has chosen.
+KERNEL_ALLOWED = frozenset(("fxsave64", "fxrstor64", "xsave64", "xrstor64"))
 
 PROFILES = {
     "kernel": {
@@ -320,66 +316,29 @@ PROFILES = {
         "allowed": KERNEL_ALLOWED,
         "rejects_label": "vector/x87",
         "ok": "%s is GPR-only "
-              "(fxsave/fxrstor exempt: deliberate FPU context save)",
+              "(but for what saves the registers of programs)",
     },
     "user": {
         "rejects": _is_wide,
         "allowed": frozenset(),
+        "unchecked": "_if_avx",
         "rejects_label": "YMM/ZMM/opmask",
-        "ok": "%s stays inside the 128-bit XMM state FXSAVE carries",
+        "ok": "%s runs on every x86-64 processor",
     },
 }
 
 _KERNEL_NOTE = """\
-  The kernel is GPR-only. That is a policy, not an inference from XCR0, and the
-  difference matters when someone reads this message and tries to "fix" it:
-
-    * stage2_long.S DOES program XCR0. It tests CPUID.1:ECX.27 (AVX) and
-      CPUID.1:ECX.28 (OSXSAVE) -- 27 is AVX and 28 is OSXSAVE, in that order --
-      and on a CPU that reports both it sets CR4.OSXSAVE, masks whatever the
-      firmware left in XCR0 against CPUID.0x0D subleaf 0, and writes
-      XCR0 | 0x7 (x87 | SSE | YMM_Hi128). On such a CPU a VEX instruction in
-      the kernel executes; it does not fault.
-
-    * Only on a CPU whose CPUID reports neither bit does the loader take the
-      .Lno_avx path and skip XSETBV entirely, leaving XCR0 as the firmware set
-      it -- and *that* is the case where every VEX instruction is #UD. A build
-      that works on the developer's -cpu max and dies on real hardware is this
-      case, which is the portability half of the rule.
-
-    * The failure that cannot announce itself is the other half. fpu_save and
-      fpu_restore in context.S are FXSAVE/FXRSTOR, the legacy 512-byte image:
-      x87, XMM0-XMM15, MXCSR. YMM_Hi128, ZMM_Hi256 and the opmask registers are
-      not in it. sched.c calls those two on every task switch, and the kernel
-      shares one CPU with the tasks, so a YMM upper half a task is holding is
-      silently overwritten by whichever task runs next -- no fault, no log
-      line, and a computation that comes out wrong somewhere else.
+  The kernel must not change the registers of the x87, SSE and AVX. They belong
+  to the program that called it, and are only saved when another task runs. The
+  calculation of the program would go wrong, and nothing would say so.
 """
 
 _USER_NOTE = """\
-  This image is held to the 128-bit XMM baseline and nothing wider.
+  A program has to run on processors without AVX. Code that uses it only after
+  asking the processor goes in a function whose name ends in `_if_avx`.
 
-  fpu_save/fpu_restore in context.S are FXSAVE/FXRSTOR, the legacy 512-byte
-  image: x87, XMM0-XMM15, MXCSR, and nothing above bit 127. Every task switch
-  carries exactly that. A legacy SSE instruction here stays inside those 128
-  bits and survives a preemption, which is why the x86-64 baseline's SSE2 is
-  fine and is left alone.
-
-  A VEX or AVX-512 instruction does not. Its upper halves are not in the image,
-  so they are destroyed by the next task switch with no fault and nothing in
-  the log to say so.
-
-  USER_CFLAGS' -mno-avx -mno-avx2 -mno-fma -mno-f16c is the flag side of this.
-  The flags are the policy; this check is what makes it true regardless of what
-  is appended to that list later.
-
-  If you are trying to work out how this list gets broken, note that the order
-  rule is narrower than it looks. On gcc 16.2.1, measured with
-  `gcc -Q --help=target`: an explicit -m<feature> or -mno-<feature> is not
-  overridden by -march= in either order, so appending -march=x86-64-v3 to the
-  list does *not* acquire AVX2. What does acquire it is appending an explicit
-  -mavx, -mavx2, -mfma or -m16c after the -mno- block, or dropping the -mno-
-  block -- order decides between two explicit -m flags, last one wins.
+  If you did not ask for AVX: look for a -mavx, -mavx2, -mfma or -mf16c that
+  comes after the -mno- flags in USER_CFLAGS, or in the recipe of a port.
 """
 
 
@@ -493,7 +452,7 @@ _MUST_FLAG_VECTOR = (
 
 # Flagged by the classifier but exempted by the kernel *profile*, which is
 # where the exemption belongs: they are deliberate, not unknowable.
-_MUST_FLAG_BUT_EXEMPT = ("fxsave", "fxrstor")
+_MUST_FLAG_BUT_EXEMPT = ("fxsave64", "fxrstor64", "xsave64", "xrstor64")
 
 _MUST_NOT_FLAG = (
     "adc", "adcx", "add", "addl", "addq",
@@ -634,7 +593,7 @@ def check(path, profile):
     rejects = name["rejects"]
     allowed = name["allowed"]
     hits = Counter()
-    for mnemonic, operands, _line in iter_instructions(path):
+    for mnemonic, operands, _line in iter_instructions(path, name.get("unchecked")):
         if mnemonic in allowed:
             continue
         if rejects(mnemonic, operands):

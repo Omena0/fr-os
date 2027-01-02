@@ -16,7 +16,6 @@ In this order, except that the programs can be improved at any time.
   - [ ] `zsh`, later
     - [x] Wide characters and locales in the libc
     - [ ] `ncurses`
-  - [ ] `xsave` in the context switch, for programs that find AVX with `cpuid`
 
 ## P2: For more complex programs
 

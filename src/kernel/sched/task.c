@@ -11,6 +11,7 @@
  * strictly per-CPU.
  */
 #include <export.h>
+#include <fpu.h>
 #include <stdbool.h>
 #include <io.h>
 #include <types.h>
@@ -125,20 +126,11 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     if (!t->kernel_stack)
         goto fail;
 
-    /*
-     * FXSAVE writes 512 bytes and the allocation is a power of two larger
-     * so a future XSAVE-format area needs no allocator change. The extra
-     * 64 bytes cover the alignment adjustment below: kmalloc's guarantee is
-     * 8-byte alignment, and fxsave wants 16.
-     */
-    u64 *fpu = kmalloc(TASK_FPU_STATE_SIZE + 64);
-    if (!fpu)
+    /* What the current task has in the registers is right for fork and clone, and execve()
+     * starts with fpu_reset(). */
+    t->fpu_state = fpu_alloc();
+    if (!t->fpu_state)
         goto fail;
-    t->fpu_state = (u64 *)ALIGN_UP((u64)fpu, 64);
-    /*
-     * What the current task has in the registers is right for fork and clone.
-     * execve() starts with fpu_reset().
-     */
     fpu_save(t->fpu_state);
 
     t->fdtable = fd_table_create();
@@ -175,8 +167,7 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     return t;
 
 fail:
-    if (t->fpu_state)
-        kfree((void *)((u64)t->fpu_state & ~63ULL), TASK_FPU_STATE_SIZE + 64);
+    fpu_free(t->fpu_state);
     if (t->kernel_stack)
         kstack_free(t->kernel_stack);
     if (mm)
@@ -466,37 +457,6 @@ static void release_resources(struct task *t)
     mm_put(mm);
 }
 
-/* The fields of an FXSAVE image that are not registers. */
-struct fpu_image {
-    u16 control, status;
-    u8 tags, reserved[19];
-    u32 mxcsr, mxcsr_mask;
-    u8 registers[FPU_STATE_BYTES - 32];
-};
-
-STATIC_ASSERT(offsetof(struct fpu_image, mxcsr) == 24 &&
-              sizeof(struct fpu_image) == FPU_STATE_BYTES, "what the CPU expects");
-
-#define MXCSR_USABLE 0xFFFFu    /* other bits are a general protection fault */
-
-void fpu_reset(void)
-{
-    /* All exceptions are masked, and the x87 calculates with its full precision. */
-    static const __attribute__((aligned(16))) struct fpu_image initial = {
-        .control = 0x037F, .mxcsr = 0x1F80,
-    };
-
-    fpu_restore(&initial);
-}
-
-void fpu_restore_user(void *state)
-{
-    struct fpu_image *image = state;
-
-    image->mxcsr &= MXCSR_USABLE;
-    fpu_restore(image);
-}
-
 static void task_free(struct task *t)
 {
     /* One that never ran still has these. */
@@ -504,8 +464,7 @@ static void task_free(struct task *t)
     mm_put(t->mm);
     vfs_path_put(&t->cwd);
 
-    if (t->fpu_state)
-        kfree((void *)((u64)t->fpu_state & ~63ULL), TASK_FPU_STATE_SIZE + 64);
+    fpu_free(t->fpu_state);
     if (t->kernel_stack)
         kstack_free(t->kernel_stack);
     signal_free(t);

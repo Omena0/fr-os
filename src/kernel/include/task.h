@@ -203,11 +203,6 @@ struct fd_table {
     u8 flags[TASK_MAX_FDS];
 };
 
-/* Size of the x87/SSE save area. FXSAVE writes 512 bytes; the rest of the
- * allocation leaves room for a future XSAVE-format area without changing the
- * allocator call. */
-#define TASK_FPU_STATE_SIZE    4160u
-
 /*
  * The user register state a forked child resumes with.
  *
@@ -310,8 +305,7 @@ struct task {
     /* --- execution context ---------------------------------------------- */
     void *kernel_stack;
     u64 context_rsp;      /* points at the r15 slot of struct context */
-    u64 *fpu_state;       /* 64-byte aligned FXSAVE area */
-    bool fpu_dirty;       /* x87/SSE state must be saved on switch-out */
+    void *fpu_state;      /* see fpu.h */
 
     /*
      * Whether this task is currently sitting in a syscall frame it may
@@ -520,22 +514,6 @@ void *task_bootstrap_stack_top(void);
 void context_switch(u64 *save_rsp, u64 new_rsp)
     __attribute__((returns_twice));
 __noreturn void context_restore(u64 rsp);
-
-/*
- * FXSAVE / FXRSTOR. The kernel is built with -mno-sse -mno-80387, so these
- * cannot be written in C: the compiler would never emit the instructions and
- * would not preserve the state area. Note that neither instruction checks
- * CR0.TS, so no #NM can escape from here.
- */
-void fpu_save(void *state);
-void fpu_restore(const void *state);
-
-#define FPU_STATE_BYTES 512     /* and the area has to be aligned to 16 */
-
-/* Load what a program starts with. */
-void fpu_reset(void);
-/* Load an image that a program could have changed. */
-void fpu_restore_user(void *state);
 
 /* RDTSC, lightly ordered. Callers that need a serialising read use
  * cpu_serialize() from io.h around it. */

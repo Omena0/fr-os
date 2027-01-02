@@ -6,6 +6,7 @@
  */
 #include <cmdline.h>
 #include <cred.h>
+#include <fpu.h>
 #include <initrd.h>
 #include <io.h>
 #include <klog.h>

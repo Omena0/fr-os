@@ -34,9 +34,9 @@ When a handler is invoked, the kernel puts a `struct sig_frame` (`proc/signal_fr
 | The address of the restorer | The handler returns to it, and it calls `rt_sigreturn` |
 | `ucontext_t` | All registers, the signal mask, the alternate stack, and the number, error code and address of the last exception |
 | `siginfo_t` | What is known about the signal |
-| The x87 and SSE registers | As `FXSAVE` stores them; `uc_mcontext.fpregs` points to them |
+| The registers of the x87, SSE and AVX | As `XSAVE` stores them, with the marks of Linux; `uc_mcontext.fpregs` points to them |
 
-The layouts of `ucontext_t` and `mcontext_t` are those of Linux (`uapi/ucontext.h`). The handler gets pointers to them as its second and third argument, and starts with the x87 and SSE registers as a new program has them.
+The layouts of `ucontext_t` and `mcontext_t` are those of Linux (`uapi/ucontext.h`). The handler gets pointers to them as its second and third argument, and starts with these registers as a new program has them.
 
 `rt_sigreturn` restores everything from there, so a handler can change where and with what the program goes on. It cannot choose the flags that are not for programs, such as the one for interrupts. The return is an `IRETQ` if `RCX` and `R11` have values of their own, which `SYSRETQ` would destroy: an interrupt can have stopped the program anywhere, and not only in a system call.
 

@@ -1,18 +1,14 @@
 /*
- * context.S — context switch and FPU state primitives.
+ * context.S — the context switch.
  *
- * Three jobs live here, all of them impossible or unsafe to express in C under
- * the kernel's build flags:
+ * Two jobs live here, which are impossible or unsafe to express in C under the kernel's build
+ * flags:
  *
  *   1. context_switch(), the callee-saved half of a switch. The caller-saved
  *      half is saved by whoever owns the larger frame (an interrupt stub or the
  *      syscall entry), which is why this function only touches rbp/rbx and
  *      r12-r15.
- *   2. fxsave64/fxrstor64. The kernel is compiled with -mno-sse -mno-80387, so
- *      the compiler would refuse to emit the instructions and would not know
- *      how to spill the state area. Written in assembly it is both correct and
- *      free of the compiler's assumptions.
- *   3. tsc_read(), which the scheduler uses for sub-tick accounting.
+ *   2. tsc_read(), which the scheduler uses for sub-tick accounting.
  *
  * Frame contract (repeated here because it is the one thing that has to be
  * exactly right on both sides):
@@ -79,32 +75,6 @@ context_restore:
     popq    %rbp
     ret
     .size    context_restore, .-context_restore
-
-/*
- * void fpu_save(void *state)
- *
- * FXSAVE writes the 512-byte x87 + SSE image and, on CPUs with SSE3, a
- * 16-byte LWP/MXCSR trailer. It never generates #NM, so it is safe to execute
- * regardless of CR0.TS — which matters because the whole point of this
- * function is to be called while TS is clear, at the instant a task that was
- * executing SSE is being switched out.
- */
-    .globl    fpu_save
-    .type    fpu_save, @function
-fpu_save:
-    /* RDI holds the destination. fxsave64 needs a plain memory operand, so
-     * the pointer is forced out of the operand encoding with AT&T syntax. */
-    fxsave    (%rdi)
-    ret
-    .size    fpu_save, .-fpu_save
-
-/* void fpu_restore(const void *state) */
-    .globl    fpu_restore
-    .type    fpu_restore, @function
-fpu_restore:
-    fxrstor    (%rdi)
-    ret
-    .size    fpu_restore, .-fpu_restore
 
 /*
  * u64 tsc_read(void)

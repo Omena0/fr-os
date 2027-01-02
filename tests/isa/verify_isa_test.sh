@@ -207,12 +207,10 @@ if compile "$here/isa_probe.c" "$OUT/avx2.o" -O2 -mavx2; then
     expect avx2-c user dirty "$OUT/avx2.o"
 fi
 
-echo "verify-isa-test: the two exemptions, and their neighbours"
+echo "verify-isa-test: the exemptions, and their neighbours"
 if assemble "$here/fxsave_only.s" "$OUT/fxsave_only.s.o" -msse4.2; then
-    # fxsave/fxrstor are allowed; fxsave64/fxrstor64, fld, emms, ldmxcsr and
-    # cvtsi2sd in the same file are not, and the report has to say so.
     expect_hits fxsave-exemption kernel "$OUT/fxsave_only.s.o" \
-        fxsave64 flds fxrstor64 ldmxcsr cvtsi2sd emms
+        fxsave flds fxrstor xsaveopt64 ldmxcsr cvtsi2sd emms
 fi
 
 echo "verify-isa-test: no false positives on GPR-only images"

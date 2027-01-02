@@ -278,16 +278,6 @@ long syscall_dispatch(struct syscall_regs *regs)
          * used the CPU in between.
          */
         t->in_syscall_frame = true;
-
-        /*
-         * Mark the task as FPU-dirty when it is about to go back to
-         * user mode with CR0.TS clear, which is exactly the condition
-         * under which the next context switch has to save its x87/SSE
-         * image. Doing it here rather than in the switch keeps the
-         * save off the common path for kernel threads, which never
-         * touch the FPU.
-         */
-        t->fpu_dirty = (read_cr0() & CR0_TS) == 0;
     }
     /*
      * The return value goes into the register frame first, so that a signal

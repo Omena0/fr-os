@@ -3,6 +3,7 @@
  * meanwhile, and the alternate stack for it.
  */
 #include <types.h>
+#include <fpu.h>
 #include <gdt.h>
 #include <mm.h>
 #include <process.h>
@@ -24,11 +25,9 @@ struct sig_frame {
     u64 padding;
     u64 restorer;               /* where the stack pointer of the handler starts */
     ucontext_t context;         /* and where it is for rt_sigreturn */
-    struct siginfo_t info;
-    struct _libc_fpstate fpu __attribute__((aligned(16)));
-};
+    struct siginfo_t info;      /* and above it the registers of fpu.h */
+} __attribute__((aligned(16)));
 
-_Static_assert(sizeof(struct _libc_fpstate) == FPU_STATE_BYTES, "what FXSAVE writes");
 _Static_assert(offsetof(struct sig_frame, restorer) % 16 == 8, "the alignment of a call");
 
 static bool on_alternate_stack(const struct task *t, u64 rsp)
@@ -50,7 +49,7 @@ bool signal_frame_push(const struct task *t, int sig, const struct kernel_sigact
 {
     struct sig_frame frame = { .restorer = ka->sa_restorer, .info = *info };
     greg_t *regs = frame.context.uc_mcontext.gregs;
-    u64 rsp = *r->at[REG_RSP], top = rsp - RED_ZONE, at;
+    u64 rsp = *r->at[REG_RSP], top = rsp - RED_ZONE, fpu, at;
     bool alternate = on_alternate_stack(t, rsp);
 
     if (!(ka->sa_flags & SA_RESTORER) || !ka->sa_restorer)
@@ -59,9 +58,10 @@ bool signal_frame_push(const struct task *t, int sig, const struct kernel_sigact
         top = t->ss_sp + t->ss_size;
         alternate = true;
     }
-    if (top < sizeof(frame))
+    if (top < sizeof(frame) + fpu_user_size() + FPU_USER_ALIGN)
         return false;
-    at = (top - sizeof(frame)) & ~0xFULL;
+    fpu = ALIGN_DOWN(top - fpu_user_size(), FPU_USER_ALIGN);
+    at = ALIGN_DOWN(fpu - sizeof(frame), 16);
     if (alternate && at < t->ss_sp)
         return false;
 
@@ -74,10 +74,8 @@ bool signal_frame_push(const struct task *t, int sig, const struct kernel_sigact
     regs[REG_OLDMASK] = (greg_t)mask;
     frame.context.uc_sigmask = mask;
     frame.context.uc_stack = alternate_stack(t, rsp);
-    frame.context.uc_mcontext.fpregs = (void *)(uintptr_t)(at + offsetof(struct sig_frame, fpu));
-    /* The kernel does not use these, so they are still those of the program. */
-    fpu_save(&frame.fpu);
-    if (copy_to_user(at, &frame, sizeof(frame)) < 0)
+    frame.context.uc_mcontext.fpregs = (void *)(uintptr_t)fpu;
+    if (!fpu_save_to_user(fpu) || copy_to_user(at, &frame, sizeof(frame)) < 0)
         return false;
 
     *r->at[REG_RSP] = at + offsetof(struct sig_frame, restorer);
@@ -95,7 +93,6 @@ bool signal_frame_push(const struct task *t, int sig, const struct kernel_sigact
 long sys_rt_sigreturn(struct syscall_regs *regs)
 {
     struct sig_regs r = { .at = SIG_REGS_OF(regs) };
-    struct _libc_fpstate fpu __attribute__((aligned(16)));
     const greg_t *from;
     ucontext_t context;
 
@@ -106,13 +103,10 @@ long sys_rt_sigreturn(struct syscall_regs *regs)
     if ((u64)from[REG_RIP] >= USER_ADDRESS_MAX || (u64)from[REG_RSP] >= USER_ADDRESS_MAX)
         process_exit_group(0, SIGSEGV);
 
-    if (!context.uc_mcontext.fpregs) {
+    if (!context.uc_mcontext.fpregs)
         fpu_reset();
-    } else {
-        if (copy_from_user(&fpu, (u64)(uintptr_t)context.uc_mcontext.fpregs, sizeof(fpu)) < 0)
-            process_exit_group(0, SIGSEGV);
-        fpu_restore_user(&fpu);
-    }
+    else if (!fpu_restore_from_user((u64)(uintptr_t)context.uc_mcontext.fpregs))
+        process_exit_group(0, SIGSEGV);
     for (int i = 0; i <= REG_RIP; i++)
         *r.at[i] = (u64)from[i];
     regs->rflags = ((u64)from[REG_EFL] & RFLAGS_USER_MASK) | RFLAGS_FIXED;

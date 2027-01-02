@@ -2,6 +2,7 @@
  * exception.c - an exception in a program becomes a signal to it.
  */
 #include <types.h>
+#include <fpu.h>
 #include <interrupt.h>
 #include <klog.h>
 #include <kprintf.h>
@@ -18,13 +19,14 @@ static int fpe_code(u64 vector)
 {
     static const int codes[] = { FPE_FLTINV, FPE_FLTUND, FPE_FLTDIV,
                                  FPE_FLTOVF, FPE_FLTUND, FPE_FLTRES };
-    struct _libc_fpstate state __attribute__((aligned(16)));
+    const struct _libc_fpstate *state = current_task()->fpu_state;
     u32 flags;
 
     if (vector == VECTOR_DIVIDE_ERROR)
         return FPE_INTDIV;
-    fpu_save(&state);
-    flags = vector == VECTOR_FP_ERROR ? state.swd & ~state.cwd : state.mxcsr & ~(state.mxcsr >> 7);
+    fpu_save(current_task()->fpu_state);
+    flags = vector == VECTOR_FP_ERROR ? state->swd & ~state->cwd
+                                      : state->mxcsr & ~(state->mxcsr >> 7);
     for (size_t i = 0; i < ARRAY_SIZE(codes); i++)
         if (flags & 1u << i)
             return codes[i];

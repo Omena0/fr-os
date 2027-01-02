@@ -14,6 +14,7 @@
  * the top faster than new arrivals can pile on.
  */
 #include <stdbool.h>
+#include <fpu.h>
 #include <io.h>
 #include <types.h>
 #include <list.h>
@@ -1214,14 +1215,8 @@ u32 sched_task_cpu(struct task *t)
  * followed by exactly one thing: the jump back to the top of the loop. See the
  * resume contract above schedule() for why that is the whole point.
  *
-* FPU policy: save and restore on every switch, rather than tracking CR0.TS.
- * The lazy alternative costs a #NM on the first FPU instruction in every task
- * and needs a per-task "has this task ever used the FPU" bit that is wrong the
- * moment a task is preempted between the use and the save. 512 bytes on a switch
- * that already writes CR3 and the TSS RSP0 is not the bottleneck; being wrong
- * about register state is. The NULL guard below is only about a task that was
- * never given an fpu_state, not about whether it has used the FPU — a task that
- * has used it and a task that has not are treated identically.
+* The registers that the kernel does not use (fpu.h) are saved and loaded on every switch. To do it
+ * only when a task uses them costs an exception each time, and every program uses SSE.
  */
 static u64 sched_switch_frame(struct task *prev, struct task *next)
 {

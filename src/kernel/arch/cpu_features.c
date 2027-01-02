@@ -416,25 +416,7 @@ void cpu_features_init(void)
     FEAT(cpu_features.basic_ecx, 23, CPU_FEATURE_POPCNT);
     FEAT(cpu_features.basic_ecx, 24, CPU_FEATURE_TSC_DEADLINE);
     FEAT(cpu_features.basic_ecx, 26, CPU_FEATURE_XSAVE);
-    /*
-     * ECX bit 27 is AVX; bit 28 is OSXSAVE. These were the other way round,
-     * which made every "can this CPU do X" question answer the wrong thing,
-     * and one of the answers was load-bearing.
-     *
-     * stage2_long.S gates its XSETBV on ECX.27 && ECX.28. With the bits
-     * swapped, cpu_features reported OSXSAVE=0 and AVX=1, so the loader's gate
-     * was skipped and XCR0 was never written. Measured: the boot log's feature
-     * mask has the OSXSAVE bit clear, CR4.OSXSAVE clear, and the exec trace
-     * contains no xsetbv at all.
-     *
-     * Swapped this way, `cpu_has(CPU_FEATURE_AVX)` answers "can the OS use
-     * XCR0", so a CPU with XSAVE and OSXSAVE but no AVX passes a check meant
-     * to stop it. The other way round merely under-reports and disables
-     * features, which is safe. The mask keeps its bit IDs; only the mapping
-     * changes, so no stored mask is invalidated.
-     */
-    FEAT(cpu_features.basic_ecx, 27, CPU_FEATURE_AVX);
-    FEAT(cpu_features.basic_ecx, 28, CPU_FEATURE_OSXSAVE);
+    FEAT(cpu_features.basic_ecx, 28, CPU_FEATURE_AVX);
     FEAT(cpu_features.basic_ecx, 30, CPU_FEATURE_RDRAND);
     FEAT(cpu_features.basic_ecx, 31, CPU_FEATURE_HYPERVISOR);
 
@@ -524,14 +506,6 @@ void cpu_features_init(void)
         klog(KLOG_FATAL, "cpu: PAE is required and not present\n");
     if (!cpu_has(CPU_FEATURE_NX))
         klog(KLOG_WARN, "cpu: no NX support; user/kernel separation is weaker than intended\n");
-}
-
-void cpu_enable_fpu(void)
-{
-    /* Exceptions of the x87 and of SSE have vectors of their own. Without these bits they are an
-     * interrupt of the old PC and an invalid instruction. */
-    write_cr0((read_cr0() & ~(u64)CR0_EM) | CR0_MP | CR0_NE);
-    write_cr4(read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
 }
 
 static bool has_smap;
