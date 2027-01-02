@@ -412,7 +412,8 @@ struct timeval {
 /* For clock_nanosleep and timer_settime: the time is one of the clock, not from now. */
 #define TIMER_ABSTIME 1
 
-/* setitimer(2). ITIMER_VIRTUAL and ITIMER_PROF count CPU time and are not supported. */
+/* setitimer(2). The last two count CPU time of the process: in the program, and also in the
+ * kernel. They send SIGVTALRM and SIGPROF, on a tick of 10 ms. */
 #define ITIMER_REAL    0
 #define ITIMER_VIRTUAL 1
 #define ITIMER_PROF    2

@@ -14,6 +14,7 @@
 #include <task.h>
 #include <timer.h>
 #include <uapi/errno.h>
+#include <usage.h>
 #include "syscalls.h"
 
 /* Memory for a deleted timer may go only when its function cannot run any more, which
@@ -64,6 +65,8 @@ static void created_expired(struct timer *timer)
 void process_timers_init(struct process_timers *timers)
 {
     timer_init(&timers->alarm, alarm_expired);
+    spinlock_init(&timers->cpu_lock);
+    timers->virtual = timers->prof = (struct cpu_timer){ 0 };
     spinlock_init(&timers->lock);
     for (int id = 0; id < PROCESS_TIMERS_MAX; id++)
         timers->created[id] = NULL;
@@ -124,6 +127,66 @@ static struct process_timers *own_timers(void)
     return &current_task()->process->timers;
 }
 
+/* The clock of a timer: the CPU time of the process, without the kernel for ITIMER_VIRTUAL. */
+static u64 cpu_time(const struct sig_process *p, int which)
+{
+    struct usage used = usage_of_process(p);
+
+    return ktime_cycles_to_ns(used.user + (which == ITIMER_PROF ? used.system : 0));
+}
+
+static struct cpu_timer *cpu_timer_of(struct process_timers *timers, int which)
+{
+    return which == ITIMER_PROF ? &timers->prof : &timers->virtual;
+}
+
+/* What the timer does now, and if `new` is not NULL, what it does from now on. */
+static struct timer_setting cpu_timer_change(struct sig_process *p, int which,
+                                             const struct timer_setting *new)
+{
+    struct cpu_timer *timer = cpu_timer_of(&p->timers, which);
+    u64 now = cpu_time(p, which);
+    u64 flags = spinlock_irqsave(&p->timers.cpu_lock);
+    struct timer_setting old = { .interval = timer->interval };
+
+    if (timer->next)
+        old.left = timer->next > now ? timer->next - now : 1;
+    if (new) {
+        timer->next = !new->left ? 0 : new->left > ~0ULL - now ? ~0ULL : now + new->left;
+        timer->interval = new->interval;
+    }
+    spinlock_unlock_irqrestore(&p->timers.cpu_lock, flags);
+    return old;
+}
+
+static void cpu_timer_check(struct sig_process *p, int which, int signal)
+{
+    struct siginfo_t info = { .si_signo = signal, .si_code = SI_KERNEL };
+    struct cpu_timer *timer = cpu_timer_of(&p->timers, which);
+    bool expired;
+    u64 now, flags;
+
+    if (!__atomic_load_n(&timer->next, __ATOMIC_RELAXED))
+        return;
+    now = cpu_time(p, which);
+    flags = spinlock_irqsave(&p->timers.cpu_lock);
+    expired = timer->next && timer->next <= now;
+    if (expired)
+        timer->next = timer->interval
+            ? timer->next + ((now - timer->next) / timer->interval + 1) * timer->interval : 0;
+    spinlock_unlock_irqrestore(&p->timers.cpu_lock, flags);
+    if (expired)
+        signal_send_to_process(p, &info);
+}
+
+void process_timers_tick(struct task *t)
+{
+    if (!t->process)
+        return;
+    cpu_timer_check(t->process, ITIMER_VIRTUAL, SIGVTALRM);
+    cpu_timer_check(t->process, ITIMER_PROF, SIGPROF);
+}
+
 static long put_itimerval(u64 to, struct timer_setting s)
 {
     struct itimerval v = { ns_to_timeval(s.interval), ns_to_timeval(s.left) };
@@ -137,19 +200,21 @@ static long put_itimerval(u64 to, struct timer_setting s)
 long sc_setitimer(struct syscall_regs *r)
 {
     struct timer *alarm = &own_timers()->alarm;
-    struct timer_setting old;
+    struct timer_setting old, new;
     struct itimerval v = { 0 };
-    u64 left, interval;
+    int which = (int)arg0(r);
 
-    if ((int)arg0(r) != ITIMER_REAL)
+    if (which < ITIMER_REAL || which > ITIMER_PROF)
         return -EINVAL;
     if (arg1(r) && copy_from_user(&v, arg1(r), sizeof(v)) < 0)
         return -EFAULT;
-    if (!timeval_to_ns(&v.it_value, &left) ||
-        !timeval_to_ns(&v.it_interval, &interval))
+    if (!timeval_to_ns(&v.it_value, &new.left) ||
+        !timeval_to_ns(&v.it_interval, &new.interval))
         return -EINVAL;
-    if (left)
-        timer_start(alarm, ktime_deadline(left), interval, &old);
+    if (which != ITIMER_REAL)
+        old = cpu_timer_change(current_task()->process, which, &new);
+    else if (new.left)
+        timer_start(alarm, ktime_deadline(new.left), new.interval, &old);
     else
         timer_stop(alarm, &old);
     return arg2(r) ? put_itimerval(arg2(r), old) : 0;
@@ -157,9 +222,13 @@ long sc_setitimer(struct syscall_regs *r)
 
 long sc_getitimer(struct syscall_regs *r)
 {
-    if ((int)arg0(r) != ITIMER_REAL)
+    int which = (int)arg0(r);
+
+    if (which < ITIMER_REAL || which > ITIMER_PROF)
         return -EINVAL;
-    return put_itimerval(arg1(r), timer_get(&own_timers()->alarm));
+    return put_itimerval(arg1(r), which == ITIMER_REAL
+                                      ? timer_get(&own_timers()->alarm)
+                                      : cpu_timer_change(current_task()->process, which, NULL));
 }
 
 /* --------------------------------------------------- timer_create(2) ------- */

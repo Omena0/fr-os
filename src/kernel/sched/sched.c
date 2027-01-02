@@ -30,6 +30,7 @@
 #include <sched.h>
 #include <timer.h>
 #include <process.h>
+#include <process_timers.h>
 #include <syscall.h>
 #include <signals.h>
 
@@ -1485,6 +1486,7 @@ void sched_tick(void)
     }
 
     limits_tick(t);
+    process_timers_tick(t);
 
     if ((now % SCHED_AGING_INTERVAL) == 0)
         sched_aging_pass(rq, now);

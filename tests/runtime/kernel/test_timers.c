@@ -246,8 +246,6 @@ static int test_alarm(void)
     hits = 0;
     usleep(50000);
     TEST_ASSERT_EQ(hits, 0, "it stopped");
-    TEST_ASSERT(setitimer(ITIMER_PROF, &v, NULL) < 0 && errno == EINVAL,
-                "CPU-time timers are not supported");
 
     /* sleep() ends with the alarm, and says how much was left. */
     v.it_value.tv_usec = 20000;
@@ -425,6 +423,53 @@ static int test_signalfd_child(void)
     return TEST_PASS;
 }
 
+/* ===== setitimer with CPU time ===== */
+
+static int check_cpu_timer(int which, int sig, clockid_t clock)
+{
+    struct itimerval its = { { 0, 20000 }, { 0, 20000 } }, left;
+    struct timespec pause = to_timespec(60 * MS);
+    int64_t start, end;
+
+    catch_signal(sig, 0);
+    TEST_ASSERT_EQ(setitimer(which, &its, NULL), 0, "start it");
+    nanosleep(&pause, NULL);
+    TEST_ASSERT_EQ(hits, 0, "it stands still while the process sleeps");
+    TEST_ASSERT_EQ(getitimer(which, &left), 0, "getitimer");
+    TEST_ASSERT(left.it_interval.tv_usec == 20000 && left.it_value.tv_usec > 0 &&
+                left.it_value.tv_usec <= 20000, "most of the time is left");
+
+    start = clock_ns(clock);
+    for (end = start + 2000 * MS; hits < 3 && clock_ns(clock) < end;)
+        for (volatile int i = 0; i < 100000; i++)
+            ;
+    TEST_ASSERT(hits >= 3, "it expires again and again");
+    TEST_ASSERT(clock_ns(clock) - start >= 35 * MS, "and not early");
+    TEST_ASSERT_EQ(last.si_signo, sig, "the signal");
+
+    its = (struct itimerval){ 0 };
+    TEST_ASSERT_EQ(setitimer(which, &its, &left), 0, "stop it");
+    TEST_ASSERT(left.it_value.tv_usec > 0, "it was running");
+    TEST_ASSERT_EQ(getitimer(which, &left), 0, "getitimer");
+    TEST_ASSERT(!left.it_value.tv_usec && !left.it_interval.tv_usec, "it has stopped");
+    restore_signal(sig);
+    return TEST_PASS;
+}
+
+static int test_cpu_timers(void)
+{
+    struct itimerval its = { 0 };
+    int rc = check_cpu_timer(ITIMER_VIRTUAL, SIGVTALRM, CLOCK_PROCESS_CPUTIME_ID);
+
+    if (rc == TEST_PASS)
+        rc = check_cpu_timer(ITIMER_PROF, SIGPROF, CLOCK_PROCESS_CPUTIME_ID);
+    if (rc != TEST_PASS)
+        return rc;
+    TEST_ASSERT(setitimer(3, &its, NULL) == -1 && errno == EINVAL, "no such timer");
+    TEST_ASSERT(getitimer(-1, &its) == -1 && errno == EINVAL, "nor this one");
+    return TEST_PASS;
+}
+
 /* ===== Test Suite Registration ===== */
 
 static struct test_case timer_cases[] = {
@@ -434,6 +479,7 @@ static struct test_case timer_cases[] = {
     { "timerfd_interval", test_timerfd_interval, false },
     { "alarm", test_alarm, false },
     { "alarm_processes", test_alarm_processes, false },
+    { "cpu_timers", test_cpu_timers, false },
     { "posix_timer", test_posix_timer, false },
     { "sigtimedwait", test_sigtimedwait, false },
     { "signalfd", test_signalfd, false },
