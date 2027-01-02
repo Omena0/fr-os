@@ -154,6 +154,15 @@ static void divide_x87(void)
     asm volatile("fldcw %0\n fld1\n fldz\n fdivrp\n fwait" :: "m"(control) : "st", "st(1)");
 }
 
+/* The processor that QEMU emulates without KVM has no exceptions of SSE. */
+static bool is_emulated(void)
+{
+    uint32_t a = 0x40000000, b, c, d;
+
+    asm volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    return b == 0x54474354;     /* "TCGT" */
+}
+
 static int check_codes(void)
 {
     volatile char *file, *fixed;
@@ -188,8 +197,10 @@ static int check_codes(void)
                    "an integer");
     TEST_ASSERT_EQ(got.si_code, FPE_INTDIV, "divided by 0");
     TEST_ASSERT_EQ((greg_t)(uintptr_t)got.si_addr, seen.uc_mcontext.gregs[REG_RIP], "where");
-    TEST_ASSERT_EQ(SIGNAL_OF(divide_floats()), SIGFPE, "a float");
-    TEST_ASSERT_EQ(got.si_code, FPE_FLTDIV, "divided by 0");
+    if (!is_emulated()) {
+        TEST_ASSERT_EQ(SIGNAL_OF(divide_floats()), SIGFPE, "a float");
+        TEST_ASSERT_EQ(got.si_code, FPE_FLTDIV, "divided by 0");
+    }
     TEST_ASSERT_EQ(SIGNAL_OF(divide_x87()), SIGFPE, "and with the x87");
     TEST_ASSERT_EQ(got.si_code, FPE_FLTDIV, "divided by 0");
 
