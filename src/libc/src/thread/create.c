@@ -47,6 +47,7 @@ static __attribute__((noreturn)) void end(struct thread *t)
         c->function(c->argument);
     }
     __thread_keys_destroy(t);
+    __malloc_thread_end();
 
     /* Nothing of the program may run on a stack that is about to go. */
     __syscall3(SYS_rt_sigprocmask, SIG_BLOCK, (long)&all, 0);

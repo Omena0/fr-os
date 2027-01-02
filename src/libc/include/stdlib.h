@@ -39,25 +39,8 @@ void *reallocarray(void *ptr, size_t nmemb, size_t size);
 size_t malloc_usable_size(void *ptr);
 int   malloc_trim(size_t pad);
 
-/*
- * aligned_alloc and posix_memalign over-allocate and slide the returned address
- * up to the requested alignment, recording the block malloc() really returned
- * in the words immediately below the address they hand back. free(), realloc()
- * and malloc_usable_size() all recognise such an address and act on the block
- * underneath, so the C11 and POSIX requirement that free() accept the result
- * is met. See the shim comment in src/libc/src/malloc.c for how a plain malloc()
- * pointer is told apart from one of these, which is what keeps the recognition
- * from mistaking a normal block for an aligned one.
- *
- * Two allocator behaviours a caller can observe and cannot change:
- *
- *   - free() of a block over 128 KiB unmaps it, so a *second* free() of the
- *     same large pointer faults on the header read instead of calling abort().
- *     Both end the process; the fault is just the less legible of the two.
- *   - realloc() of an aligned address may return a different address. It has
- *     to: the replacement must land on an aligned address and the old block
- *     must be released through the shim.
- */
+/* `alignment` is a power of two. What they return is for free() and realloc() too, but realloc()
+ * does not keep the alignment. */
 void *aligned_alloc(size_t alignment, size_t size);
 int   posix_memalign(void **memptr, size_t alignment, size_t size);
 

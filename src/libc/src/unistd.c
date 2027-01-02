@@ -269,20 +269,18 @@ pid_t getppid(void)
     return sys_getppid();
 }
 
-extern void __malloc_fork_child(void);
-
 pid_t fork(void)
 {
     pid_t ret;
     int err;
 
     __atfork_run(0);
+    __malloc_fork_begin();
     ret = sys_fork();
     err = errno;
-    if (ret == 0) {
+    __malloc_fork_end();
+    if (ret == 0)
         __thread_fork_child();
-        __malloc_fork_child();
-    }
     __atfork_run(ret ? 1 : 2);
     errno = err;
     return ret;

@@ -27,7 +27,7 @@ The first thread has the stack from the kernel, and a static `struct thread`.
 
 ## The End
 
-A thread ends when its function returns, with `pthread_exit`, or when it is cancelled. It runs its cleanup handlers and the destructors of its keys, and releases the robust mutexes that it has. The process ends with `exit(0)` if this was the last thread.
+A thread ends when its function returns, with `pthread_exit`, or when it is cancelled. It runs its cleanup handlers and the destructors of its keys, gives its free blocks back to the [heap](../memory/userspace-malloc.md), and releases the robust mutexes that it has. The process ends with `exit(0)` if this was the last thread.
 
 `pthread_join` sleeps until the kernel has cleared the id of the thread in `struct thread`, which is the last thing that happens, and then unmaps the memory. A detached thread does that itself: the last instructions unmap the stack and exit without using it (`__unmap_and_exit`). Threads are not children, and `wait` does not know them.
 
@@ -57,7 +57,7 @@ A thread that has a lock of the library, for example that of a `FILE`, is not ca
 
 ## `fork`
 
-The child has only the thread that called `fork`. The handlers of `pthread_atfork` run around it.
+The child has only the thread that called `fork`. The handlers of `pthread_atfork` run around it, and the heap is locked meanwhile, so the child can use `malloc`.
 
 ## Related Documents
 
@@ -65,3 +65,4 @@ The child has only the thread that called `fork`. The handlers of `pthread_atfor
 - [ipc/synchronization-primitives.md](../ipc/synchronization-primitives.md)
 - [syscalls/ipc-syscalls.md](../syscalls/ipc-syscalls.md)
 - [scheduling/multicore-overview.md](../scheduling/multicore-overview.md)
+- [memory/userspace-malloc.md](../memory/userspace-malloc.md)

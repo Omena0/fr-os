@@ -39,11 +39,11 @@ These were the results on 2 January 2027, on an AMD processor (Zen 4):
 | `pipe-round-trip` | 1.7 µs | 4.6 µs | 1.7 µs |
 | `pipe` | 5.8 GB/s | 6.4 GB/s | 11.6 GB/s |
 | `page-fault` | 0.52 µs | 1.13 µs | 0.46 µs |
-| `malloc-free` | 22 ns | 3 ns | 3 ns |
+| `malloc-free` | 7 ns | 3 ns | 3 ns |
 | `stat` | 0.42 µs | 0.74 µs | 0.21 µs |
 | `file-read` | 18 GB/s | 20 GB/s | 31 GB/s |
 
-Linux reads the clock without a system call (vDSO), and its `malloc` is that of glibc, which keeps a list of free blocks for each thread.
+Linux reads the clock without a system call (vDSO).
 
 In Fr OS, `bench` can also be started by hand: `bench --only pipe`, or `bench --disk /root`.
 

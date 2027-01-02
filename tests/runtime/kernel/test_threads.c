@@ -832,6 +832,103 @@ static int test_c11(void)
     return TEST_PASS;
 }
 
+/* --------------------------------------------------------------------- the heap ----- */
+
+static unsigned char *volatile shared_blocks[64];
+static volatile bool heap_done;
+
+/* Put blocks where the other threads find them, and check and free what was there. */
+static void *swap_blocks(void *argument)
+{
+    unsigned random = (unsigned)(long)argument * 7919 + 1;
+    long bad = 0;
+
+    for (int i = 0; i < 4000; i++) {
+        unsigned char *block, *other;
+        size_t size;
+
+        random = random * 1103515245 + 12345;
+        size = 2 + (random >> 16) % ((random >> 8) % 32 ? 300 : 40000);
+        block = malloc(size);
+        if (!block)
+            return (void *)-1L;
+        block[0] = block[size - 1] = (unsigned char)size;
+        block[1] = size == 2 ? block[1] : (unsigned char)~size;
+        other = __atomic_exchange_n(&shared_blocks[(random >> 20) % 64], block,
+                                    __ATOMIC_ACQ_REL);
+        if (other && malloc_usable_size(other) > 16)
+            bad += other[1] != (unsigned char)~other[0];
+        free(other);
+    }
+    return (void *)bad;
+}
+
+static void *use_heap_until_done(void *argument)
+{
+    while (!heap_done)
+        free(malloc(20000));
+    return argument;
+}
+
+static void *keep_cache(void *argument)
+{
+    void *blocks[20];
+
+    for (int i = 0; i < 20; i++)
+        blocks[i] = malloc(4000);
+    for (int i = 0; i < 20; i++)
+        free(blocks[i]);
+    return argument;
+}
+
+static int test_heap(void)
+{
+    pthread_t threads[MANY];
+    void *result;
+    long bad = 0, before = 0;
+
+    for (long i = 0; i < MANY; i++)
+        EQ(pthread_create(&threads[i], NULL, swap_blocks, (void *)i), 0, "create");
+    for (int i = 0; i < MANY; i++) {
+        pthread_join(threads[i], &result);
+        bad += (long)result;
+    }
+    EQ(bad, 0, "blocks that another thread frees");
+    for (int i = 0; i < 64; i++) {
+        free(shared_blocks[i]);
+        shared_blocks[i] = NULL;
+    }
+
+    /* What a thread kept for itself is used again when it has ended. */
+    for (int i = 0; i < 300; i++) {
+        in_thread(keep_cache, NULL);
+        if (i == 20)
+            before = status_of("VmSize:");
+    }
+    TEST_ASSERT(status_of("VmSize:") <= before + 64, "threads leave no memory behind");
+
+    /* The child has a heap that works, whatever the other thread was doing. */
+    heap_done = false;
+    pthread_create(&threads[0], NULL, use_heap_until_done, NULL);
+    for (int i = 0; i < 40; i++) {
+        int status = -1;
+        pid_t child = fork();
+
+        if (!child) {
+            alarm(5);
+            for (int k = 0; k < 50; k++)
+                free(malloc(20000));
+            _exit(0);
+        }
+        waitpid(child, &status, 0);
+        bad += status != 0;
+    }
+    heap_done = true;
+    pthread_join(threads[0], NULL);
+    EQ(bad, 0, "fork() while another thread uses the heap");
+    return TEST_PASS;
+}
+
 static struct test_case cases[] = {
     { "join", test_join, false },
     { "detach", test_detach, false },
@@ -847,6 +944,7 @@ static struct test_case cases[] = {
     { "once_and_keys", test_once_and_keys, false },
     { "signals_and_names", test_signals_and_names, false },
     { "fork", test_fork, false },
+    { "heap", test_heap, false },
     { "c11", test_c11, false },
 };
 

@@ -66,6 +66,11 @@ long __syscall_point_raw(long number, long a, long b, long c, long d, long e, lo
 struct sigaction;
 int __sigaction_any(int sig, const struct sigaction *act);
 
+/* For the heap (malloc.c): this thread ends, and around fork(). */
+void __malloc_thread_end(void);
+void __malloc_fork_begin(void);
+void __malloc_fork_end(void);
+
 /* After fork(), in the child. */
 void __thread_fork_child(void);
 void __atfork_run(int when);    /* 0 before, 1 in the parent, 2 in the child */

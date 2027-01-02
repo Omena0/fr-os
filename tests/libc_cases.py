@@ -19,7 +19,7 @@ SOURCES = """ctype errno format_float locale math memory mktemp multibyte printf
     stdio_memory stdio_open strftime string string_more strptime strtod time_fmt utf8
     wcs wctype wide_stdio""".split()
 # What a program does in a round, and so how many of them take about five seconds.
-PROGRAMS = {"blocks": 200000, "numbers": 60000, "math": 60000, "streams": 200000, "text": 200000, "times": 500000}
+PROGRAMS = {"blocks": 200000, "heap": 2000000, "numbers": 60000, "math": 60000, "streams": 200000, "text": 200000, "times": 500000}
 
 
 def run(*command):
@@ -52,10 +52,11 @@ def build_kernel_strings():
     return path
 
 
-def build_library():
+def build_library(sources, directory):
     """Returns the object files, in which every global name starts with fr_."""
+    os.makedirs(os.path.join(OUT, directory), exist_ok=True)
     include = output("gcc", "-print-file-name=include").strip()
-    objects = {source: os.path.join(OUT, source + ".o") for source in SOURCES}
+    objects = {source: os.path.join(OUT, directory, source + ".o") for source in sources}
 
     def compile_source(source):
         # The sanitizers would not see much in math.c, and make it ten times slower.
@@ -65,7 +66,7 @@ def build_library():
             "-Isrc/include", "-c", "src/libc/src/%s.c" % source, "-o", objects[source])
 
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        list(pool.map(compile_source, SOURCES))
+        list(pool.map(compile_source, sources))
     add_prefix("fr_", objects.values())
     return list(objects.values())
 
@@ -90,10 +91,13 @@ def main():
         parser.error("the programs are " + ", ".join(PROGRAMS))
 
     os.makedirs(OUT, exist_ok=True)
-    objects = build_library() + [build_kernel_strings()]
+    objects = build_library(SOURCES, "library") + [build_kernel_strings()]
+    # The others use malloc() of this machine, where the sanitizers see every mistake.
+    heap = build_library(["malloc", "errno"], "heap-library")
     failed = False
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        results = {name: pool.submit(compare, name, objects, options.seed,
+        results = {name: pool.submit(compare, name, heap if name == "heap" else objects,
+                                     options.seed,
                                      int(PROGRAMS[name] * options.rounds)) for name in programs}
         for name, result in results.items():
             result = result.result()

@@ -2,85 +2,59 @@
 
 ## Overview
 
-The userspace memory allocator (`malloc`, `free`, `calloc`, `realloc`) is implemented in libc. It manages the userspace heap using virtual memory obtained from the kernel via `brk` and `mmap` syscalls.
+`malloc`, `calloc`, `realloc`, `reallocarray`, `aligned_alloc`, `posix_memalign`, `free`, `malloc_usable_size` and `malloc_trim` are in `src/libc/src/malloc.c`. All memory comes from `mmap`; `brk` is for programs that want it themselves.
 
-## Design
+## Blocks, Spans and Regions
 
-The libc allocator uses a segregated-fit design with size classes, per-thread caches, and a global heap managed by the kernel's virtual address space:
+| Size | Where |
+|---|---|
+| up to 16,368 bytes | a block in a **span** of 64 KiB, in which all blocks have the same size |
+| up to 2 MiB | a run of several spans |
+| more | a mapping of its own, which also starts at a multiple of 64 KiB |
 
-```
-malloc(size)
-    ↓
-[size class determination]
-    ↓
-Per-thread cache (tcache) → fastest path, no lock
-    ↓
-Per-arena free list → arena lock (one arena per thread up to max)
-    ↓
-sys_brk or sys_mmap → kernel virtual memory
-```
+There are 36 sizes of small blocks: multiples of 16 up to 128, and then four sizes from each power of two to the next one. So at most a fifth of a block above 128 bytes is wasted.
 
-This design is similar in spirit to jemalloc/tcmalloc but simplified for initial implementation.
+Spans are parts of **regions** of 4 MiB. The first span of a region has the header of the region, with one bit for each span that is in use.
 
-## Size Classes
+Each span, run and mapping starts with a header of 64 bytes. `free` finds it by rounding the address down to 64 KiB, so the blocks themselves have no header, and two blocks of 16 bytes take 32.
 
-| Size Range | Granularity | Source |
-|---|---|---|
-| 1 – 128 bytes | 8 bytes | tcache / arena small bin |
-| 129 – 512 bytes | 16 bytes | arena small bin |
-| 513 – 4096 bytes | 64 bytes | arena large bin |
-| 4097 – 64 KB | 256 bytes | arena large bin |
-| > 64 KB | page-aligned | Direct `mmap` (returned to OS on free) |
+## The Cache of a Thread
 
-Large allocations (> 64 KB) are mapped directly with `mmap(MAP_ANONYMOUS)` and unmapped on `free`. This avoids heap fragmentation for large objects.
+Each thread has a list of free blocks for each size: up to 64 blocks, and up to 32 KiB or four blocks. `malloc` takes one from there, and `free` puts one there, without a lock. When a list is empty or too long, half of that number of blocks moves at once. This, runs and regions are under one lock, which sleeps with a [futex](../syscalls/ipc-syscalls.md#sys_futex-operations).
 
-## Thread Cache (tcache)
+When a thread ends, its blocks go back to their spans. `fork` takes the lock first, so the child never gets a heap that another thread was changing.
 
-Each thread has a thread-local cache (tcache):
+## Giving Memory Back
 
-- Holds freed objects per size class (up to `TCACHE_MAX_COUNT = 64` per class).
-- Allocation: pop from tcache — O(1), no lock.
-- Deallocation: push to tcache — O(1), no lock.
-- When tcache is full for a size class: flush half the objects to the thread's arena.
-
-tcache is thread-local (`__thread struct tcache`), accessed via TLS. No synchronization needed.
-
-## Arenas
-
-An arena is an allocation pool with its own free lists and heap region. Multiple arenas exist to reduce lock contention:
-
-- One arena per thread, up to `MALLOC_MAX_ARENAS` (default: 4× CPU count).
-- Each thread is assigned an arena at first allocation (round-robin).
-- If a thread's arena is locked, try another arena rather than blocking.
-
-Arena internals:
-
-- **Bins**: Per-size-class free lists.
-- **Top chunk**: Unreserved heap space at the top of the arena's `brk` region.
-- **mmap'd chunks**: Large direct-mapped allocations (tracked separately).
-
-## Heap Growth
-
-When an arena needs more space:
-
-1. First, try `sys_brk` to extend the heap — O(1) system call.
-2. If `brk` fails (address space conflict) or the request is large: use `sys_mmap(MAP_ANONYMOUS)`.
-3. The new region is added to the arena as a new chunk.
-
-## Security
-
-- **Guard regions**: Each arena requests extra pages at chunk boundaries that are marked `PROT_NONE`. Overflow into guard pages causes a SIGSEGV.
-- **Zeroing on free**: Freed memory is zeroed before returning to the free list (prevents information leakage via use-after-free reads).
-- **Canaries**: Per-chunk canary value written at allocation, checked on free (detects heap corruption).
+- A span without blocks in use goes back to its region, apart from the last one of its size.
+- The pages of a run go back to the kernel when it is freed (`MADV_DONTNEED`).
+- A region without spans in use is unmapped, apart from the last one.
+- `malloc_trim` also empties the cache of this thread, and gives back the pages of all free spans.
 
 ## `calloc` and `realloc`
 
-- `calloc(n, size)`: Calls `malloc(n * size)` with overflow check. Zeroes the result (pages from `mmap` are already zero; for tcache objects, zero explicitly).
-- `realloc(ptr, size)`: If the chunk can be extended in place: return `ptr`. Otherwise: `malloc(size)`, `memcpy`, `free(ptr)`.
+`calloc` does not clear a new mapping, as that is zero already.
+
+`realloc` leaves a block where it is if the new size fits and is at least half of it. A run can grow into free spans behind it, and a mapping grows with `mremap`, which moves pages and does not copy them.
+
+## Aligned Blocks
+
+`aligned_alloc` gets a block that is large enough, and returns an address inside of it. The span remembers that it has such addresses, and only then `free` computes where the block starts.
+
+## Mistakes of Programs
+
+- `free` of a block that is free already ends the program with a message, if the block is still in the cache of the thread or in its span. Free blocks have a mark in their second word, made of their address, so looking for that costs nothing in other cases.
+- The same happens for an address that is not from `malloc`, if its span is not one.
+
+More protection than that is described in [hardened-allocator.md](../security/hardened-allocator.md), and does not exist yet.
+
+## Tests
+
+`tests/libc/heap.c` makes random calls on the host, with sanitizers, and checks the contents of all blocks and that nothing is left at the end (`make libc-cases`). The suite "Threads" in `tests/runtime/kernel/test_threads.c` has the cases with several threads.
 
 ## Related Documents
 
 - [virtual-memory.md](virtual-memory.md)
-- [per-cpu-caches.md](per-cpu-caches.md)
 - [security/hardened-allocator.md](../security/hardened-allocator.md)
 - [syscalls/memory-syscalls.md](../syscalls/memory-syscalls.md)
+- [userspace/libc-threading.md](../userspace/libc-threading.md)
