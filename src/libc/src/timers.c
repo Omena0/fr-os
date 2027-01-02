@@ -16,6 +16,9 @@ extern int sys_timer_settime(int id, int flags, const struct itimerspec *value,
 extern int sys_timer_gettime(int id, struct itimerspec *value);
 extern int sys_timer_getoverrun(int id);
 extern int sys_timer_delete(int id);
+/* For SIGEV_THREAD, in thread/timer.c. */
+extern int __timer_create_thread(clockid_t clock, const struct sigevent *event, timer_t *timer);
+extern void __timer_forget(timer_t timer);
 extern int sys_timerfd_create(clockid_t clock, int flags);
 extern int sys_timerfd_settime(int fd, int flags, const struct itimerspec *value,
                                struct itimerspec *old);
@@ -44,6 +47,8 @@ unsigned int alarm(unsigned int seconds)
 
 int timer_create(clockid_t clock, struct sigevent *event, timer_t *timer)
 {
+    if (event && event->sigev_notify == SIGEV_THREAD)
+        return __timer_create_thread(clock, event, timer);
     return sys_timer_create(clock, event, timer);
 }
 
@@ -65,6 +70,8 @@ int timer_getoverrun(timer_t timer)
 
 int timer_delete(timer_t timer)
 {
+    /* First, because then another timer can get the id. */
+    __timer_forget(timer);
     return sys_timer_delete(timer);
 }
 

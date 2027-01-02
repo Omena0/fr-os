@@ -475,6 +475,43 @@ void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info)
     spinlock_unlock_irqrestore(&task_all_lock, flags);
 }
 
+static struct task *thread_locked(struct sig_process *p, u32 tid)
+{
+    struct task *t;
+
+    for_each_thread_locked(t, p)
+        if (t->tid == tid)
+            return t;
+    return NULL;
+}
+
+void signal_send_to_thread(struct sig_process *p, u32 tid, const struct siginfo_t *info)
+{
+    struct task *t;
+    u64 flags;
+
+    if (!tid) {
+        signal_send_to_process(p, info);
+        return;
+    }
+    flags = spinlock_irqsave(&task_all_lock);
+    t = thread_locked(p, tid);
+    if (t)
+        send_locked(t, false, info);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+}
+
+bool signal_is_queued(struct sig_process *p, u32 tid, int sig)
+{
+    u64 flags = spinlock_irqsave(&task_all_lock);
+    struct task *t = tid ? thread_locked(p, tid) : NULL;
+    bool queued = (!tid || t) &&
+                  (sigqueue_pending(t ? &t->sig_queue : &p->queue) & SIG_BIT(sig));
+
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return queued;
+}
+
 /* ------------------------------------------------------- stop and exit ------ */
 
 /* The stop is complete, and the parent hears of it, when the last thread that

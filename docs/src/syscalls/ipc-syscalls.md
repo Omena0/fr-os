@@ -21,7 +21,7 @@ The range also holds audio calls and a few process calls that no longer fit in 0
 | 143 | `sys_setitimer` | `int sys_setitimer(int which, const struct itimerval *value, struct itimerval *old)` | Send a signal later: `SIGALRM` with `ITIMER_REAL`, and after CPU time of the process `SIGVTALRM` (`ITIMER_VIRTUAL`, only in the program) or `SIGPROF` (`ITIMER_PROF`, also in the kernel). Those two are looked at on the tick, so they are up to 10 ms of CPU time late. |
 | 144 | `sys_getitimer` | `int sys_getitimer(int which, struct itimerval *value)` | The time that is left. |
 | 145 | `sys_clock_nanosleep` | `int sys_clock_nanosleep(clockid_t clock, int flags, const struct timespec *req, struct timespec *rem)` | Sleep for a time, or until one. |
-| 146 | `sys_timer_create` | `int sys_timer_create(clockid_t clock, struct sigevent *event, int *id)` | Create a timer that sends a signal. `SIGEV_THREAD` is not supported. |
+| 146 | `sys_timer_create` | `int sys_timer_create(clockid_t clock, struct sigevent *event, int *id)` | Create a timer that sends a signal, to the process or with `SIGEV_THREAD_ID` to one thread. The libc makes `SIGEV_THREAD` from that. |
 | 147 | `sys_timer_settime` | `int sys_timer_settime(int id, int flags, const struct itimerspec *value, struct itimerspec *old)` | Start or stop it. |
 | 148 | `sys_timer_gettime` | `int sys_timer_gettime(int id, struct itimerspec *value)` | The time that is left. |
 | 149 | `sys_timer_getoverrun` | `int sys_timer_getoverrun(int id)` | Expiries that were missed before the last signal was taken. |

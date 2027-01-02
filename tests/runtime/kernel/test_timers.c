@@ -314,10 +314,70 @@ static int test_posix_timer(void)
     TEST_ASSERT(timer_delete(timer) < 0 && errno == EINVAL, "only once");
     TEST_ASSERT_EQ(timer_delete(none), 0, "delete the other");
     TEST_ASSERT(timer_gettime(12345, &left) < 0 && errno == EINVAL, "a bad id");
-    ev.sigev_notify = SIGEV_THREAD;
+    ev.sigev_notify = SIGEV_THREAD_ID;
+    ev.sigev_notify_thread_id = 1;
     TEST_ASSERT(timer_create(CLOCK_MONOTONIC, &ev, &timer) < 0 &&
-                errno == EINVAL, "SIGEV_THREAD is not supported");
+                errno == EINVAL, "a thread of another process");
     restore_signal(SIGUSR1);
+    return TEST_PASS;
+}
+
+static volatile int calls, call_value;
+static volatile pthread_t caller;
+
+static void on_expiry(union sigval value)
+{
+    caller = pthread_self();
+    call_value = value.sival_int;
+    __atomic_add_fetch(&calls, 1, __ATOMIC_SEQ_CST);
+}
+
+/* Wait until there were `n` calls, but not for ever. */
+static int wait_for_calls(int n)
+{
+    for (int i = 0; i < 500 && calls < n; i++)
+        usleep(10000);
+    return calls >= n;
+}
+
+static int use_thread_timer(int value)
+{
+    struct sigevent ev = { .sigev_notify = SIGEV_THREAD, .sigev_notify_function = on_expiry,
+                           .sigev_value.sival_int = value };
+    struct itimerspec its = to_itimerspec(5 * MS, 5 * MS);
+    timer_t timer;
+    int seen;
+
+    calls = 0;
+    TEST_ASSERT_EQ(timer_create(CLOCK_MONOTONIC, &ev, &timer), 0, "create");
+    usleep(20000);
+    TEST_ASSERT_EQ(calls, 0, "it does not run yet");
+    TEST_ASSERT_EQ(timer_settime(timer, 0, &its, NULL), 0, "start it");
+    TEST_ASSERT(wait_for_calls(3), "the function is called again and again");
+    TEST_ASSERT_EQ(call_value, value, "with the value");
+    TEST_ASSERT(!pthread_equal(caller, pthread_self()), "in another thread");
+    TEST_ASSERT_EQ(timer_delete(timer), 0, "delete");
+    usleep(50000);
+    seen = calls;
+    usleep(50000);
+    TEST_ASSERT_EQ(calls, seen, "no calls after that");
+    return TEST_PASS;
+}
+
+static int test_thread_timer(void)
+{
+    int rc = use_thread_timer(5), status;
+    pid_t pid;
+
+    if (rc == TEST_PASS)
+        rc = use_thread_timer(6);
+    if (rc != TEST_PASS)
+        return rc;
+    pid = fork();
+    if (pid == 0)
+        _exit(use_thread_timer(7) != TEST_PASS);
+    TEST_ASSERT_EQ(waitpid(pid, &status, 0), pid, "wait");
+    TEST_ASSERT_EQ(status, 0, "it works in a child too");
     return TEST_PASS;
 }
 
@@ -481,6 +541,7 @@ static struct test_case timer_cases[] = {
     { "alarm_processes", test_alarm_processes, false },
     { "cpu_timers", test_cpu_timers, false },
     { "posix_timer", test_posix_timer, false },
+    { "thread_timer", test_thread_timer, false },
     { "sigtimedwait", test_sigtimedwait, false },
     { "signalfd", test_signalfd, false },
     { "signalfd_child", test_signalfd_child, false },

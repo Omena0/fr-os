@@ -32,7 +32,6 @@ Needed for bigger software, but a lot works without it.
 - [ ] **Time**
   - [x] Clocks and high-resolution timers
   - [x] CPU time of each thread and process, and the most memory it had
-  - [ ] `SIGEV_THREAD`
   - [ ] Setting the clock: `clock_settime` (for `date -s`), `adjtimex`
 
 - [ ] **Scheduler** ([docs](docs/src/syscalls/scheduling-syscalls.md))

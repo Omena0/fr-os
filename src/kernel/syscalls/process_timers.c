@@ -25,6 +25,7 @@ struct process_timer {
     int id;
     int clock;
     int signal;                 /* or 0 for SIGEV_NONE */
+    u32 tid;                    /* of the thread that gets it, or 0 for any */
     union sigval value;
     bool pending;               /* a signal was sent and not taken yet */
     int overrun;                /* of the last signal that was taken */
@@ -54,10 +55,10 @@ static void created_expired(struct timer *timer)
     /* The signal may be gone without having been taken, if the program set it to
      * SIG_IGN in the meantime. */
     if (__atomic_load_n(&pt->pending, __ATOMIC_ACQUIRE) &&
-        (sigqueue_pending(&pt->process->queue) & SIG_BIT(pt->signal)))
+        signal_is_queued(pt->process, pt->tid, pt->signal))
         return;
     __atomic_store_n(&pt->pending, true, __ATOMIC_RELEASE);
-    signal_send_to_process(pt->process, &info);
+    signal_send_to_thread(pt->process, pt->tid, &info);
 }
 
 /* ------------------------------------------------- life of the process ----- */
@@ -233,15 +234,27 @@ long sc_getitimer(struct syscall_regs *r)
 
 /* --------------------------------------------------- timer_create(2) ------- */
 
+static bool is_own_thread(int tid)
+{
+    struct task *t = tid > 0 ? task_find_by_tid((u32)tid) : NULL;
+    bool own = t && t->process == current_task()->process;
+
+    if (t)
+        task_put(t);
+    return own;
+}
+
 static bool event_is_valid(const struct sigevent *ev)
 {
     if (ev->sigev_notify == SIGEV_NONE)
         return true;
-    return ev->sigev_notify == SIGEV_SIGNAL && ev->sigev_signo > 0 &&
-           ev->sigev_signo < NSIG;
+    if (ev->sigev_signo <= 0 || ev->sigev_signo >= NSIG)
+        return false;
+    return ev->sigev_notify == SIGEV_SIGNAL ||
+           (ev->sigev_notify == SIGEV_THREAD_ID && is_own_thread(ev->sigev_notify_thread_id));
 }
 
-/* timer_create(clock, sigevent, id). SIGEV_THREAD is not a thing the kernel does. */
+/* timer_create(clock, sigevent, id). SIGEV_THREAD is for the libc. */
 long sc_timer_create(struct syscall_regs *r)
 {
     struct process_timers *timers = own_timers();
@@ -260,7 +273,8 @@ long sc_timer_create(struct syscall_regs *r)
     timer_init(&pt->timer, created_expired);
     pt->process = current_task()->process;
     pt->clock = clock;
-    pt->signal = ev.sigev_notify == SIGEV_SIGNAL ? ev.sigev_signo : 0;
+    pt->signal = ev.sigev_notify == SIGEV_NONE ? 0 : ev.sigev_signo;
+    pt->tid = ev.sigev_notify == SIGEV_THREAD_ID ? (u32)ev.sigev_notify_thread_id : 0;
     pt->value = ev.sigev_value;
 
     spinlock_acquire(&timers->lock);

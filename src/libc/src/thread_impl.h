@@ -61,6 +61,7 @@ long __syscall_point_raw(long number, long a, long b, long c, long d, long e, lo
 /* The library has the first two real-time signals for itself. SIGRTMIN comes after them, and
  * programs cannot block them or handle them. */
 #define SIGNAL_CANCEL 32
+#define SIGNAL_TIMER  33        /* thread/timer.c */
 #define SIGNALS_OWN (3ULL << (SIGNAL_CANCEL - 1))
 
 struct sigaction;

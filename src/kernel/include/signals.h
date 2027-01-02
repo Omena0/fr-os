@@ -141,6 +141,12 @@ void signal_exception(const struct interrupt_frame *f, u64 address, long error);
  * context. */
 void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info);
 
+/* For a timer: the same, or only to the thread `tid` of the process if that is not 0. Nothing
+ * happens if that thread has ended. */
+void signal_send_to_thread(struct sig_process *p, u32 tid, const struct siginfo_t *info);
+/* Whether the signal waits there to be taken. */
+bool signal_is_queued(struct sig_process *p, u32 tid, int sig);
+
 /* What is pending for the current task, blocked or not, and taking the first of `mask`
  * without delivering it. Returns the signal, or 0 if there is none. */
 u64 signal_pending(void);

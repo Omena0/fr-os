@@ -152,15 +152,24 @@ struct siginfo_t {
     };
 };
 
-/* How timer_create(2) reports an expiry. SIGEV_THREAD is not supported. */
+/* How timer_create(2) reports an expiry. SIGEV_THREAD calls a function in a new thread, and is
+ * made by the libc from SIGEV_THREAD_ID, which sends the signal to one thread. */
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE   1
 #define SIGEV_THREAD 2
+#define SIGEV_THREAD_ID 4
 
 struct sigevent {
     union sigval sigev_value;
     int          sigev_signo;
     int          sigev_notify;
+    union {
+        int      sigev_notify_thread_id;
+        struct {
+            void (*sigev_notify_function)(union sigval value);
+            void *sigev_notify_attributes;      /* a pthread_attr_t, or NULL */
+        };
+    };
 };
 
 /* signalfd(2). A read returns one of these for every signal it takes. The layout is
