@@ -80,10 +80,13 @@ static void draw_pixels(const struct surface *s, u32 x, u32 y, const struct cell
         for (u32 i = 0; i < FONT_WIDTH; i++) {
             u32 pixel = bits & 0x80 >> i ? foreground : background;
 
-            if (bytes == 4)
+            if (bytes == 4) {
                 ((u32 *)line)[i] = pixel;
-            else
-                memcpy(line + i * 3, &pixel, 3);
+            } else {
+                line[i * 3] = (u8)pixel;
+                line[i * 3 + 1] = (u8)(pixel >> 8);
+                line[i * 3 + 2] = (u8)(pixel >> 16);
+            }
         }
     }
 }

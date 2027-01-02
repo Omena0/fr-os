@@ -182,7 +182,14 @@ EXPORT_SYMBOL(vfree);
 
 void *kstack_alloc(size_t size)
 {
-    return vmalloc(size);
+    void *stack = vmalloc(size);
+
+    /* Nothing of the last owner stays here. It also matters for the speed in an emulator: QEMU
+     * makes every write to a page slow while there is code in it that has run, such as that of a
+     * program that had the page before, until all of that is overwritten. */
+    if (stack)
+        memset(stack, 0, size);
+    return stack;
 }
 
 void kstack_free(void *stack)
