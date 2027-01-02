@@ -158,22 +158,22 @@ static void handle_string(struct fmt_state *st, int width, bool left_align,
 
     if (!s)
         s = "(null)";
-    len = strlen(s);
-    if (has_precision && precision >= 0 && (size_t)precision < len)
-        len = (size_t)precision;
+    /* With a precision, there may be no 0 at the end. */
+    len = has_precision && precision >= 0 ? strnlen(s, (size_t)precision) : strlen(s);
     emit_padded(st, s, len, 0, false, width, left_align, false, NULL);
 }
 
 static void handle_unsigned(struct fmt_state *st, unsigned long long value,
                 unsigned base, bool upper, int width, bool left_align,
-                bool zero_pad, int precision, bool has_precision)
+                bool zero_pad, int precision, bool has_precision, bool alternate)
 {
     char buf[FMT_NUMBUF];
     size_t len = utoa(buf, sizeof(buf), value, base, upper);
+    const char *prefix = alternate && base == 16 && value ? (upper ? "0X" : "0x") : NULL;
 
     len = apply_zero_precision(buf, len, precision, has_precision);
     emit_padded(st, buf, len, (size_t)precision, has_precision, width,
-            left_align, zero_pad, NULL);
+            left_align, zero_pad, prefix);
 }
 
 static void handle_signed(struct fmt_state *st, long long value, unsigned base,
@@ -213,7 +213,7 @@ void kvprintf(kvprintf_sink_t sink, void *arg, const char *fmt, va_list ap)
     while (*p) {
         bool left_align = false, zero_pad = false;
         bool has_precision = false;
-        bool plus = false, blank = false;
+        bool plus = false, blank = false, alternate = false;
         int width = 0, precision = 0;
         int longness = 0;   /* 0 = int, 1 = long, 2 = long long, -1 = short */
 
@@ -242,7 +242,8 @@ void kvprintf(kvprintf_sink_t sink, void *arg, const char *fmt, va_list ap)
                 blank = true;
                 p++;
             } else if (*p == '#') {
-                p++;   /* accepted and ignored: no alternate form */
+                alternate = true;       /* 0x; %#o is not known here */
+                p++;
             } else {
                 break;
             }
@@ -329,7 +330,7 @@ void kvprintf(kvprintf_sink_t sink, void *arg, const char *fmt, va_list ap)
             else
                 v = va_arg(st.ap, unsigned int);
             handle_unsigned(&st, v, base, upper, width, left_align,
-                    zero_pad, precision, has_precision);
+                    zero_pad, precision, has_precision, alternate);
             break;
         }
         case 'c': {

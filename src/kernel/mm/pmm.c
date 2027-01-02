@@ -607,7 +607,7 @@ void pmm_free_pages(struct page *page, unsigned order)
     if (!(page->flags & PG_ALLOCATED) ||
         (page->flags & (PG_TAIL | PG_FREE))) {
         klog(KLOG_WARN,
-             "pmm: free of frame %llx refused: flags 0x%x order %u\n",
+             "free of frame %llx refused: flags 0x%x order %u\n",
              (unsigned long long)page_to_phys(page), page->flags,
              page->order);
         return;
@@ -783,7 +783,7 @@ static void reserve_kernel_image(void)
         return;
 
     phys_end = kernel_virt_to_phys(virt);
-    klog(KLOG_INFO, "pmm: reserving kernel image %llx-%llx\n",
+    klog(KLOG_INFO, "reserving kernel image %llx-%llx\n",
          (unsigned long long)KERNEL_LANDING_ADDR,
          (unsigned long long)phys_end);
     pmm_reserve_range(KERNEL_LANDING_ADDR, phys_end - KERNEL_LANDING_ADDR);
@@ -1009,7 +1009,7 @@ void pmm_init(phys_addr_t e820_phys, uint32_t e820_count)
         memset(present_map, 0, bitmap_bytes);
 
         klog(KLOG_WARN,
-             "pmm: metadata split across runs: page array %llx-%llx, bitmaps %llx-%llx\n",
+             "metadata split across runs: page array %llx-%llx, bitmaps %llx-%llx\n",
              (unsigned long long)pa_lo, (unsigned long long)pa_hi,
              (unsigned long long)pr_lo, (unsigned long long)rs_hi);
     }
@@ -1226,13 +1226,13 @@ void pmm_init(phys_addr_t e820_phys, uint32_t e820_count)
     pmm_usable_pages = usable;
     pmm_free_page_count = added;
 
-    klog(KLOG_INFO, "pmm: %llu usable frames (%llu MiB) of %llu tracked (%llu MiB)\n",
+    klog(KLOG_INFO, "%llu usable frames (%llu MiB) of %llu tracked (%llu MiB)\n",
          (unsigned long long)usable,
          (unsigned long long)(usable * PAGE_SIZE >> 20),
          (unsigned long long)pmm_total_pages,
          (unsigned long long)(pmm_total_pages * PAGE_SIZE >> 20));
     for (int z = 0; z < ZONE_COUNT; z++)
-        klog(KLOG_INFO, "pmm: zone %-6s %llx-%llx %llu/%llu pages free\n",
+        klog(KLOG_INFO, "zone %-6s %llx-%llx %llu/%llu pages free\n",
              zones[z].name,
              (unsigned long long)zones[z].base,
              (unsigned long long)zones[z].end,
@@ -1240,7 +1240,7 @@ void pmm_init(phys_addr_t e820_phys, uint32_t e820_count)
              (unsigned long long)zones[z].total_pages);
 
     klog(KLOG_INFO,
-         "pmm: metadata bitmaps %zu KiB, page array %zu KiB, reserved %llx-%llx %llx-%llx %llx-%llx\n",
+         "metadata bitmaps %zu KiB, page array %zu KiB, reserved %llx-%llx %llx-%llx %llx-%llx\n",
          (size_t)(present_words * 2 * sizeof(u64)) >> 10,
          (size_t)(pmm_total_pages * sizeof(struct page)) >> 10,
          (unsigned long long)pr_lo, (unsigned long long)pr_hi,
@@ -1250,19 +1250,19 @@ void pmm_init(phys_addr_t e820_phys, uint32_t e820_count)
 
 void pmm_dump(void)
 {
-    klog(KLOG_INFO, "pmm: %llu/%llu frames free (%llu MiB of %llu MiB)\n",
+    klog(KLOG_INFO, "%llu/%llu frames free (%llu MiB of %llu MiB)\n",
          (unsigned long long)pmm_free_page_count,
          (unsigned long long)pmm_usable_pages,
          (unsigned long long)(pmm_free_page_count * PAGE_SIZE >> 20),
          (unsigned long long)(pmm_usable_pages * PAGE_SIZE >> 20));
     for (int z = 0; z < ZONE_COUNT; z++)
-        klog(KLOG_INFO, "pmm:   %-6s %llx-%llx %llu/%llu pages free\n",
+        klog(KLOG_INFO, "%-6s %llx-%llx %llu/%llu pages free\n",
              zones[z].name,
              (unsigned long long)zones[z].base,
              (unsigned long long)zones[z].end,
              (unsigned long long)zones[z].free_pages,
              (unsigned long long)zones[z].total_pages);
-    klog(KLOG_INFO, "pmm: %llu allocs, %llu frees, %llu splits, %llu coalesces, %llu failures\n",
+    klog(KLOG_INFO, "%llu allocs, %llu frees, %llu splits, %llu coalesces, %llu failures\n",
          (unsigned long long)pmm_stats.allocs,
          (unsigned long long)pmm_stats.frees,
          (unsigned long long)pmm_stats.splits,

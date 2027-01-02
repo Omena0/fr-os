@@ -200,7 +200,7 @@ void gdt_reload(uint32_t cpu)
 
     tss_flush(TSS_SELECTOR);
 
-    klog(KLOG_INFO, "gdt: cpu %u, %u entries, kcode=%#x kdata=%#x "
+    klog(KLOG_INFO, "cpu %u, %u entries, kcode=%#x kdata=%#x "
          "ucode32=%#x udata=%#x ucode64=%#x tss=%#x\n",
          cpu, GDT_ENTRIES, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR,
          USER_CODE_SELECTOR, USER_DATA_SELECTOR, USER_CODE64_SELECTOR,
@@ -208,7 +208,7 @@ void gdt_reload(uint32_t cpu)
 
     if (!gdt_have_ist(IST_DOUBLE_FAULT) || !gdt_have_ist(IST_NMI))
         klog(KLOG_WARN,
-             "gdt: IST1/IST2 have no stack; double fault and NMI will run "
+             "IST1/IST2 have no stack; double fault and NMI will run "
              "on the interrupted stack until a low fixed mapping exists");
 }
 

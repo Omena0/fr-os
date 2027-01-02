@@ -254,7 +254,7 @@ static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
     if (cpu_features.has_1gb_pages) {
         for (unsigned i = 0; i < gib; i++)
             pdpt_entries[i] = ((phys_addr_t)i << 30) | flags;
-        klog(KLOG_INFO, "vmm: direct map 0-%u GiB, 1 GiB pages\n", gib);
+        klog(KLOG_INFO, "direct map 0-%u GiB, 1 GiB pages\n", gib);
         return;
     }
 
@@ -267,7 +267,7 @@ static void map_direct_map(uint64_t *pml4, phys_addr_t ram_end)
             entries[j] = (((phys_addr_t)i << 30) +
                       (phys_addr_t)j * (2ULL << 20)) | flags;
     }
-    klog(KLOG_INFO, "vmm: direct map 0-%u GiB, 2 MiB pages\n", gib);
+    klog(KLOG_INFO, "direct map 0-%u GiB, 2 MiB pages\n", gib);
 }
 
 /*
@@ -351,7 +351,7 @@ static void map_kernel_window(uint64_t *pml4)
         pd_entries[i] = pt | PTE_PRESENT | PTE_WRITE;
     }
 
-    klog(KLOG_INFO, "vmm: kernel window %#lx-%#lx -> phys %#lx-%#lx, 4 KiB pages\n",
+    klog(KLOG_INFO, "kernel window %#lx-%#lx -> phys %#lx-%#lx, 4 KiB pages\n",
          (unsigned long)KERNEL_VIRT_BASE,
          (unsigned long)(KERNEL_VIRT_BASE +
                  (phys_addr_t)KERNEL_WINDOW_PTS * (2ULL << 20)),
@@ -375,8 +375,8 @@ void vmm_init(phys_addr_t ram_end)
     map_direct_map(pml4, ram_end);
     map_kernel_window(pml4);
 
-    klog(KLOG_INFO, "vmm: kernel PML4 at %#lx from %lu pool pages "
-         "(#%lx-%#lx)\n", (unsigned long)kernel_pgd,
+    klog(KLOG_INFO, "kernel PML4 at %#lx from %lu pool pages "
+         "(%#lx-%#lx)\n", (unsigned long)kernel_pgd,
          (unsigned long)pool_next, (unsigned long)pool_base,
          (unsigned long)(pool_base + sizeof(boot_pt_pool)));
 }
@@ -411,7 +411,7 @@ void vmm_switch_to_kernel_pgd(void)
      */
     direct_map_live = true;
 
-    klog(KLOG_INFO, "vmm: CR3 = %#lx, direct map and kernel window live\n",
+    klog(KLOG_INFO, "CR3 = %#lx, direct map and kernel window live\n",
          (unsigned long)read_cr3());
 }
 
