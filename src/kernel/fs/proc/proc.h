@@ -24,6 +24,8 @@ struct proc_entry {
     /* A file about the system, or about a process. With `thread`, only about that one. */
     void (*show)(struct textbuf *out);
     void (*show_task)(struct textbuf *out, struct task *t, bool thread);
+    /* What a program writes to a file about a process. Returns 0 or an error. */
+    int (*store_task)(const char *text, size_t length, struct task *t);
     /* A link: what it says. */
     void (*link)(struct textbuf *out, const struct proc_node *node);
     /* Where it leads, if that is not what the text says. */

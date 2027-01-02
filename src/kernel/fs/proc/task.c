@@ -120,6 +120,19 @@ static void show_comm(struct textbuf *out, struct task *t, bool thread)
     text_printf(out, "%s\n", t->comm);
 }
 
+/* The name of a thread, for the others of its process. */
+static int store_comm(const char *text, size_t length, struct task *t)
+{
+    if (t->process != current_task()->process)
+        return -EINVAL;
+    if (length && text[length - 1] == '\n')
+        length--;
+    length = MIN(length, sizeof(t->comm) - 1);
+    memcpy(t->comm, text, length);
+    t->comm[length] = '\0';
+    return 0;
+}
+
 /* One line, in the order of proc(5). What the kernel does not count is 0. */
 static unsigned long long ticks_of(u64 ns)
 {
@@ -492,7 +505,7 @@ const struct proc_entry proc_task_entry = { "", VFS_IFDIR | 0555, .dir = &task_d
 /* `task` comes last: the directory of a thread has all but that. */
 static const struct proc_entry task_entries[] = {
     { "cmdline", VFS_IFREG | 0444, .show_task = show_cmdline },
-    { "comm", VFS_IFREG | 0444, .show_task = show_comm },
+    { "comm", VFS_IFREG | 0644, .show_task = show_comm, .store_task = store_comm },
     { "cwd", VFS_IFLNK | 0777, .link = path_link, .follow = cwd_follow },
     { "environ", VFS_IFREG | 0400, .show_task = show_environ },
     { "exe", VFS_IFLNK | 0777, .link = path_link, .follow = exe_follow },

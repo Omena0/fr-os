@@ -4,6 +4,7 @@
 ## Unreleased
 
 - `futex` has time limits, bit sets and requeueing, and the kernel gives up the locks on the robust list of a thread that ends.
+- `/proc/PID/comm` can be written, to give a thread of the same process a name.
 
 ## 1A
 

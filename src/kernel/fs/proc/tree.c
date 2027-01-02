@@ -364,6 +364,22 @@ static ssize_t text_read(struct file *f, void *buf, size_t count)
     return (ssize_t)len;
 }
 
+static ssize_t text_write(struct file *f, const void *buf, size_t count)
+{
+    const struct proc_node *node = proc_node(vfs_file_inode(f));
+    struct task *t;
+    int rc;
+
+    if (!node->entry->store_task)
+        return -EINVAL;
+    vfs_lock();
+    t = task_find_by_pid(node->pid);
+    rc = t ? node->entry->store_task(buf, count, t) : -ESRCH;
+    task_put(t);
+    vfs_unlock();
+    return rc < 0 ? rc : (ssize_t)count;
+}
+
 static int text_stat(struct file *f, struct kstat *st)
 {
     return vfs_file_ops.stat(f, st);
@@ -388,16 +404,25 @@ static int text_release(struct file *f)
 }
 
 static const struct file_ops text_ops = {
-    .read = text_read, .stat = text_stat, .size = text_size, .release = text_release,
+    .read = text_read, .write = text_write, .stat = text_stat, .size = text_size,
+    .release = text_release,
 };
 
 static int file_prepare(struct vfs_inode *in, u32 flags)
 {
-    (void)in;
-    return (flags & O_ACCMODE) == O_RDONLY ? 0 : -EACCES;
+    return (flags & O_ACCMODE) == O_RDONLY || proc_node(in)->entry->store_task ? 0 : -EACCES;
 }
 
-static const struct inode_ops file_ops = { .prepare = file_prepare, .iput = proc_iput };
+/* There is nothing to remove, but `echo x > file` asks for it. */
+static int file_truncate(struct vfs_inode *in, u64 size)
+{
+    (void)size;
+    return proc_node(in)->entry->store_task ? 0 : -EACCES;
+}
+
+static const struct inode_ops file_ops = {
+    .prepare = file_prepare, .truncate = file_truncate, .iput = proc_iput,
+};
 
 /* ----------------------------------------------------------------- mount ----- */
 
