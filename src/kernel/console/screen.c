@@ -23,8 +23,9 @@ extern const u8 font8x16[256][16];
 
 struct console_grid {
     u32 columns, rows;
-    size_t size;                        /* of each of the two */
+    size_t size;                        /* of each of the three */
     struct cell *cells;                 /* the text */
+    struct cell *hidden;                /* and that of the other screen */
     struct cell *drawn;                 /* what is on the screen */
 };
 
@@ -32,6 +33,8 @@ static struct console_grid *grid;       /* NULL before there is a screen */
 static u32 changed_from, changed_to;    /* rows that may have to be drawn */
 static struct { u32 x, y; bool visible; } cursor;
 static bool blink_visible = true;
+static bool on_alternate;
+static u32 hidden_row;                  /* where the cursor was on the other screen */
 
 /* ------------------------------------------------------------- drawing ----- */
 
@@ -226,6 +229,19 @@ void screen_shift(u32 x, u32 y, int count, const struct cell *cell)
     touch(y, y + 1);
 }
 
+void screen_select(bool alternate)
+{
+    struct cell *cells = grid->cells;
+
+    if (alternate == on_alternate)
+        return;
+    on_alternate = alternate;
+    hidden_row = cursor.y;
+    grid->cells = grid->hidden;
+    grid->hidden = cells;
+    touch(0, grid->rows);
+}
+
 void screen_set_cursor(u32 x, u32 y, bool visible)
 {
     if (!grid || (x == cursor.x && y == cursor.y && visible == cursor.visible))
@@ -251,9 +267,10 @@ struct console_grid *console_grid_create(const struct surface *s)
     g->size = (size_t)g->columns * g->rows * sizeof(struct cell);
     if (g->size) {
         g->cells = kmalloc(g->size);
+        g->hidden = kmalloc(g->size);
         g->drawn = kmalloc(g->size);
     }
-    if (!g->cells || !g->drawn) {
+    if (!g->cells || !g->hidden || !g->drawn) {
         console_grid_free(g);
         return NULL;
     }
@@ -265,34 +282,53 @@ void console_grid_free(struct console_grid *g)
     if (!g)
         return;
     kfree(g->cells, g->size);
+    kfree(g->hidden, g->size);
     kfree(g->drawn, g->size);
     kfree(g, sizeof(*g));
+}
+
+/* Copy the text of one screen to a grid of another size, without its first `up` rows. */
+static void copy_cells(const struct console_grid *to, struct cell *cells,
+                       const struct console_grid *from, const struct cell *old, u32 up)
+{
+    static const struct cell empty = {
+        .foreground = COLOR_INDEX(7), .background = COLOR_INDEX(0), .character = ' ',
+    };
+
+    for (size_t i = 0; i < (size_t)to->columns * to->rows; i++)
+        cells[i] = empty;
+    for (u32 y = 0; from && y < to->rows && y + up < from->rows; y++)
+        memcpy(&cells[(size_t)y * to->columns], &old[(size_t)(y + up) * from->columns],
+               MIN(to->columns, from->columns) * sizeof(struct cell));
+}
+
+/* How many rows at the top do not fit, if this one is to stay visible. */
+static u32 rows_too_many(const struct console_grid *g, u32 row)
+{
+    return row >= g->rows ? row - g->rows + 1 : 0;
 }
 
 /* Take over the text, with the row of the cursor if not all of it fits. */
 struct console_grid *console_grid_use(struct console_grid *g)
 {
-    static const struct cell empty = {
-        .foreground = COLOR_INDEX(7), .background = COLOR_INDEX(0), .character = ' ',
-    };
     struct console_grid *old = grid;
-    u32 up = 0;
+    u32 up = 0, hidden_up = 0;
 
     grid = g;
     if (!g)
         return old;
     if (!display_surface())
         outw(CRTC_PORT, CRTC_NO_CURSOR);
-    screen_fill(0, 0, g->columns * g->rows, &empty);
     if (old) {
-        up = cursor.y >= g->rows ? cursor.y - g->rows + 1 : 0;
-        for (u32 y = 0; y < g->rows && y + up < old->rows; y++)
-            memcpy(cell_at(0, y), &old->cells[(size_t)(y + up) * old->columns],
-                   MIN(g->columns, old->columns) * sizeof(struct cell));
+        up = rows_too_many(g, cursor.y);
+        hidden_up = rows_too_many(g, hidden_row);
+        hidden_row -= hidden_up;
     }
+    copy_cells(g, g->cells, old, old ? old->cells : NULL, up);
+    copy_cells(g, g->hidden, old, old ? old->hidden : NULL, hidden_up);
     changed_from = 0;
     changed_to = g->rows;
-    terminal_resized(up);
+    terminal_resized(up, hidden_up);
     screen_forget();
     screen_update();
     return old;

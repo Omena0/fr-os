@@ -12,6 +12,7 @@ The display driver provides a framebuffer abstraction to the rest of the OS. All
 - If a driver is removed, the display before it is used again.
 - A new size is a new `struct surface`: the driver makes it, the console draws on it, then it becomes visible and the old one is freed. While a program has claimed the screen the size stays, because programs ask for it only once.
 - The console (`src/kernel/console/`) keeps its text and draws only the characters that have changed, once for each write. It also works in the text mode of a VGA card, if there is no display at all.
+- There are two screens of text. Full-screen programs switch to the alternate one with `ESC [?1049h`, and `ESC [?1049l` brings the other back as it was.
 - A panic takes the screen from any program, and waits until its report is visible.
 - `make display-smoke` reads the text on the screen back from pictures, with each card.
 

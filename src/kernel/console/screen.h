@@ -28,6 +28,10 @@ void screen_scroll(u32 top, u32 bottom, int count, const struct cell *cell);
 /* The same for the cells from `x` to the end of a row: to the left, or to the right. */
 void screen_shift(u32 x, u32 y, int count, const struct cell *cell);
 
+/* There are two screens, and one of them is visible. A full-screen program uses the alternate
+ * one, and the text from before it is still on the other. */
+void screen_select(bool alternate);
+
 void screen_set_cursor(u32 x, u32 y, bool visible);
 void screen_update(void);
 /* Whether blinking text is visible now. */
@@ -35,7 +39,8 @@ void screen_set_blink(bool visible);
 /* Somebody else has drawn on the screen. */
 void screen_forget(void);
 
-/* In terminal.c: the screen has another size now, and the text was moved up by `up`. */
-void terminal_resized(u32 up);
+/* In terminal.c: the screen has another size now. The text was moved up by `up`, and that of the
+ * other screen by `hidden_up`. */
+void terminal_resized(u32 up, u32 hidden_up);
 
 #endif /* CONSOLE_SCREEN_H */

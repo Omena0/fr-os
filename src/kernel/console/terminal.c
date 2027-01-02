@@ -38,6 +38,7 @@ struct position {
 
 static struct terminal {
     struct position at, saved;
+    struct position before;     /* of the normal screen, while the alternate one is used */
     u32 top, bottom;            /* the rows that scroll: from `top` to before `bottom` */
     bool cursor_hidden;
 
@@ -48,7 +49,7 @@ static struct terminal {
 
     u8 utf8[4];                 /* a character that is not complete */
     unsigned utf8_used, utf8_size;
-} term = { .at.pen = normal, .saved.pen = normal };
+} term = { .at.pen = normal, .saved.pen = normal, .before.pen = normal };
 
 /* ---------------------------------------------------------- the cursor ----- */
 
@@ -93,10 +94,10 @@ static void reverse_line_feed(void)
         term.at.y--;
 }
 
-static void restore_cursor(void)
+static void restore_cursor(const struct position *saved)
 {
-    term.at.pen = term.saved.pen;
-    move_to(term.saved.x, term.saved.y);
+    term.at.pen = saved->pen;
+    move_to(saved->x, saved->y);
 }
 
 static void reset(void)
@@ -106,13 +107,15 @@ static void reset(void)
     term.top = 0;
     term.bottom = screen_rows();
     term.cursor_hidden = false;
+    screen_select(false);
     screen_fill(0, 0, screen_columns() * screen_rows(), &normal);
 }
 
-void terminal_resized(u32 up)
+void terminal_resized(u32 up, u32 hidden_up)
 {
     term.at.y = term.at.y > up ? term.at.y - up : 0;
     term.saved.y = term.saved.y > up ? term.saved.y - up : 0;
+    term.before.y = term.before.y > hidden_up ? term.before.y - hidden_up : 0;
     term.top = 0;
     term.bottom = screen_rows();
     move_to(term.at.x, term.at.y);
@@ -224,6 +227,30 @@ static void set_scroll_rows(u32 first, u32 last)
     move_to(0, 0);
 }
 
+static void set_mode(u32 mode, bool on)
+{
+    struct cell cell = blank();
+
+    switch (mode) {
+    case 25:
+        term.cursor_hidden = !on;
+        break;
+    case 47:                    /* the alternate screen */
+    case 1047:
+        screen_select(on);
+        break;
+    case 1049:                  /* the same, and it is empty, and the cursor comes back later */
+        if (on)
+            term.before = term.at;
+        screen_select(on);
+        if (on)
+            screen_fill(0, 0, screen_columns() * screen_rows(), &cell);
+        else
+            restore_cursor(&term.before);
+        break;
+    }
+}
+
 static void run_sequence(char c)
 {
     const u32 *p = term.parameters;
@@ -233,8 +260,9 @@ static void run_sequence(char c)
     struct cell cell = blank();
 
     if (term.private) {
-        if (term.private == '?' && p[0] == 25 && (c == 'h' || c == 'l'))
-            term.cursor_hidden = c == 'l';
+        if (term.private == '?' && (c == 'h' || c == 'l'))
+            for (unsigned i = 0; i < term.count; i++)
+                set_mode(p[i], c == 'h');
         return;
     }
     switch (c) {
@@ -266,7 +294,7 @@ static void run_sequence(char c)
     case 'm': set_styles(); break;
     case 'r': set_scroll_rows(n, p[1]); break;
     case 's': term.saved = term.at; break;
-    case 'u': restore_cursor(); break;
+    case 'u': restore_cursor(&term.saved); break;
     }
 }
 
@@ -283,7 +311,7 @@ static enum state escape(char c)
     case '(': case ')': case '*': case '+': case '#': case '%': case ' ':
         return ESCAPE_ONE_MORE;
     case '7': term.saved = term.at; break;
-    case '8': restore_cursor(); break;
+    case '8': restore_cursor(&term.saved); break;
     case 'D': line_feed(); break;
     case 'E': line_feed(); term.at.x = 0; break;
     case 'M': reverse_line_feed(); break;
