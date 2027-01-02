@@ -1,77 +1,35 @@
-# POSIX Threads (libpthread)
+# POSIX Threads
 
 ## Overview
 
-The thread library implements POSIX threads (pthreads) on top of the kernel's `sys_clone` + `sys_futex` primitives. Applications link against `libpthread.so.1` (or it may be integrated into `libc.so.1`).
+Threads are a part of Fr Libc (`src/libc/src/thread/`), and not a library of their own. They use two things of the kernel: `thread_create`, and [`futex`](../syscalls/ipc-syscalls.md#sys_futex-operations) for everything that waits. The functions are in `pthread.h`, `semaphore.h`, `sched.h`, and `threads.h` (C11).
 
-## `pthread_create`
+| File | What |
+|---|---|
+| `create.c`, `attr.c`, `name.c` | The life of a thread, its attributes and its name |
+| `cancel.c`, `cancel_point.S` | Cancellation |
+| `mutex.c`, `cond.c`, `rwlock.c`, `barrier.c`, `semaphore.c` | What threads wait for, see [synchronization-primitives.md](../ipc/synchronization-primitives.md) |
+| `once.c` | `pthread_once` and thread-specific keys |
+| `fork.c` | `pthread_atfork` |
+| `c11.c` | `threads.h` |
 
-```c
-int pthread_create(pthread_t *tid, const pthread_attr_t *attr,
-                   void *(*start_routine)(void *), void *arg);
+## The Memory of a Thread
+
+`pthread_create` makes one mapping with all that a thread has:
+
+```
+| guard page | stack | thread-local variables | struct thread |
 ```
 
-Implementation:
-1. Allocate a thread stack (via `mmap(MAP_ANONYMOUS | MAP_GROWSDOWN)`, default 8 MB).
-2. Allocate a TLS block for the new thread.
-3. Call `sys_clone(CLONE_VM | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS, stack_top, NULL, &child_tid, tls_base)`.
-4. The child starts at the trampoline:
-   ```c
-   void thread_trampoline(void *arg) {
-       void *result = start_routine(arg);
-       pthread_exit(result);
-   }
-   ```
-5. Store the TID in `*tid`. Return 0.
+The guard cannot be used, so a stack that is too small ends the program and does not damage other memory. A `pthread_t` is the address of the `struct thread`. With `pthread_attr_setstack`, the stack is that of the program, and has no guard.
 
-## Mutex
+The first thread has the stack from the kernel, and a static `struct thread`.
 
-```c
-typedef struct {
-    uint32_t  state;    // 0=unlocked, 1=locked-no-waiters, 2=locked-with-waiters
-    int       type;     // PTHREAD_MUTEX_NORMAL, RECURSIVE, ERRORCHECK
-    uint32_t  owner;    // TID of owner (for RECURSIVE type)
-    uint32_t  count;    // recursion count (for RECURSIVE type)
-} pthread_mutex_t;
-```
+## The End
 
-`pthread_mutex_lock`:
-```
-CAS(state, 0, 1) → success: return (fast path, no syscall)
-CAS(state, 1, 2) → exchange: futex_wait(state, 2)
-On wake: check state again (spurious wakeup guard)
-```
+A thread ends when its function returns, with `pthread_exit`, or when it is cancelled. It runs its cleanup handlers and the destructors of its keys, and releases the robust mutexes that it has. The process ends with `exit(0)` if this was the last thread.
 
-`pthread_mutex_unlock`:
-```
-if ATOMIC_XCHG(state, 0) == 2:
-    futex_wake(state, 1)  // wake one waiter
-```
-
-## Condition Variable
-
-```c
-typedef struct {
-    uint32_t seq;    // sequence number (incremented on signal/broadcast)
-    uint32_t mutex;  // address of associated mutex (used by condvar broadcast requeue)
-} pthread_cond_t;
-```
-
-`pthread_cond_wait`:
-1. Record current `seq`.
-2. Release the mutex.
-3. `futex_wait(seq, old_seq)` — sleep until seq changes.
-4. Reacquire the mutex.
-
-`pthread_cond_signal`: increment `seq`, `futex_wake(seq, 1)`.
-`pthread_cond_broadcast`: increment `seq`, `futex_requeue(seq, INT_MAX, mutex)`.
-
-## `pthread_join`
-
-Wait for a thread to terminate:
-1. Spin/sleep on the thread's `tid` word (the kernel zeroes this word via CLONE_CHILD_CLEARTID on thread exit).
-2. `futex_wait(tid, tid_value)` → kernel wakes us when the TID word becomes 0.
-3. Retrieve the thread's `result` (stored in a shared per-thread control block).
+`pthread_join` sleeps until the kernel has cleared the id of the thread in `struct thread`, which is the last thing that happens, and then unmaps the memory. A detached thread does that itself: the last instructions unmap the stack and exit without using it (`__unmap_and_exit`). Threads are not children, and `wait` does not know them.
 
 ## Thread-Local Storage (TLS)
 
@@ -86,11 +44,20 @@ The compiler knows how far below the thread pointer a variable is, so it can use
 
 The first thread sets its FS base with `arch_prctl(ARCH_SET_FS)` before anything else (`src/libc/src/tls.c`), and for other threads the kernel does it, as an argument of `thread_create` says. It keeps the FS base for each thread, and knows nothing else about thread-local storage.
 
-## Thread Cancellation
+## Cancellation
 
-`pthread_cancel(tid)`: sends a cancellation request to the thread. The thread must reach a **cancellation point** (e.g., `read`, `sleep`, `pthread_cond_wait`) to be cancelled.
+`pthread_cancel` sets a flag in the `struct thread` and sends signal 32. Programs cannot block or handle that signal, and for them `SIGRTMIN` is 34.
 
-Implementation: the cancellation is delivered by setting a flag in the thread's control block. At each cancellation point, the flag is checked; if set, the thread calls `pthread_exit(PTHREAD_CANCELED)`.
+The system calls that can wait for long are cancellation points. They go through a few instructions in `cancel_point.S`, which look at the flag and then make the call. The handler of the signal looks where the thread was:
+
+- Between the look at the flag and the end of the call: the handler continues it at the code that cancels the thread. If the call has done something already, the thread is past that range, and the result is not lost.
+- Anywhere else: nothing happens until the next such call, or the thread ends at once if it asked for that (`PTHREAD_CANCEL_ASYNCHRONOUS`).
+
+A thread that has a lock of the library, for example that of a `FILE`, is not cancelled until it has given it back.
+
+## `fork`
+
+The child has only the thread that called `fork`. The handlers of `pthread_atfork` run around it.
 
 ## Related Documents
 

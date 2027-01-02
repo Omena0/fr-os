@@ -70,8 +70,8 @@ KERNEL_ENTRY_OBJ := $(OBJ)/kernel/core/kmain.S.o $(OBJ)/kernel/core/main.c.o
 # The libc. Compiled like a kernel object but with the small code model and no
 # -mcmodel=kernel, because user space has no negative address range to reach and
 # asking for the kernel model would make every global access a relocation.
-LIBC_SRC := $(sort $(wildcard src/libc/src/*.c))
-LIBC_S_SRC := $(sort $(wildcard src/libc/src/*.S))
+LIBC_SRC := $(sort $(wildcard src/libc/src/*.c src/libc/src/*/*.c))
+LIBC_S_SRC := $(sort $(wildcard src/libc/src/*.S src/libc/src/*/*.S))
 LIBC_OBJ := $(patsubst src/%.c,$(OBJ)/%.c.o,$(LIBC_SRC)) \
             $(patsubst src/%.S,$(OBJ)/%.S.o,$(LIBC_S_SRC))
 
@@ -676,6 +676,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_fifo.c \
 		 tests/runtime/kernel/test_kmsg.c \
 		 tests/runtime/kernel/test_futex.c \
+		 tests/runtime/kernel/test_threads.c \
 		 tests/runtime/kernel/test_tls.c \
 		 tests/runtime/kernel/test_libc.c \
 		 tests/runtime/kernel/test_mount.c \

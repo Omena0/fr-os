@@ -9,6 +9,7 @@ extern long __syscall3(long number, long a, long b, long c);
 extern long __syscall4(long number, long a, long b, long c, long d);
 
 bool __threads_exist;
+__thread unsigned __locks_held;
 
 bool __lock_try(struct lock *lock)
 {
@@ -21,6 +22,7 @@ bool __lock_try(struct lock *lock)
         __atomic_store_n(&lock->owner, &errno, __ATOMIC_RELAXED);
     }
     lock->depth++;
+    __locks_held++;
     return true;
 }
 
@@ -32,10 +34,12 @@ void __lock_take(struct lock *lock)
         __syscall4(SYS_futex, (long)&lock->state, FUTEX_WAIT_PRIVATE, 2, 0);
     __atomic_store_n(&lock->owner, &errno, __ATOMIC_RELAXED);
     lock->depth = 1;
+    __locks_held++;
 }
 
 void __lock_drop(struct lock *lock)
 {
+    __locks_held--;
     if (--lock->depth)
         return;
     __atomic_store_n(&lock->owner, NULL, __ATOMIC_RELAXED);

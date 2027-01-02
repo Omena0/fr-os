@@ -10,8 +10,6 @@
  * The kernel publishes AT_PHDR, AT_PHNUM, AT_PAGESZ, AT_BASE, AT_ENTRY,
  * AT_UID, AT_EUID, AT_GID, AT_RANDOM and AT_ABI_VERSION, terminated by
  * AT_NULL (process.c build_user_stack). There is no AT_EGID.
- * fork calls sys_fork (declared extern, kernel-side concurrent) and resets
- * allocator state in the child.
  * execve calls sys_execve (declared extern, defined in syscall.c).
  * sleep/usleep via sys_nanosleep; a signal ends them early, as in POSIX.
  */
@@ -29,6 +27,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "thread_impl.h"
 
 /* Missing POSIX types not in sys/types.h */
 typedef uint32_t uid_t;
@@ -97,9 +96,6 @@ extern void sys_exit_group(int status) __attribute__((noreturn));
  * are pointers. */
 extern unsigned long *__libc_auxv;
 extern void __libc_init(void);
-
-/* Reset allocator state after fork */
-extern void __malloc_fork_child(void);
 
 
 /* -------------------------- basic I/O wrappers ----------------------------- */
@@ -273,29 +269,28 @@ pid_t getppid(void)
     return sys_getppid();
 }
 
+extern void __malloc_fork_child(void);
+
 pid_t fork(void)
 {
-    pid_t ret = sys_fork();
+    pid_t ret;
+    int err;
 
+    __atfork_run(0);
+    ret = sys_fork();
+    err = errno;
     if (ret == 0) {
-        /* Child process: reset allocator state and reinitialize.
-         * __malloc_fork_child() drops the parent's cached chunks so
-         * the child does not hand out blocks the parent still owns.
-         * A fresh arena is created by the first malloc(1) below.
-         *
-         * __libc_init() is NOT called here: it re-runs the full libc
-         * startup (stack guard, atexit, etc.) which only needs to
-         * happen once, at process creation. The allocator reset is
-         * all the child needs. */
+        __thread_fork_child();
         __malloc_fork_child();
-        {
-            void *p = malloc(1);
-
-            if (p)
-                free(p);
-        }
     }
+    __atfork_run(ret ? 1 : 2);
+    errno = err;
     return ret;
+}
+
+int sched_yield(void)
+{
+    return sys_sched_yield();
 }
 
 pid_t vfork(void)

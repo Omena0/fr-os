@@ -25,6 +25,7 @@ struct lock {
 };
 
 extern bool __threads_exist;    /* or have existed */
+extern __thread unsigned __locks_held;  /* by this thread, which cannot be cancelled then */
 
 bool __lock_try(struct lock *lock);
 void __lock_take(struct lock *lock);
@@ -48,5 +49,25 @@ static inline struct lock *__lock_take_if_needed(struct lock *lock)
 #define WITH_LOCK(which)                                                            \
     struct lock *held_ __attribute__((cleanup(__lock_drop_at_end), unused)) =       \
         __lock_take_if_needed(which)
+
+/*
+ * A system call that can wait for long, and in which a thread can be cancelled
+ * (pthread_cancel). The raw one returns -ECANCELED for that, and the other does not return.
+ * They are in thread/cancel.c.
+ */
+long __syscall_point(long number, long a, long b, long c, long d, long e, long f);
+long __syscall_point_raw(long number, long a, long b, long c, long d, long e, long f);
+
+/* The library has the first two real-time signals for itself. SIGRTMIN comes after them, and
+ * programs cannot block them or handle them. */
+#define SIGNAL_CANCEL 32
+#define SIGNALS_OWN (3ULL << (SIGNAL_CANCEL - 1))
+
+struct sigaction;
+int __sigaction_any(int sig, const struct sigaction *act);
+
+/* After fork(), in the child. */
+void __thread_fork_child(void);
+void __atfork_run(int when);    /* 0 before, 1 in the parent, 2 in the child */
 
 #endif /* THREAD_IMPL_H */

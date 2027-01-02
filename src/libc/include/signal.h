@@ -17,6 +17,10 @@
 extern "C" {
 #endif
 
+/* The first two real-time signals are for the library, such as pthread_cancel(). */
+#undef SIGRTMIN
+#define SIGRTMIN 34
+
 typedef void (*sighandler_t)(int);
 
 #define SIG_DFL ((sighandler_t)0)

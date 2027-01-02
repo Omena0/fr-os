@@ -1,80 +1,40 @@
 # Synchronization Primitives
 
-## POSIX Semaphores
+All of these are in the C library (`src/libc/src/thread/`). They are a few words of memory, and the kernel only knows them while somebody sleeps, through the [`futex`](../syscalls/ipc-syscalls.md#sys_futex-operations) system call. Without a conflict, none of them needs a system call. In shared memory they also work between processes.
 
-POSIX semaphores are counting synchronization objects. A semaphore holds a non-negative integer value. Two operations are defined:
+Everything that waits has a variant with a time limit, for the real-time or the monotonic clock.
 
-- `sem_wait`: Decrement. If the value is 0: block until it becomes positive.
-- `sem_post`: Increment. Wake one blocked waiter (if any).
+## Mutexes
 
-### Named Semaphores
+The word of a `pthread_mutex_t` is 0, or the id of the thread that has it. `FUTEX_WAITERS` is set in it when somebody may sleep, so that only then `pthread_mutex_unlock` makes a system call.
 
-```c
-sem_t *sem = sem_open("/sem_name", O_CREAT, 0600, initial_value);
-sem_wait(sem);   // acquire
-sem_post(sem);   // release
-sem_close(sem);
-sem_unlink("/sem_name");
-```
+| Type | Locked again by the same thread | Unlocked by another thread |
+|---|---|---|
+| `PTHREAD_MUTEX_NORMAL` | waits forever | not checked |
+| `PTHREAD_MUTEX_ERRORCHECK` | `EDEADLK` | `EPERM` |
+| `PTHREAD_MUTEX_RECURSIVE` | counts | `EPERM` |
 
-Named semaphores are backed by a kernel object in the semaphore namespace (process-shared). They are accessible by name from any process in the same IPC namespace.
+A **robust** mutex is on a list while a thread has it, and the kernel knows the list (`set_robust_list`). If the thread or its whole process ends, the next one that locks it gets `EOWNERDEAD`. It repairs what the mutex protects and calls `pthread_mutex_consistent`; otherwise the mutex is `ENOTRECOVERABLE` from then on.
 
-### Unnamed (Process-Shared) Semaphores
+## Condition Variables
 
-```c
-sem_t *sem = mmap(NULL, sizeof(sem_t), PROT_READ | PROT_WRITE,
-                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-sem_init(sem, /*pshared=*/1, initial_value);
-// share sem_t pointer via shared memory or fork
-sem_wait(sem);
-sem_post(sem);
-sem_destroy(sem);
-```
+A number goes up with each signal. A thread that waits reads it while it has the mutex, unlocks the mutex, and sleeps only if the number is still the same. So no signal is lost in between. Threads can wake without a signal, as POSIX allows: check the condition in a loop.
 
-Placed in a shared memory region (or inherited via `fork`). The `sem_t` struct contains the count and a futex word (see below) — no separate kernel object.
+## Read-Write Locks
 
-### Kernel Implementation
+Many threads can have one for reading, or one thread for writing. Readers do not wait for a writer that waits, since they may have the lock already. So a steady flow of readers can keep a writer waiting.
 
-`sem_wait` slow path:
+## Semaphores
 
-1. Decrement `sem->count` atomically (CAS).
-2. If the result ≥ 0: return immediately (fast path — no syscall).
-3. If result < 0: call `sys_futex(FUTEX_WAIT, &sem->futex_word, ...)` to block.
+A `sem_t` has its value and the number of threads that wait in one word of 64 bits. `sem_post` changes it in one step and then knows whether to wake somebody, so the semaphore may be destroyed as soon as somebody else got past `sem_wait`. `sem_post` can be used in a signal handler.
 
-`sem_post` slow path:
+Semaphores with a name (`sem_open`) do not exist yet.
 
-1. Increment `sem->count` atomically.
-2. If there were waiters (`count` was negative before increment): call `sys_futex(FUTEX_WAKE, ...)` to wake one waiter.
+## Barriers and Spinlocks
 
-## Futex (Fast Userspace Mutex)
+`pthread_barrier_wait` returns when as many threads as the barrier was made for have called it, and returns `PTHREAD_BARRIER_SERIAL_THREAD` in one of them.
 
-The futex syscall is the primitive underlying all higher-level synchronization in libc (pthread_mutex, sem_t, pthread_cond_t).
-
-The operations, with time limits, and the table of the kernel are described in [ipc-syscalls.md](../syscalls/ipc-syscalls.md#sys_futex-operations).
-
-### pthread_mutex Implementation
-
-A `pthread_mutex_t` contains one `uint32_t` futex word (the lock state):
-
-- `0`: unlocked.
-- `1`: locked, no waiters.
-- `2`: locked, waiters present.
-
-```c
-void pthread_mutex_lock(pthread_mutex_t *m) {
-    if (atomic_cas(&m->state, 0, 1) == 0) return;  // fast path: no syscall
-    while (atomic_xchg(&m->state, 2) != 0)
-        sys_futex(&m->state, FUTEX_WAIT, 2, NULL, NULL, 0);
-}
-void pthread_mutex_unlock(pthread_mutex_t *m) {
-    if (atomic_fetch_sub(&m->state, 1) != 1) {     // had waiters
-        m->state = 0;
-        sys_futex(&m->state, FUTEX_WAKE, 1, NULL, NULL, 0);
-    }
-}
-```
-
-Uncontended acquire/release: ~2 ns (CAS only, no syscall).
+A `pthread_spinlock_t` does not sleep in the kernel. Use it only for a few instructions.
 
 ## Related Documents
 

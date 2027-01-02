@@ -23,17 +23,6 @@ Needed for bigger software, but a lot works without it.
 
 ### Processes and threads
 
-- [ ] **Threads**
-  - [x] Private TLS, create and join, mutexes, condition variables
-  - [ ] Detached threads
-  - [ ] Cancellation
-  - [x] Timeouts, requeueing and robust lists of futexes in the kernel
-  - [ ] Robust, recursive and error-checking mutexes
-  - [ ] `pthread_cond_timedwait` and `pthread_mutex_timedlock`
-  - [ ] `pthread_once`, thread-specific keys
-  - [ ] Read-write locks, spinlocks, barriers, semaphores
-  - [ ] `pthread_setname_np`
-
 - [ ] **System calls for processes**
   - [x] `prctl`, and those for users and groups
   - [ ] `setfsuid`, `setfsgid`
@@ -116,6 +105,7 @@ Needed for bigger software, but a lot works without it.
     - [ ] Semaphores
     - [ ] Shared memory
   - [ ] POSIX message queues
+  - [ ] Semaphores with a name: `sem_open`
   - [ ] `splice`, `vmsplice`
 
 ### Files

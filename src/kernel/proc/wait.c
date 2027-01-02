@@ -26,14 +26,11 @@ struct wait_event {
     bool consumed;          /* the event will not be reported again */
 };
 
-/* A thread can be waited for by its id, as pthread_join() does. Otherwise it is
- * not a child of its own process; it is one of init, which inherits it when its
- * process ends. */
-static bool wait_selects(const struct wait_selector *sel,
-                         const struct task *me, const struct task *child)
+/* Threads are on the list of children too, but are not children of their process. */
+static bool wait_selects(const struct wait_selector *sel, const struct task *child)
 {
-    if (child->pid != child->tgid && child->tgid == me->tgid)
-        return sel->idtype == P_PID && (s64)child->pid == sel->id;
+    if (child->pid != child->tgid)
+        return false;
     switch (sel->idtype) {
     case P_PID:  return (s64)child->pid == sel->id;
     case P_PGID: return (s64)child->pgid == sel->id;
@@ -45,18 +42,16 @@ static bool wait_selects(const struct wait_selector *sel,
  * on until its last thread has exited. */
 static bool wait_child_ended(const struct task *c)
 {
-    return c->state == TASK_ZOMBIE &&
-           (c->pid != c->tgid || c->process->live == 0);
+    return c->state == TASK_ZOMBIE && c->process->live == 0;
 }
 
 /* The event `c` has to report, or 0. Called with task_all_lock held. */
 static int wait_child_event(const struct task *c, u32 options, int *status)
 {
     const struct sig_process *p = c->process;
-    bool is_process = c->pid == c->tgid;
 
     if (wait_child_ended(c)) {
-        bool whole = is_process && p->group_exit;
+        bool whole = p->group_exit;
         int sig = whole ? p->term_signal : c->term_signal;
 
         if (!(options & WEXITED))
@@ -64,11 +59,11 @@ static int wait_child_event(const struct task *c, u32 options, int *status)
         *status = sig ? sig : ((whole ? p->exit_code : c->exit_code) & 0xff);
         return sig ? CLD_KILLED : CLD_EXITED;
     }
-    if (is_process && p->stop_unreported && (options & WSTOPPED)) {
+    if (p->stop_unreported && (options & WSTOPPED)) {
         *status = p->stop_signal;
         return CLD_STOPPED;
     }
-    if (is_process && p->continue_unreported && (options & WCONTINUED)) {
+    if (p->continue_unreported && (options & WCONTINUED)) {
         *status = SIGCONT;
         return CLD_CONTINUED;
     }
@@ -100,7 +95,7 @@ static long wait_scan(struct task *me, const struct wait_selector *sel,
         list_for_each_entry(c, &parent->children, sibling) {
             int code, status;
 
-            if (!wait_selects(sel, me, c))
+            if (!wait_selects(sel, c))
                 continue;
             if (!wait_child_ended(c) || (options & WEXITED))
                 eligible = true;

@@ -614,9 +614,9 @@ int signal_exit_locked(struct task *t, struct task *unwanted[2])
     struct task *leader;
     int n = 0;
 
-    /* No thread is left to join it, unless it is the main one: that one stands
-     * for the process. */
-    if (t->pid != t->tgid && must_die(t))
+    /* Nobody waits for a thread: pthread_join() looks at the word of set_tid_address().
+     * But the main one stands for the process. */
+    if (t->pid != t->tgid)
         n = disown_locked(t, unwanted);
 
     if (--p->live) {

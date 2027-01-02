@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "thread_impl.h"
 
 extern int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct kernel_sigaction *oact);
 extern int sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oset);
@@ -23,13 +24,26 @@ extern void __restore_rt(void);
 
 static int sig_valid(int sig)
 {
-    return sig >= 1 && sig < NSIG;
+    return sig >= 1 && sig < NSIG && !(1ULL << (sig - 1) & SIGNALS_OWN);
 }
 
 static int sig_bad(void)
 {
     __errno = EINVAL;
     return -1;
+}
+
+/* Also for the signals that programs cannot use. */
+int __sigaction_any(int sig, const struct sigaction *act)
+{
+    struct kernel_sigaction ka = {
+        .sa_handler = (uint64_t)(uintptr_t)act->sa_handler,
+        .sa_flags = act->sa_flags | SA_RESTORER,
+        .sa_restorer = (uint64_t)(uintptr_t)__restore_rt,
+        .sa_mask = act->sa_mask,
+    };
+
+    return sys_rt_sigaction(sig, &ka, NULL);
 }
 
 int sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
@@ -43,7 +57,7 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
         ka.sa_handler = (uint64_t)(uintptr_t)act->sa_handler;
         ka.sa_flags = act->sa_flags | SA_RESTORER;
         ka.sa_restorer = (uint64_t)(uintptr_t)__restore_rt;
-        ka.sa_mask = act->sa_mask;
+        ka.sa_mask = act->sa_mask & ~SIGNALS_OWN;
     }
     rc = sys_rt_sigaction(sig, act ? &ka : NULL, oact ? &old : NULL);
     if (rc < 0)
@@ -58,7 +72,9 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
 
 int sigprocmask(int how, const sigset_t *set, sigset_t *oset)
 {
-    return sys_rt_sigprocmask(how, set, oset);
+    sigset_t mask = set ? *set & ~SIGNALS_OWN : 0;
+
+    return sys_rt_sigprocmask(how, set ? &mask : NULL, oset);
 }
 
 int sigpending(sigset_t *set)
@@ -68,7 +84,9 @@ int sigpending(sigset_t *set)
 
 int sigsuspend(const sigset_t *mask)
 {
-    return sys_rt_sigsuspend(mask);
+    sigset_t own = *mask & ~SIGNALS_OWN;
+
+    return sys_rt_sigsuspend(&own);
 }
 
 int sigtimedwait(const sigset_t *set, siginfo_t *info,
@@ -105,7 +123,7 @@ int sigemptyset(sigset_t *set)
 
 int sigfillset(sigset_t *set)
 {
-    *set = ~(sigset_t)0;
+    *set = ~(sigset_t)SIGNALS_OWN;
     return 0;
 }
 

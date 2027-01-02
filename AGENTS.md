@@ -54,7 +54,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   `filesystem/`. The build installs
   its programs into `filesystem/bin/`; files added there by hand are packed and
   never deleted. Files that are not simply root's are in `tools/permissions.txt`.
-- `src/libc/src/*.c` is collected automatically; public headers are in
+- `src/libc/src/*.c` and the files in its directories, such as `thread/`, are collected automatically; public headers are in
   `src/libc/include/`.
 - `src/userspace/<name>/` - userland programs, packed into the initrd by
   `tools/initrd.py` and installed in `filesystem/bin/`. Each `.c` file under a

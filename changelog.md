@@ -4,7 +4,9 @@
 ## Unreleased
 
 - `futex` has time limits, bit sets and requeueing, and the kernel gives up the locks on the robust list of a thread that ends.
+- Threads are complete: detached ones, cancellation, robust, recursive and error-checking mutexes, time limits, read-write locks, spinlocks, barriers, semaphores, `pthread_once`, keys, names, `pthread_atfork`, and `threads.h` of C11. A stack that is too small ends the program instead of damaging other memory.
 - `/proc/PID/comm` can be written, to give a thread of the same process a name.
+- `wait` no longer reports threads, only processes.
 
 ## 1A
 

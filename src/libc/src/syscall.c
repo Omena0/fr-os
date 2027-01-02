@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
+#include "thread_impl.h"
 
 extern long __syscall0(long number);
 extern long __syscall1(long number, long a1);
@@ -53,55 +54,55 @@ static long check0(long ret)
 
 int sys_write(int fd, const void *buf, size_t count)
 {
-    return (int)check0(__syscall3(SYS_write, fd, (long)buf, (long)count));
+    return (int)check0(__syscall_point(SYS_write, fd, (long)buf, (long)count, 0, 0, 0));
 }
 
 int sys_pread(int fd, void *buf, size_t count, long offset)
 {
-    return (int)check0(__syscall4(SYS_pread, fd, (long)buf, (long)count,
-                                  offset));
+    return (int)check0(__syscall_point(SYS_pread, fd, (long)buf, (long)count,
+                                  offset, 0, 0));
 }
 
 int sys_pwrite(int fd, const void *buf, size_t count, long offset)
 {
-    return (int)check0(__syscall4(SYS_pwrite, fd, (long)buf, (long)count,
-                                  offset));
+    return (int)check0(__syscall_point(SYS_pwrite, fd, (long)buf, (long)count,
+                                  offset, 0, 0));
 }
 
 int sys_read(int fd, void *buf, size_t count)
 {
-    return (int)check0(__syscall3(SYS_read, fd, (long)buf, (long)count));
+    return (int)check0(__syscall_point(SYS_read, fd, (long)buf, (long)count, 0, 0, 0));
 }
 
 int sys_readv(int fd, const struct iovec *iov, int iovcnt)
 {
-    return (int)check0(__syscall3(SYS_readv, fd, (long)iov, iovcnt));
+    return (int)check0(__syscall_point(SYS_readv, fd, (long)iov, iovcnt, 0, 0, 0));
 }
 
 int sys_preadv(int fd, const struct iovec *iov, int iovcnt, long offset)
 {
-    return (int)check0(__syscall4(SYS_preadv, fd, (long)iov, iovcnt, offset));
+    return (int)check0(__syscall_point(SYS_preadv, fd, (long)iov, iovcnt, offset, 0, 0));
 }
 
 int sys_writev(int fd, const struct iovec *iov, int iovcnt)
 {
-    return (int)check0(__syscall3(SYS_writev, fd, (long)iov, iovcnt));
+    return (int)check0(__syscall_point(SYS_writev, fd, (long)iov, iovcnt, 0, 0, 0));
 }
 
 int sys_pwritev(int fd, const struct iovec *iov, int iovcnt, long offset)
 {
-    return (int)check0(__syscall4(SYS_pwritev, fd, (long)iov, iovcnt, offset));
+    return (int)check0(__syscall_point(SYS_pwritev, fd, (long)iov, iovcnt, offset, 0, 0));
 }
 
 int sys_open(const char *path, int flags, mode_t mode)
 {
-    return (int)check0(__syscall3(SYS_open, (long)path, flags, (long)mode));
+    return (int)check0(__syscall_point(SYS_open, (long)path, flags, (long)mode, 0, 0, 0));
 }
 
 int sys_openat(int dirfd, const char *path, int flags, mode_t mode)
 {
-    return (int)check0(__syscall4(SYS_openat, dirfd, (long)path, flags,
-                                  (long)mode));
+    return (int)check0(__syscall_point(SYS_openat, dirfd, (long)path, flags,
+                                  (long)mode, 0, 0));
 }
 
 int sys_close(int fd)
@@ -360,12 +361,12 @@ int sys_ftruncate(int fd, long length)
 
 int sys_fsync(int fd)
 {
-    return (int)check0(__syscall1(SYS_fsync, fd));
+    return (int)check0(__syscall_point(SYS_fsync, fd, 0, 0, 0, 0, 0));
 }
 
 int sys_fdatasync(int fd)
 {
-    return (int)check0(__syscall1(SYS_fdatasync, fd));
+    return (int)check0(__syscall_point(SYS_fdatasync, fd, 0, 0, 0, 0, 0));
 }
 
 void sys_sync(void)
@@ -375,24 +376,24 @@ void sys_sync(void)
 
 int sys_poll(struct pollfd *fds, unsigned long nfds, int timeout)
 {
-    return (int)check0(__syscall3(SYS_poll, (long)fds, (long)nfds, timeout));
+    return (int)check0(__syscall_point(SYS_poll, (long)fds, (long)nfds, timeout, 0, 0, 0));
 }
 
 int sys_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
                struct timeval *timeout)
 {
-    return (int)check0(__syscall5(SYS_select, nfds, (long)readfds,
+    return (int)check0(__syscall_point(SYS_select, nfds, (long)readfds,
                                   (long)writefds, (long)exceptfds,
-                                  (long)timeout));
+                                  (long)timeout, 0));
 }
 
 int sys_ppoll(struct pollfd *fds, unsigned long nfds,
               const struct timespec *timeout, const sigset_t *sigmask,
               size_t sigsetsize)
 {
-    return (int)check0(__syscall5(SYS_ppoll, (long)fds, (long)nfds,
+    return (int)check0(__syscall_point(SYS_ppoll, (long)fds, (long)nfds,
                                   (long)timeout, (long)sigmask,
-                                  (long)sigsetsize));
+                                  (long)sigsetsize, 0));
 }
 
 int sys_epoll_create1(int flags)
@@ -408,14 +409,14 @@ int sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 int sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
                    int timeout)
 {
-    return (int)check0(__syscall4(SYS_epoll_wait, epfd, (long)events,
-                                  maxevents, timeout));
+    return (int)check0(__syscall_point(SYS_epoll_wait, epfd, (long)events,
+                                  maxevents, timeout, 0, 0));
 }
 
 int sys_epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
                     int timeout, const sigset_t *sigmask, size_t sigsetsize)
 {
-    return (int)check0(__syscall6(SYS_epoll_pwait, epfd, (long)events,
+    return (int)check0(__syscall_point(SYS_epoll_pwait, epfd, (long)events,
                                   maxevents, timeout, (long)sigmask,
                                   (long)sigsetsize));
 }
@@ -423,7 +424,7 @@ int sys_epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
 int sys_pselect(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
                 const struct timespec *timeout, const sigset_t *sigmask)
 {
-    return (int)check0(__syscall6(SYS_pselect, nfds, (long)readfds,
+    return (int)check0(__syscall_point(SYS_pselect, nfds, (long)readfds,
                                   (long)writefds, (long)exceptfds,
                                   (long)timeout, (long)sigmask));
 }
@@ -457,15 +458,15 @@ int sys_eventfd2(unsigned int initval, int flags)
 
 int sys_rt_sigsuspend(const sigset_t *mask)
 {
-    return (int)check0(__syscall2(SYS_rt_sigsuspend, (long)mask,
-                                  sizeof(*mask)));
+    return (int)check0(__syscall_point(SYS_rt_sigsuspend, (long)mask,
+                                  sizeof(*mask), 0, 0, 0, 0));
 }
 
 int sys_rt_sigtimedwait(const sigset_t *set, struct siginfo_t *info,
                         const struct timespec *timeout)
 {
-    return (int)check0(__syscall4(SYS_rt_sigtimedwait, (long)set, (long)info,
-                                  (long)timeout, sizeof(*set)));
+    return (int)check0(__syscall_point(SYS_rt_sigtimedwait, (long)set, (long)info,
+                                  (long)timeout, sizeof(*set), 0, 0));
 }
 
 int sys_timerfd_create(clockid_t clock, int flags)
@@ -511,8 +512,8 @@ int sys_getitimer(int which, struct itimerval *value)
 int sys_clock_nanosleep(clockid_t clock, int flags, const struct timespec *req,
                         struct timespec *rem)
 {
-    return (int)__syscall4(SYS_clock_nanosleep, clock, flags, (long)req,
-                           (long)rem);
+    return (int)__syscall_point(SYS_clock_nanosleep, clock, flags, (long)req,
+                                (long)rem, 0, 0);
 }
 
 int sys_timer_create(clockid_t clock, struct sigevent *event, int *id)
@@ -671,7 +672,7 @@ int sys_clock_gettime(clockid_t clk_id, struct timespec *tp)
 
 int sys_nanosleep(const struct timespec *req, struct timespec *rem)
 {
-    return (int)check0(__syscall2(SYS_nanosleep, (long)req, (long)rem));
+    return (int)check0(__syscall_point(SYS_nanosleep, (long)req, (long)rem, 0, 0, 0, 0));
 }
 
 int sys_pipe(int pipefd[2])
@@ -757,14 +758,14 @@ pid_t sys_fork(void)
 
 int sys_waitid(int idtype, unsigned int id, struct siginfo_t *infop, int options)
 {
-    return (int)check0(__syscall4(SYS_waitid, idtype, (long)id, (long)infop,
-                                  options));
+    return (int)check0(__syscall_point(SYS_waitid, idtype, (long)id, (long)infop,
+                                  options, 0, 0));
 }
 
 pid_t sys_wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage)
 {
-    return (pid_t)check0(__syscall4(SYS_wait4, pid, (long)wstatus, options,
-                    (long)rusage));
+    return (pid_t)check0(__syscall_point(SYS_wait4, pid, (long)wstatus, options,
+                    (long)rusage, 0, 0));
 }
 
 uid_t sys_getuid(void)
