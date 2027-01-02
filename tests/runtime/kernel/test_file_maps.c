@@ -426,20 +426,22 @@ static int test_msync_errors(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "map_private", test_map_private, false },
+    { "map_shared", test_map_shared, false },
+    { "map_shared_fork", test_map_shared_fork, false },
+    { "map_end_of_file", test_map_end_of_file, false },
+    { "map_holes", test_map_holes, false },
+    { "map_permissions", test_map_permissions, false },
+    { "map_unlinked", test_map_unlinked, false },
+    { "map_parts", test_map_parts, false },
+    { "map_copy", test_map_copy, false },
+    { "map_futex", test_map_futex, false },
+    { "msync_errors", test_msync_errors, false },
+};
+
 struct test_suite test_file_maps = {
     .name = "File Mappings",
-    .cases = (struct test_case[]) {
-        { "map_private", test_map_private, false },
-        { "map_shared", test_map_shared, false },
-        { "map_shared_fork", test_map_shared_fork, false },
-        { "map_end_of_file", test_map_end_of_file, false },
-        { "map_holes", test_map_holes, false },
-        { "map_permissions", test_map_permissions, false },
-        { "map_unlinked", test_map_unlinked, false },
-        { "map_parts", test_map_parts, false },
-        { "map_copy", test_map_copy, false },
-        { "map_futex", test_map_futex, false },
-        { "msync_errors", test_msync_errors, false },
-    },
-    .num_cases = 11,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

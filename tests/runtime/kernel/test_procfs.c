@@ -359,17 +359,19 @@ static int test_proc_symbols(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "proc_system", test_proc_system, false },
+    { "proc_mounts", test_proc_mounts, false },
+    { "proc_self", test_proc_self, false },
+    { "proc_reading", test_proc_reading, false },
+    { "proc_fd", test_proc_fd, false },
+    { "proc_other", test_proc_other, false },
+    { "proc_threads", test_proc_threads, false },
+    { "proc_symbols", test_proc_symbols, false },
+};
+
 struct test_suite test_procfs = {
     .name = "Process Filesystem",
-    .cases = (struct test_case[]) {
-        { "proc_system", test_proc_system, false },
-        { "proc_mounts", test_proc_mounts, false },
-        { "proc_self", test_proc_self, false },
-        { "proc_reading", test_proc_reading, false },
-        { "proc_fd", test_proc_fd, false },
-        { "proc_other", test_proc_other, false },
-        { "proc_threads", test_proc_threads, false },
-        { "proc_symbols", test_proc_symbols, false },
-    },
-    .num_cases = 8,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

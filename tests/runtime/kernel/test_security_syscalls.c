@@ -88,13 +88,15 @@ static int test_getrandom(void) {
 
 /* ===== Test Suite Registration ===== */
 
+static struct test_case cases[] = {
+    { "arch_prctl_get_fs", test_arch_prctl_get_fs_basic, false },
+    { "arch_prctl_get_gs", test_arch_prctl_get_gs_basic, false },
+    { "arch_prctl_invalid_code", test_arch_prctl_invalid_code, false },
+    { "getrandom", test_getrandom, false },
+};
+
 struct test_suite test_security_syscalls = {
     .name = "Security Syscalls",
-    .cases = (struct test_case[]) {
-        { "arch_prctl_get_fs", test_arch_prctl_get_fs_basic, false },
-        { "arch_prctl_get_gs", test_arch_prctl_get_gs_basic, false },
-        { "arch_prctl_invalid_code", test_arch_prctl_invalid_code, false },
-        { "getrandom", test_getrandom, false },
-    },
-    .num_cases = 4,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

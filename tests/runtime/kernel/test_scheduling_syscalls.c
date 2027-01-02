@@ -139,15 +139,17 @@ static int test_getcpu_invalid_ptr(void) {
 
 /* ===== Test Suite Registration ===== */
 
+static struct test_case cases[] = {
+    { "sched_yield_basic", test_sched_yield_basic, false },
+    { "sched_yield_many_times", test_sched_yield_many_times, false },
+    { "sched_yield_with_fork", test_sched_yield_with_fork, false },
+    { "fork_preserves_callee_saved", test_fork_preserves_callee_saved, false },
+    { "getcpu_basic", test_getcpu_basic, false },
+    { "getcpu_invalid_ptr", test_getcpu_invalid_ptr, false },
+};
+
 struct test_suite test_scheduling_syscalls = {
     .name = "Scheduling Syscalls",
-    .cases = (struct test_case[]) {
-        { "sched_yield_basic", test_sched_yield_basic, false },
-        { "sched_yield_many_times", test_sched_yield_many_times, false },
-        { "sched_yield_with_fork", test_sched_yield_with_fork, false },
-        { "fork_preserves_callee_saved", test_fork_preserves_callee_saved, false },
-        { "getcpu_basic", test_getcpu_basic, false },
-        { "getcpu_invalid_ptr", test_getcpu_invalid_ptr, false },
-    },
-    .num_cases = 6,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

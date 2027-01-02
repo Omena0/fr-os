@@ -43,10 +43,12 @@ static int test_va_copy_string(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "va_copy_string", test_va_copy_string, false },
+};
+
 struct test_suite test_va_debug_suite = {
     .name = "VA Debug",
-    .cases = (struct test_case[]) {
-        { "va_copy_string", test_va_copy_string, false },
-    },
-    .num_cases = 1,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

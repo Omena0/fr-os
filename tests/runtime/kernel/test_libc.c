@@ -215,18 +215,20 @@ static int test_small_things(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "floats", test_floats, false },
+    { "floats_in_threads", test_floats_in_threads, false },
+    { "buffering", test_buffering, false },
+    { "exit_flushes", test_exit_flushes, false },
+    { "streams_on_pipes", test_streams_on_pipes, false },
+    { "wide_characters", test_wide_characters, false },
+    { "streams_in_threads", test_streams_in_threads, false },
+    { "users", test_users, false },
+    { "small_things", test_small_things, false },
+};
+
 struct test_suite test_libc = {
     .name = "C Library",
-    .cases = (struct test_case[]) {
-        { "floats", test_floats, false },
-        { "floats_in_threads", test_floats_in_threads, false },
-        { "buffering", test_buffering, false },
-        { "exit_flushes", test_exit_flushes, false },
-        { "streams_on_pipes", test_streams_on_pipes, false },
-        { "wide_characters", test_wide_characters, false },
-        { "streams_in_threads", test_streams_in_threads, false },
-        { "users", test_users, false },
-        { "small_things", test_small_things, false },
-    },
-    .num_cases = 9,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

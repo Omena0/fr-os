@@ -468,20 +468,22 @@ static int test_concurrent_writers(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "rootfs_directories", test_directories, false },
+    { "rootfs_many_entries", test_many_entries, false },
+    { "rootfs_large_file", test_large_file, false },
+    { "rootfs_maximum_size", test_maximum_size, false },
+    { "rootfs_unlink_while_open", test_unlink_while_open, false },
+    { "rootfs_rename", test_rename, false },
+    { "rootfs_links", test_links, false },
+    { "rootfs_append_and_attributes", test_append_and_attributes, false },
+    { "rootfs_path_edges", test_path_edges, false },
+    { "rootfs_sync", test_sync, false },
+    { "rootfs_concurrent_writers", test_concurrent_writers, false },
+};
+
 struct test_suite test_rootfs = {
     .name = "Root Filesystem",
-    .cases = (struct test_case[]) {
-        { "rootfs_directories", test_directories, false },
-        { "rootfs_many_entries", test_many_entries, false },
-        { "rootfs_large_file", test_large_file, false },
-        { "rootfs_maximum_size", test_maximum_size, false },
-        { "rootfs_unlink_while_open", test_unlink_while_open, false },
-        { "rootfs_rename", test_rename, false },
-        { "rootfs_links", test_links, false },
-        { "rootfs_append_and_attributes", test_append_and_attributes, false },
-        { "rootfs_path_edges", test_path_edges, false },
-        { "rootfs_sync", test_sync, false },
-        { "rootfs_concurrent_writers", test_concurrent_writers, false },
-    },
-    .num_cases = 11,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

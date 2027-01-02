@@ -73,11 +73,13 @@ static int test_threads(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "first_thread", test_first_thread, false },
+    { "threads", test_threads, false },
+};
+
 struct test_suite test_tls = {
     .name = "Thread-Local Storage",
-    .cases = (struct test_case[]) {
-        { "first_thread", test_first_thread, false },
-        { "threads", test_threads, false },
-    },
-    .num_cases = 2,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

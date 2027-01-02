@@ -154,13 +154,15 @@ static int test_names_many(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "names_appear", test_names_appear, false },
+    { "names_move", test_names_move, false },
+    { "names_release", test_names_release, false },
+    { "names_many", test_names_many, false },
+};
+
 struct test_suite test_names = {
     .name = "Names",
-    .cases = (struct test_case[]) {
-        { "names_appear", test_names_appear, false },
-        { "names_move", test_names_move, false },
-        { "names_release", test_names_release, false },
-        { "names_many", test_names_many, false },
-    },
-    .num_cases = 4,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

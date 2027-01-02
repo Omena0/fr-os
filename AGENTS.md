@@ -260,10 +260,8 @@ To add a syscall:
    it in `syscalls.h` there, and enter it in the table in `syscall.c`.
 4. Add the libc `sys_*` stub in `src/libc/src/syscall.c` (it uses `__syscallN`
    and `check0`), then the public API in a libc source and its header.
-5. Add cases to a suite in `tests/runtime/kernel/`. **Update that suite's
-   `.num_cases` to match the table length.** The framework iterates `num_cases`
-   (`tests/runtime/framework/test_framework.c`), so a wrong value silently drops
-   or misreads cases.
+5. Add cases to a suite in `tests/runtime/kernel/`. A new suite also goes in the
+   Makefile and in `tests/runtime/framework/test_runner.c`.
 
 **Return values.** The kernel returns `-errno`. libc's `check0` sets errno and
 returns -1.

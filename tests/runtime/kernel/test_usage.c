@@ -204,18 +204,20 @@ static int test_sysconf(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "sleep_is_free", test_sleep_is_free, false },
+    { "computing_counts", test_computing_counts, false },
+    { "user_and_system", test_user_and_system, false },
+    { "monotonic", test_monotonic, false },
+    { "ended_thread_counts", test_ended_thread_counts, false },
+    { "children", test_children, false },
+    { "faults", test_faults, false },
+    { "errors", test_errors, false },
+    { "sysconf", test_sysconf, false },
+};
+
 struct test_suite test_usage = {
     .name = "Use of Resources",
-    .cases = (struct test_case[]) {
-        { "sleep_is_free", test_sleep_is_free, false },
-        { "computing_counts", test_computing_counts, false },
-        { "user_and_system", test_user_and_system, false },
-        { "monotonic", test_monotonic, false },
-        { "ended_thread_counts", test_ended_thread_counts, false },
-        { "children", test_children, false },
-        { "faults", test_faults, false },
-        { "errors", test_errors, false },
-        { "sysconf", test_sysconf, false },
-    },
-    .num_cases = 9,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };

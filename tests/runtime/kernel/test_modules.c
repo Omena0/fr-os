@@ -165,14 +165,16 @@ static int test_module_files(void)
     return TEST_PASS;
 }
 
+static struct test_case cases[] = {
+    { "module_load", test_module_load, false },
+    { "module_params", test_module_params, false },
+    { "module_needs", test_module_needs, false },
+    { "module_bad_files", test_module_bad_files, false },
+    { "module_files", test_module_files, false },
+};
+
 struct test_suite test_modules = {
     .name = "Kernel Modules",
-    .cases = (struct test_case[]) {
-        { "module_load", test_module_load, false },
-        { "module_params", test_module_params, false },
-        { "module_needs", test_module_needs, false },
-        { "module_bad_files", test_module_bad_files, false },
-        { "module_files", test_module_files, false },
-    },
-    .num_cases = 5,
+    .cases = cases,
+    .num_cases = sizeof(cases) / sizeof(cases[0]),
 };
