@@ -267,6 +267,7 @@ static void show_status(struct textbuf *out, struct task *t, bool thread)
         mm_get_usage(mm, &usage);
         status_size(out, "VmSize:", usage.mapped);
         status_size(out, "VmLck:", usage.locked);
+        status_size(out, "VmHWM:", usage.resident_peak);
         status_size(out, "VmRSS:", usage.resident);
         status_size(out, "RssShmem:", usage.shared);
         status_size(out, "VmData:", usage.data);

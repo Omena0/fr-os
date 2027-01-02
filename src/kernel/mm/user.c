@@ -170,7 +170,7 @@ long mm_fill(struct address_space *mm, virt_addr_t addr, const void *src, size_t
             if (!page)
                 return -ENOMEM;
             frame = page_to_phys(page);
-            if (vmm_map_page(mm->pgd, virt, frame, prot | VM_USER)) {
+            if (mm_map_page(mm, virt, frame, prot | VM_USER)) {
                 page_put(page);
                 return -ENOMEM;
             }

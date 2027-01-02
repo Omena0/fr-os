@@ -33,7 +33,7 @@ Needed for bigger software, but a lot works without it.
   - [x] Clocks and high-resolution timers
   - [ ] CPU time of each thread and process
     - [x] `getrusage`, `times`, and the clocks for it
-    - [ ] The most memory that a process had (`ru_maxrss`)
+    - [x] The most memory that a process had (`ru_maxrss`)
     - [ ] `ITIMER_VIRTUAL`, `ITIMER_PROF`
   - [ ] `SIGEV_THREAD`
   - [ ] Setting the clock: `clock_settime` (for `date -s`), `adjtimex`

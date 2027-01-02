@@ -16,7 +16,7 @@
 struct rusage {
     struct timeval ru_utime;    /* in the program */
     struct timeval ru_stime;    /* in the kernel */
-    int64_t ru_maxrss;          /* not counted */
+    int64_t ru_maxrss;          /* the most memory at a time, in KiB. Of children, the largest */
     int64_t ru_ixrss, ru_idrss, ru_isrss;   /* nor on Linux */
     int64_t ru_minflt;          /* page faults */
     int64_t ru_majflt;          /* not told apart from the others */

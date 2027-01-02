@@ -587,16 +587,18 @@ static int unmap_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)
     *pte = 0;
     tlb_flush_entry(walk->pgd, virt);
     page_put(page);
+    walk->count++;
     return 0;
 }
 
-void vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
+u64 vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end)
 {
     struct range_walk walk = {
         .pgd = pgd, .start = start, .end = end, .prune = true, .change = unmap_entry,
     };
 
     change_range(&walk);
+    return walk.count;
 }
 
 static int protect_entry(struct range_walk *walk, uint64_t *pte, virt_addr_t virt)

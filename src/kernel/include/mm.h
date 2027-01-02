@@ -69,6 +69,8 @@ struct address_space {
     struct file *exe;           /* the program, or NULL if it was not in a file */
     virt_addr_t mmap_base;      /* mmap uses addresses from here */
     virt_addr_t mmap_next;      /* and looks for a place from here on first */
+    u64 resident;               /* pages that are mapped, and the most there ever were */
+    u64 resident_peak;
 };
 
 struct address_space *mm_create(void);
@@ -82,12 +84,18 @@ struct address_space *mm_fork(struct address_space *mm);
 struct mm_usage {
     u64 mapped;
     u64 resident;               /* what is in memory */
+    u64 resident_peak;          /* the most that ever was */
     u64 shared;                 /* of that, in shared mappings */
     u64 code;                   /* mapped, and executable */
     u64 locked;
     u64 data;                   /* what RLIMIT_DATA is about */
 };
 void mm_get_usage(struct address_space *mm, struct mm_usage *out);
+
+/* vmm_map_page() and vmm_unmap_range() for a process, which count the pages. The caller holds
+ * mm->lock, if others can use `mm` already. */
+int mm_map_page(struct address_space *mm, virt_addr_t virt, phys_addr_t phys, uint32_t prot);
+void mm_unmap_pages(struct address_space *mm, virt_addr_t start, virt_addr_t end);
 
 /* The area with `addr`, or NULL. The caller holds mm->lock. */
 struct vma *mm_find_vma(struct address_space *mm, virt_addr_t addr);

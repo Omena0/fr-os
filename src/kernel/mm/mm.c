@@ -156,6 +156,22 @@ static void vma_insert(struct address_space *mm, struct vma *v)
         vma_join_next(mm, list_entry(v->list.prev, struct vma, list));
 }
 
+int mm_map_page(struct address_space *mm, virt_addr_t virt, phys_addr_t phys, uint32_t prot)
+{
+    int rc = vmm_map_page(mm->pgd, virt, phys, prot);
+
+    if (rc == 0) {
+        mm->resident++;
+        mm->resident_peak = MAX(mm->resident_peak, mm->resident);
+    }
+    return rc;
+}
+
+void mm_unmap_pages(struct address_space *mm, virt_addr_t start, virt_addr_t end)
+{
+    mm->resident -= vmm_unmap_range(mm->pgd, start, end);
+}
+
 /* Take everything in a range out. The areas go to `gone`, for after the lock. */
 static int range_clear(struct address_space *mm, virt_addr_t start, virt_addr_t end,
                        struct list_head *gone)
@@ -170,7 +186,7 @@ static int range_clear(struct address_space *mm, virt_addr_t start, virt_addr_t 
         list_del(&v->list);
         list_add_tail(&v->list, gone);
     }
-    vmm_unmap_range(mm->pgd, start, end);
+    mm_unmap_pages(mm, start, end);
     return 0;
 }
 
@@ -353,6 +369,7 @@ struct address_space *mm_fork(struct address_space *from)
         file_get(to->exe);
     to->mmap_base = from->mmap_base;
     to->mmap_next = from->mmap_next;
+    to->resident = to->resident_peak = from->resident;
     spinlock_unlock_irqrestore(&from->lock, flags);
     if (rc < 0) {
         mm_put(to);
@@ -366,14 +383,15 @@ void mm_get_usage(struct address_space *mm, struct mm_usage *out)
     u64 flags = spinlock_irqsave(&mm->lock);
     struct vma *v;
 
-    *out = (struct mm_usage){ 0 };
+    *out = (struct mm_usage){
+        .resident = mm->resident, .resident_peak = mm->resident_peak,
+    };
     list_for_each_entry(v, &mm->vma_list, list) {
         u64 pages = (v->end - v->start) / PAGE_SIZE;
-        u64 resident = vmm_count_range(mm->pgd, v->start, v->end);
 
         out->mapped += pages;
-        out->resident += resident;
-        out->shared += v->flags & VM_SHARED ? resident : 0;
+        if (v->flags & VM_SHARED)
+            out->shared += vmm_count_range(mm->pgd, v->start, v->end);
         out->code += v->prot & VM_EXEC ? pages : 0;
         out->locked += v->flags & VM_LOCKED ? pages : 0;
         out->data += limit_counts(RLIMIT_DATA, v->prot, v->flags) ? pages : 0;
@@ -532,7 +550,7 @@ int mm_discard(struct address_space *mm, virt_addr_t start, virt_addr_t end)
         return -EINVAL;
     flags = spinlock_irqsave(&mm->lock);
     if (range_is_mapped(mm, start, end)) {
-        vmm_unmap_range(mm->pgd, start, end);
+        mm_unmap_pages(mm, start, end);
         rc = 0;
     }
     spinlock_unlock_irqrestore(&mm->lock, flags);

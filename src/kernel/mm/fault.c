@@ -47,7 +47,7 @@ static long map_zero_page(struct address_space *mm, const struct vma *v, virt_ad
 
     if (!page)
         return -ENOMEM;
-    if (vmm_map_page(mm->pgd, virt, page_to_phys(page), v->prot) == 0)
+    if (mm_map_page(mm, virt, page_to_phys(page), v->prot) == 0)
         return 0;
     page_put(page);
     return -ENOMEM;

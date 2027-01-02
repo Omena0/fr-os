@@ -11,6 +11,7 @@
 
 #include <types.h>
 
+struct address_space;
 struct sig_process;
 struct task;
 
@@ -19,6 +20,7 @@ struct usage {
     u64 faults;                 /* page faults that were resolved */
     u64 voluntary;              /* times it gave up the CPU to wait */
     u64 involuntary;            /* times it had to let others run */
+    u64 memory_peak;            /* the most pages that it had at a time */
 };
 
 /* In struct task. */
@@ -38,6 +40,9 @@ void usage_switch(struct task *prev, struct task *next, bool waits);
 /* Hand over what the current task has used until now. Interrupts are off. */
 void usage_hand_over(struct task *t);
 void usage_fault(struct task *t);
+
+/* Remember the peak of `mm`, before the process of `t` stops using it. NULL is allowed. */
+void usage_note_memory(struct task *t, const struct address_space *mm);
 
 /* What a process or a thread has used so far, and the children that a process waited for. */
 struct usage usage_of_process(const struct sig_process *p);

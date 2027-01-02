@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -173,6 +174,47 @@ static int test_faults(void)
     return TEST_PASS;
 }
 
+/* Use this much more memory, and give it back. */
+static int touch(size_t size)
+{
+    char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (p == MAP_FAILED)
+        return -1;
+    for (size_t i = 0; i < size; i += 4096)
+        p[i] = 1;
+    return munmap(p, size);
+}
+
+static int test_memory_peak(void)
+{
+    const long kib = 8192;
+    struct rusage before, after, child;
+    int status;
+    pid_t pid;
+
+    getrusage(RUSAGE_SELF, &before);
+    TEST_ASSERT(before.ru_maxrss > 0, "a process has memory");
+    TEST_ASSERT_EQ(touch(kib * 1024), 0, "use some");
+    getrusage(RUSAGE_SELF, &after);
+    TEST_ASSERT_GE(after.ru_maxrss, kib, "it counts after it was given back");
+    TEST_ASSERT_EQ(touch(kib * 1024), 0, "use the same again");
+    getrusage(RUSAGE_SELF, &before);
+    TEST_ASSERT(before.ru_maxrss < after.ru_maxrss + kib / 2, "a peak is not a sum");
+
+    pid = fork();
+    if (pid == 0)
+        _exit(touch(4 * kib * 1024) != 0);
+    TEST_ASSERT_EQ(wait4(pid, &status, 0, &child), pid, "wait4");
+    TEST_ASSERT_EQ(status, 0, "the child had its memory");
+    TEST_ASSERT_GE(child.ru_maxrss, 4 * kib, "what the child had");
+    getrusage(RUSAGE_CHILDREN, &child);
+    TEST_ASSERT_GE(child.ru_maxrss, 4 * kib, "the largest child");
+    getrusage(RUSAGE_SELF, &after);
+    TEST_ASSERT(after.ru_maxrss < 4 * kib, "which is not the parent");
+    return TEST_PASS;
+}
+
 static int test_errors(void)
 {
     struct rusage usage;
@@ -212,6 +254,7 @@ static struct test_case cases[] = {
     { "ended_thread_counts", test_ended_thread_counts, false },
     { "children", test_children, false },
     { "faults", test_faults, false },
+    { "memory_peak", test_memory_peak, false },
     { "errors", test_errors, false },
     { "sysconf", test_sysconf, false },
 };

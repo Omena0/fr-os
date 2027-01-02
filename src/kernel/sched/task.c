@@ -352,6 +352,7 @@ struct address_space *task_swap_mm(struct task *t, struct address_space *mm)
     struct address_space *old = t->mm;
 
     t->mm = mm;
+    usage_note_memory(t, old);
     spinlock_unlock_irqrestore(&task_all_lock, flags);
     return old;
 }

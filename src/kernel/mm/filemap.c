@@ -67,8 +67,8 @@ static long map_page(struct address_space *mm, virt_addr_t virt, const struct fi
         goto out;
     if (!vmm_lookup_page(mm->pgd, virt, NULL, &pte)) {
         page_get(p->page);
-        if (vmm_map_page(mm->pgd, virt, frame,
-                         write ? v->prot : v->prot & ~VM_WRITE) != 0) {
+        if (mm_map_page(mm, virt, frame,
+                        write ? v->prot : v->prot & ~VM_WRITE) != 0) {
             page_put(p->page);
             rc = -ENOMEM;
         }
@@ -131,7 +131,7 @@ static void unmap(struct address_space *mm, const struct vma *v, virt_addr_t fro
                   virt_addr_t to)
 {
     (void)v;
-    vmm_unmap_range(mm->pgd, from, to);
+    mm_unmap_pages(mm, from, to);
 }
 
 static void write_protect(struct address_space *mm, const struct vma *v, virt_addr_t from,

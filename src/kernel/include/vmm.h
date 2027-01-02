@@ -177,12 +177,12 @@ phys_addr_t vmm_unmap_page(phys_addr_t pgd, virt_addr_t virt);
  * The pages of a process in a range. Each mapping counts as one user of the page
  * (page_get()). The caller holds the lock of the address space.
  */
-void vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
+u64 vmm_unmap_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);   /* how many */
 void vmm_protect_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end, uint32_t prot);
-/* Map the same pages in `to`. Neither of the two can write to them afterwards, so that the
- * first write is a page fault. -ENOMEM can leave a part done. */
 /* How many pages there are. */
 u64 vmm_count_range(phys_addr_t pgd, virt_addr_t start, virt_addr_t end);
+/* Map the same pages in `to`. Neither of the two can write to them afterwards, so that the
+ * first write is a page fault. -ENOMEM can leave a part done. */
 int vmm_share_range(phys_addr_t to, phys_addr_t from, virt_addr_t start, virt_addr_t end);
 /* The new range has to be empty. On -ENOMEM nothing has moved. */
 int vmm_move_range(phys_addr_t pgd, virt_addr_t from, virt_addr_t to, size_t size);
