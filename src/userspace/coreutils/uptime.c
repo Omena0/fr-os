@@ -3,6 +3,7 @@
  */
 #include "util.h"
 #include <args.h>
+#include <stdlib.h>
 
 static bool since;
 
@@ -12,7 +13,7 @@ static const struct arg_option options[] = {
 };
 
 static const struct arg_program program = {
-    .name = "uptime", .summary = "Print the time, and how long the system has been running.",
+    .name = "uptime", .summary = "Print the time, how long the system has been running, and its load.",
     .options = options, .max = -1, .failure = 1,
 };
 
@@ -22,6 +23,7 @@ int main(int argc, char **argv)
     char text[32];
     struct tm tm;
     long minutes;
+    double load[3];
     time_t when;
 
     args_parse(&program, argc, &argv);
@@ -41,8 +43,11 @@ int main(int argc, char **argv)
     if (minutes >= 24 * 60)
         printf("%ld day%s, ", minutes / (24 * 60), minutes >= 2 * 24 * 60 ? "s" : "");
     if (minutes >= 60)
-        printf("%ld:%02ld\n", minutes / 60 % 24, minutes % 60);
+        printf("%ld:%02ld", minutes / 60 % 24, minutes % 60);
     else
-        printf("%ld min %ld s\n", minutes, (long)up.tv_sec % 60);
+        printf("%ld min %ld s", minutes, (long)up.tv_sec % 60);
+    if (getloadavg(load, 3) == 3)
+        printf(", load average: %.2f, %.2f, %.2f", load[0], load[1], load[2]);
+    putchar('\n');
     return cu_finish("uptime", 0, 1);
 }

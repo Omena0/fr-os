@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <wchar.h>
 #include "edit.h"
 
 #define DEFAULT_COLUMNS 80
@@ -48,12 +49,17 @@ size_t text_width(const char *text, size_t length)
 {
     size_t columns = 0;
 
-    for (size_t i = 0; i < length; i++) {
+    for (size_t i = 0; i < length;) {
         if (text[i] == '\033' && i + 1 < length && text[i + 1] == '[') {
             for (i += 2; i < length && (unsigned char)text[i] < '@'; i++)
                 ;
+            i++;
         } else {
-            columns += !is_tail(text[i]);
+            wchar_t c;
+            int n = mbtowc(&c, text + i, length - i), width = n > 0 ? wcwidth(c) : 1;
+
+            columns += width < 0 ? 1 : (size_t)width;
+            i += n > 0 ? (size_t)n : 1;
         }
     }
     return columns;

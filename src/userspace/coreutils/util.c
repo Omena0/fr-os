@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <wchar.h>
 
 void cu_perror(const char *prog, const char *what)
 {
@@ -41,8 +42,14 @@ int cu_width(const char *s)
 {
     int columns = 0;
 
-    for (; *s; s++)
-        columns += (*s & 0xC0) != 0x80;
+    while (*s) {
+        wchar_t c;
+        int n = mbtowc(&c, s, MB_CUR_MAX), width = n > 0 ? wcwidth(c) : 1;
+
+        /* What is no character, or cannot be seen, is shown as one. */
+        columns += width < 0 ? 1 : width;
+        s += n > 0 ? n : 1;
+    }
     return columns;
 }
 
