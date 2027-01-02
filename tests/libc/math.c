@@ -97,8 +97,8 @@ static void two_arguments(double x, double y)
     same(#name, x, y, fr_##name(x, y), name##l(x, y));       \
     same_float(#name, f, g, fr_##name##f(f, g), name##l(f, g));
     TWO(COMPARE)
-    /* C does not say which of 0 and -0 is larger. */
-    if (x != 0 || y != 0) {
+    /* C does not say which of 0 and -0 is larger. A small double is 0 as a float. */
+    if (f != 0 || g != 0) {
         CHOICE(COMPARE)
     }
 #undef COMPARE
