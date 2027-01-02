@@ -66,7 +66,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
   it. To try a program without a reboot, copy it there and run `/host/prog`. With
   `FS_BUS=9p ./run.sh` the whole root is the directory `filesystem/`. See
   `docs/src/filesystem/host-share.md`.
-- `ports/` - recipes for programs from elsewhere (dash, lua), which `tools/port.py build NAME`
+- `ports/` - recipes for programs from elsewhere (bash, dash, lua), which `tools/port.py build NAME`
   downloads, compiles with `tools/fr-cc` and installs in `filesystem/`. See
   `docs/src/userspace/ports.md`.
 - `tests/runtime/framework/` - in-OS test framework. Suites are in

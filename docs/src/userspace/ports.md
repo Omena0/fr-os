@@ -11,6 +11,7 @@ make                            # packs them into the root filesystem
 
 | Port | What it is |
 |---|---|
+| `bash` | The shell of GNU 5.2, with readline, job control and process substitution. Without `/dev/tcp`, as there is no network |
 | `dash` | The Debian Almquist shell. It can be the shell of a user in `/etc/passwd` |
 | `lua` | The Lua language. It passes its own test suite |
 

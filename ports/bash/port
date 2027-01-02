@@ -1,0 +1,4 @@
+version = 5.2.37
+about = the shell of GNU, with readline
+url = https://ftp.gnu.org/gnu/bash/bash-$version.tar.gz
+sha256 = 9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff

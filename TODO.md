@@ -11,7 +11,7 @@ In this order, except that the programs can be improved at any time.
 - [ ] **A shell from elsewhere**
   - [x] Build programs from outside the tree with Fr Libc
   - [x] `dash`, and Lua, which passes its own tests
-  - [ ] `bash`
+  - [x] `bash`, with readline
   - [ ] A test that builds the ports and runs them
   - [ ] `zsh`, later
     - [x] Wide characters and locales in the libc

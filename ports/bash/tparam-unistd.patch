@@ -1,0 +1,13 @@
+write() is declared in unistd.h, and compilers no longer guess.
+
+--- a/lib/termcap/tparam.c
++++ b/lib/termcap/tparam.c
+@@ -30,6 +30,8 @@
+ extern char *realloc ();
+ #endif
+ 
++#include <unistd.h>
++
+ #if defined (HAVE_STRING_H)
+ #include <string.h>
+ #endif
