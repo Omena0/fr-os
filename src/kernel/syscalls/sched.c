@@ -33,7 +33,8 @@ long sc_futex(struct syscall_regs *r)
 
     if (raw_op & ~(0x7fULL | FUTEX_PRIVATE_FLAG))
         return -ENOSYS;
-    if (arg3(r))
+    /* There are no timeouts yet. For other operations the argument means nothing. */
+    if (op == FUTEX_WAIT && arg3(r))
         return -ENOSYS;
     if (op == FUTEX_WAIT)
         return futex_wait_user(arg0(r), (u32)arg2(r));

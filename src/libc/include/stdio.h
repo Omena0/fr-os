@@ -145,6 +145,27 @@ extern int vsscanf(const char *str, const char *format, va_list ap);
 
 extern void perror(const char *s);
 
+/* A thread can have a stream for itself, for more than one call. The functions above do it on
+ * their own, and the last ones here are only for a stream that was locked. */
+extern void flockfile(FILE *stream);
+extern int ftrylockfile(FILE *stream);          /* 0 if it has it now */
+extern void funlockfile(FILE *stream);
+
+#define getc_unlocked(stream)     fgetc(stream)
+#define getchar_unlocked()        fgetc(stdin)
+#define putc_unlocked(c, stream)  fputc(c, stream)
+#define putchar_unlocked(c)       fputc(c, stdout)
+#define fgetc_unlocked(stream)    fgetc(stream)
+#define fputc_unlocked(c, stream) fputc(c, stream)
+#define fgets_unlocked(s, n, stream)        fgets(s, n, stream)
+#define fputs_unlocked(s, stream)           fputs(s, stream)
+#define fread_unlocked(to, size, n, stream) fread(to, size, n, stream)
+#define fwrite_unlocked(from, size, n, stream) fwrite(from, size, n, stream)
+#define fflush_unlocked(stream)   fflush(stream)
+#define feof_unlocked(stream)     feof(stream)
+#define ferror_unlocked(stream)   ferror(stream)
+#define clearerr_unlocked(stream) clearerr(stream)
+
 #ifdef __cplusplus
 }
 #endif

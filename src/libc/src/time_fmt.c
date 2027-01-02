@@ -1,30 +1,15 @@
 /*
- * time_fmt.c — UTC calendar conversion and formatting.
+ * time_fmt.c - between seconds and dates.
  *
  * The kernel gives Unix seconds. This file turns them into broken-down UTC
- * and back, and formats them. There is no timezone database, so localtime()
+ * and back. strftime.c formats them. There is no timezone database, so localtime()
  * is gmtime() and tm_isdst is always 0.
  */
+#include <langinfo.h>
 #include <time.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-
-static const char *const weekday_name[7] = {
-    "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
-};
-static const char *const weekday_long[7] = {
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
-    "Saturday"
-};
-static const char *const month_name[12] = {
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-};
-static const char *const month_long[12] = {
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December"
-};
 
 /* Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant). */
 static int64_t days_from_civil(int y, unsigned m, unsigned d)
@@ -86,6 +71,8 @@ struct tm *gmtime_r(const time_t *t, struct tm *out)
         out->tm_wday += 7;
     out->tm_yday = (int)(days - days_from_civil(year, 1, 1));
     out->tm_isdst = 0;
+    out->tm_gmtoff = 0;
+    out->tm_zone = tzname[0];
     return out;
 }
 
@@ -142,9 +129,9 @@ char *asctime_r(const struct tm *tm, char *buf)
     if (!tm || !buf)
         return NULL;
 
-    snprintf(buf, 26, "%s %s %2d %02d:%02d:%02d %4d\n",
-             weekday_name[tm->tm_wday % 7],
-             month_name[((tm->tm_mon % 12) + 12) % 12],
+    snprintf(buf, 26, "%s %s %2d %02d:%02d:%02d %d\n",
+             nl_langinfo(ABDAY_1 + tm->tm_wday % 7),
+             nl_langinfo(ABMON_1 + (tm->tm_mon % 12 + 12) % 12),
              tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
              tm->tm_year + 1900);
     return buf;
@@ -173,178 +160,17 @@ char *ctime(const time_t *t)
     return ctime_r(t, static_ctime);
 }
 
-struct out {
-    char *s;
-    size_t max;
-    size_t len;
-    int ok;
-};
+/* ------------------------------------------------------------- time zone --- */
 
-static void out_put(struct out *o, const char *s, size_t n)
+char *tzname[2] = { "UTC", "UTC" };
+long timezone;
+int daylight;
+
+void tzset(void)
 {
-    if (!o->ok)
-        return;
-    if (o->len + n >= o->max) {
-        o->ok = 0;
-        return;
-    }
-    memcpy(o->s + o->len, s, n);
-    o->len += n;
 }
 
-static void out_str(struct out *o, const char *s)
+time_t timegm(struct tm *tm)
 {
-    out_put(o, s, strlen(s));
-}
-
-static void out_num(struct out *o, int value, int width, char pad)
-{
-    char tmp[16];
-    int n = snprintf(tmp, sizeof(tmp), "%d", value);
-
-    if (n <= 0)
-        return;
-
-    if (n < width) {
-        char padding[16];
-        int count = width - n;
-
-        if (count > (int)sizeof(padding))
-            count = (int)sizeof(padding);
-        memset(padding, pad, (size_t)count);
-        out_put(o, padding, (size_t)count);
-    }
-    out_put(o, tmp, (size_t)n);
-}
-
-size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
-{
-    struct out o = { s, max, 0, 1 };
-
-    if (!s || max == 0 || !format || !tm)
-        return 0;
-
-    for (const char *p = format; *p; p++) {
-        if (*p != '%') {
-            out_put(&o, p, 1);
-            continue;
-        }
-        p++;
-        if (!*p)
-            break;
-
-        int hour12 = tm->tm_hour % 12;
-
-        if (hour12 == 0)
-            hour12 = 12;
-
-        switch (*p) {
-        case '%': out_put(&o, "%", 1); break;
-        case 'a': out_str(&o, weekday_name[tm->tm_wday % 7]); break;
-        case 'A': out_str(&o, weekday_long[tm->tm_wday % 7]); break;
-        case 'b':
-        case 'h': out_str(&o, month_name[((tm->tm_mon % 12) + 12) % 12]); break;
-        case 'B': out_str(&o, month_long[((tm->tm_mon % 12) + 12) % 12]); break;
-        case 'C': out_num(&o, (tm->tm_year + 1900) / 100, 2, '0'); break;
-        case 'c':
-            out_str(&o, weekday_name[tm->tm_wday % 7]);
-            out_put(&o, " ", 1);
-            out_str(&o, month_name[((tm->tm_mon % 12) + 12) % 12]);
-            out_put(&o, " ", 1);
-            out_num(&o, tm->tm_mday, 2, ' ');
-            out_put(&o, " ", 1);
-            out_num(&o, tm->tm_hour, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_min, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_sec, 2, '0');
-            out_put(&o, " ", 1);
-            out_num(&o, tm->tm_year + 1900, 4, '0');
-            break;
-        case 'd': out_num(&o, tm->tm_mday, 2, '0'); break;
-        case 'e': out_num(&o, tm->tm_mday, 2, ' '); break;
-        case 'D':
-            out_num(&o, tm->tm_mon + 1, 2, '0');
-            out_put(&o, "/", 1);
-            out_num(&o, tm->tm_mday, 2, '0');
-            out_put(&o, "/", 1);
-            out_num(&o, (tm->tm_year + 1900) % 100, 2, '0');
-            break;
-        case 'F':
-            out_num(&o, tm->tm_year + 1900, 4, '0');
-            out_put(&o, "-", 1);
-            out_num(&o, tm->tm_mon + 1, 2, '0');
-            out_put(&o, "-", 1);
-            out_num(&o, tm->tm_mday, 2, '0');
-            break;
-        case 'H': out_num(&o, tm->tm_hour, 2, '0'); break;
-        case 'I': out_num(&o, hour12, 2, '0'); break;
-        case 'j': out_num(&o, tm->tm_yday + 1, 3, '0'); break;
-        case 'm': out_num(&o, tm->tm_mon + 1, 2, '0'); break;
-        case 'M': out_num(&o, tm->tm_min, 2, '0'); break;
-        case 'n': out_put(&o, "\n", 1); break;
-        case 'p': out_str(&o, tm->tm_hour < 12 ? "AM" : "PM"); break;
-        case 'r':
-            out_num(&o, hour12, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_min, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_sec, 2, '0');
-            out_put(&o, " ", 1);
-            out_str(&o, tm->tm_hour < 12 ? "AM" : "PM");
-            break;
-        case 'R':
-            out_num(&o, tm->tm_hour, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_min, 2, '0');
-            break;
-        case 'S': out_num(&o, tm->tm_sec, 2, '0'); break;
-        case 's': {
-            struct tm copy = *tm;       /* mktime() changes it */
-            char seconds[24];
-
-            snprintf(seconds, sizeof(seconds), "%lld", (long long)mktime(&copy));
-            out_str(&o, seconds);
-            break;
-        }
-        case 't': out_put(&o, "\t", 1); break;
-        case 'T':
-            out_num(&o, tm->tm_hour, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_min, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_sec, 2, '0');
-            break;
-        case 'u': out_num(&o, tm->tm_wday == 0 ? 7 : tm->tm_wday, 1, '0'); break;
-        case 'w': out_num(&o, tm->tm_wday % 7, 1, '0'); break;
-        case 'x':
-            out_num(&o, tm->tm_mon + 1, 2, '0');
-            out_put(&o, "/", 1);
-            out_num(&o, tm->tm_mday, 2, '0');
-            out_put(&o, "/", 1);
-            out_num(&o, (tm->tm_year + 1900) % 100, 2, '0');
-            break;
-        case 'X':
-            out_num(&o, tm->tm_hour, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_min, 2, '0');
-            out_put(&o, ":", 1);
-            out_num(&o, tm->tm_sec, 2, '0');
-            break;
-        case 'y': out_num(&o, (tm->tm_year + 1900) % 100, 2, '0'); break;
-        case 'Y': out_num(&o, tm->tm_year + 1900, 4, '0'); break;
-        case 'z': out_str(&o, "+0000"); break;
-        case 'Z': out_str(&o, "UTC"); break;
-        default:
-            /* Unknown conversion: emit it literally, as several libcs do. */
-            out_put(&o, "%", 1);
-            out_put(&o, p, 1);
-            break;
-        }
-    }
-
-    if (!o.ok)
-        return 0;
-    s[o.len] = '\0';
-    return o.len;
+    return mktime(tm);
 }

@@ -32,7 +32,6 @@ struct sigaction {
         void (*sa_sigaction)(int, struct siginfo_t *, void *); /* SA_SIGINFO */
     };
     unsigned long sa_flags;
-    void (*sa_restorer)(void);
     sigset_t sa_mask;
 };
 

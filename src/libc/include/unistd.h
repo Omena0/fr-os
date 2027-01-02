@@ -84,10 +84,18 @@ extern int    pause(void);
 
 extern long   getauxval(long type);
 extern int    getpagesize(void);
+extern int    getdtablesize(void);
+extern int    gethostname(char *name, size_t size);
+extern char  *getlogin(void);           /* who uses this terminal, or NULL */
+extern int    getlogin_r(char *name, size_t size);
+extern void   swab(const void *from, void *to, ssize_t n);  /* each two bytes the other way */
+extern int    brk(void *end);
+extern void  *sbrk(intptr_t by);
 extern pid_t  getpid(void);
 extern pid_t  getpgrp(void);
 extern pid_t  getpgid(pid_t pid);
 extern int    setpgid(pid_t pid, pid_t pgid);
+extern int    setpgrp(void);             /* a group of its own */
 extern pid_t  setsid(void);
 extern pid_t  getsid(pid_t pid);
 extern pid_t  getppid(void);

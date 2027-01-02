@@ -21,6 +21,15 @@
 
 extern __thread int fr___errno;
 
+/* There is only one thread, and so nothing that needs the locks of Fr Libc (lock.c). */
+bool __threads_exist;
+void __lock_take(void *lock);
+void __lock_drop(void *lock);
+bool __lock_try(void *lock);
+void __lock_take(void *lock) { (void)lock; abort(); }
+void __lock_drop(void *lock) { (void)lock; abort(); }
+bool __lock_try(void *lock)  { (void)lock; abort(); }
+
 #define COUNT(array) (sizeof(array) / sizeof(*(array)))
 #define PICK(array)  ((array)[random_below(COUNT(array))])
 

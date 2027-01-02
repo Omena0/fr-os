@@ -9,6 +9,7 @@
 
 ssize_t getdelim(char **line, size_t *size, int delimiter, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
     size_t used = 0;
     bool done = false;
 

@@ -10,11 +10,14 @@
 #define ONE(X) X(acos) X(asin) X(atan) X(cos) X(sin) X(tan) X(acosh) X(asinh) X(atanh) X(cosh)   \
     X(sinh) X(tanh) X(exp) X(exp2) X(expm1) X(log) X(log10) X(log1p) X(log2) X(logb) X(cbrt)     \
     X(sqrt) X(ceil) X(floor) X(nearbyint) X(rint) X(round) X(trunc)
-#define TWO(X) X(atan2) X(copysign) X(fdim) X(fmax) X(fmin) X(fmod) X(hypot) X(pow) X(remainder)
+#define TWO(X) X(atan2) X(copysign) X(fdim) X(fmod) X(hypot) X(pow) X(remainder)
+
+#define CHOICE(X) X(fmax) X(fmin)
 
 #define DECLARE(name) FR(name); FR(name##f); FR(name##l);
 ONE(DECLARE)
 TWO(DECLARE)
+CHOICE(DECLARE)
 FR(fma);
 FR(frexp);
 FR(ilogb);
@@ -94,6 +97,10 @@ static void two_arguments(double x, double y)
     same(#name, x, y, fr_##name(x, y), name##l(x, y));       \
     same_float(#name, f, g, fr_##name##f(f, g), name##l(f, g));
     TWO(COMPARE)
+    /* C does not say which of 0 and -0 is larger. */
+    if (x != 0 || y != 0) {
+        CHOICE(COMPARE)
+    }
 #undef COMPARE
 }
 

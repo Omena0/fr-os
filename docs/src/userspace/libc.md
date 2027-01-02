@@ -2,7 +2,7 @@
 
 Fr Libc is what programs in C are written against: the functions of C17 and POSIX, and some of glibc that other programs use. It is linked into each program (`build/libc.a`), since there are [no shared libraries](dynamic-linker.md) yet. The sources are in `src/libc/src/`, and the headers in `src/libc/include/`.
 
-Programs from elsewhere are compiled with it by `tools/fr-cc`, which is `gcc` with these headers and this library.
+Programs from elsewhere are compiled with it by `tools/fr-cc`, which is `gcc` with these headers and this library. See [Ports](ports.md).
 
 ## What There Is
 
@@ -13,7 +13,7 @@ Programs from elsewhere are compiled with it by `tools/fr-cc`, which is `gcc` wi
 | `string.h`, `strings.h`, `ctype.h` | With `memmem`, `strcasestr`, `stpcpy`, `strverscmp` and the like |
 | `math.h` | For `float`, `double` and `long double` |
 | `wchar.h`, `wctype.h`, `locale.h`, `langinfo.h` | See [Locale](locale.md) |
-| `time.h`, `sys/time.h`, `sys/times.h` | Clocks, timers, `strftime`. The time zone is UTC |
+| `time.h`, `sys/time.h`, `sys/times.h` | Clocks, timers, `strftime`, `strptime`. The time zone is UTC |
 | `signal.h`, `setjmp.h` | |
 | `unistd.h`, `fcntl.h`, `dirent.h`, `glob.h`, `fnmatch.h`, `ftw.h` | Files and processes |
 | `regex.h` | Basic and extended regular expressions |
@@ -35,7 +35,7 @@ A stream has one buffer, for reading or for writing. Output stays in it until it
 
 `exit` and the end of `main` write what is left, and `_exit` does not. A program that ends its child with `exit` after a `fork` therefore writes twice what was in the buffer before.
 
-Streams have no locks: two threads must not use the same one at the same time.
+Each function has the stream for itself while it runs, also when other threads use it, and `flockfile` keeps it for longer. The locks are only taken once there was a second thread.
 
 ## Floating-Point Numbers
 

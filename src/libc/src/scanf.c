@@ -246,6 +246,7 @@ static bool take_text(struct scan *s, struct token *t, char conversion, const bo
 
 int vfscanf(FILE *stream, const char *format, va_list ap)
 {
+    WITH_LOCK(&stream->lock);
     struct scan s = { .from = stream };
     int stored = 0;
 

@@ -89,11 +89,16 @@ int fflush(FILE *stream)
 
     if (!stream) {
         int rc = fflush(stdout) | fflush(stderr);
+        WITH_LOCK(&__stdio_list_lock);
 
         for (FILE *f = __stdio_open_files; f; f = f->next)
-            rc |= fflush(f);
+            /* One that somebody reads from may be locked for long. */
+            if (__atomic_load_n(&f->wpos, __ATOMIC_RELAXED))
+                rc |= fflush(f);
         return rc;
     }
+    WITH_LOCK(&stream->lock);
+
     /* What cannot be written is dropped, or each later call would fail because of it. */
     n = stream->wpos;
     stream->wpos = 0;
@@ -149,6 +154,7 @@ static bool put(FILE *stream, const void *data, size_t n)
 
 size_t fwrite(const void *data, size_t size, size_t count, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
     size_t total;
 
     if (__builtin_mul_overflow(size, count, &total)) {
@@ -160,6 +166,7 @@ size_t fwrite(const void *data, size_t size, size_t count, FILE *stream)
 
 int fputc(int c, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
     unsigned char byte = (unsigned char)c;
 
     /* Nearly all of them only go to the buffer. */
@@ -182,11 +189,15 @@ int putchar(int c)
 
 int fputs(const char *s, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
+
     return put(stream, s, strlen(s)) ? 0 : EOF;
 }
 
 int puts(const char *s)
 {
+    WITH_LOCK(&stdout->lock);
+
     return fputs(s, stdout) == EOF || putchar('\n') == EOF ? EOF : 0;
 }
 
@@ -217,6 +228,8 @@ int __stdio_fill(FILE *stream)
 
 int fgetc(FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
+
     if (stream->ungot >= 0) {
         int c = stream->ungot;
 
@@ -239,6 +252,8 @@ int getchar(void)
 /* One byte, which is all that POSIX promises. */
 int ungetc(int c, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
+
     if (c == EOF || stream->ungot >= 0)
         return EOF;
     stream->ungot = (unsigned char)c;
@@ -248,6 +263,7 @@ int ungetc(int c, FILE *stream)
 
 size_t fread(void *data, size_t size, size_t count, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
     unsigned char *to = data;
     size_t total, got = 0;
 
@@ -282,6 +298,7 @@ size_t fread(void *data, size_t size, size_t count, FILE *stream)
 
 char *fgets(char *s, int size, FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
     int n = 0, c = 0;
 
     while (n < size - 1 && c != '\n' && (c = fgetc(stream)) != EOF)
@@ -306,12 +323,16 @@ int feof(FILE *stream)
 
 void clearerr(FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
+
     stream->err = stream->eof = 0;
 }
 
 /* Only before the stream was used, as POSIX says. A buffer of the caller stays theirs. */
 int setvbuf(FILE *stream, char *buf, int mode, size_t size)
 {
+    WITH_LOCK(&stream->lock);
+
     if ((mode != _IOFBF && mode != _IOLBF && mode != _IONBF) || stream->wpos ||
         stream->rpos < stream->rend) {
         errno = EINVAL;
@@ -344,6 +365,7 @@ static void to_stream(void *stream, const char *data, size_t n)
 
 int vfprintf(FILE *stream, const char *format, va_list ap)
 {
+    WITH_LOCK(&stream->lock);
     unsigned char buf[512];
     int error = stream->err;
     bool unbuffered = stream->mode == _IONBF && __stdio_start_writing(stream);
@@ -421,4 +443,21 @@ void perror(const char *s)
         fprintf(stderr, "%s: %s\n", s, strerror(errno));
     else
         fprintf(stderr, "%s\n", strerror(errno));
+}
+
+/* --------------------------------------------------------------- threads --- */
+
+int ftrylockfile(FILE *stream)
+{
+    return __lock_try(&stream->lock) ? 0 : EBUSY;
+}
+
+void flockfile(FILE *stream)
+{
+    __lock_take(&stream->lock);
+}
+
+void funlockfile(FILE *stream)
+{
+    __lock_drop(&stream->lock);
 }

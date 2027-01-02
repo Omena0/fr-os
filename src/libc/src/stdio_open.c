@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 FILE *__stdio_open_files;
+struct lock __stdio_list_lock;
 
 /* "r", "w" or "a", then in any order "b", which means nothing here, "+" for reading and
  * writing, "e" to close it in execve, and "x" to fail if the file exists. */
@@ -61,6 +62,8 @@ FILE *__stdio_new(int fd, int flags)
     stream->mode = _IOFBF;
     stream->buf = (unsigned char *)(stream + 1);
     stream->bufsize = BUFSIZ;
+    WITH_LOCK(&__stdio_list_lock);
+
     stream->next = __stdio_open_files;
     if (stream->next)
         stream->next->previous = stream;
@@ -154,6 +157,8 @@ int fclose(FILE *stream)
         reset(stream, stream->fd, stream->flags);
         return rc;
     }
+    WITH_LOCK(&__stdio_list_lock);
+
     if (stream->next)
         stream->next->previous = stream->previous;
     if (stream->previous)
@@ -179,6 +184,7 @@ static off_t ahead(const FILE *stream)
 
 off_t ftello(FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
     off_t at = __stdio_seek(stream, 0, stream->wpos && (stream->flags & FAPPEND) ? SEEK_END
                                                                               : SEEK_CUR);
 
@@ -187,6 +193,8 @@ off_t ftello(FILE *stream)
 
 int fseeko(FILE *stream, off_t offset, int whence)
 {
+    WITH_LOCK(&stream->lock);
+
     if (fflush(stream))
         return -1;
     if (whence == SEEK_CUR)
@@ -211,6 +219,8 @@ int fseek(FILE *stream, long offset, int whence)
 
 void rewind(FILE *stream)
 {
+    WITH_LOCK(&stream->lock);
+
     fseeko(stream, 0, SEEK_SET);
     stream->err = 0;
 }

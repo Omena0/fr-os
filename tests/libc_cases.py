@@ -15,10 +15,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build", "libc-cases")
-SOURCES = """ctype errno format_float math mktemp multibyte printf scanf stdio stdio_line
-    stdio_memory stdio_open string string_more strtod utf8 wcs wctype wide_stdio""".split()
+SOURCES = """ctype errno format_float locale math mktemp multibyte printf scanf stdio stdio_line
+    stdio_memory stdio_open strftime string string_more strptime strtod time_fmt utf8
+    wcs wctype wide_stdio""".split()
 # What a program does in a round, and so how many of them take about five seconds.
-PROGRAMS = {"numbers": 60000, "math": 60000, "streams": 200000, "text": 200000}
+PROGRAMS = {"numbers": 60000, "math": 60000, "streams": 200000, "text": 200000, "times": 500000}
 
 
 def run(*command):

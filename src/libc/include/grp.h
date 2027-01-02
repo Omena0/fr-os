@@ -16,6 +16,11 @@ struct group {
 struct group *getgrnam(const char *name);
 struct group *getgrgid(gid_t gid);
 
+/* The same with your own memory, as getpwnam_r() in pwd.h. */
+int getgrnam_r(const char *name, struct group *to, char *text, size_t size,
+               struct group **result);
+int getgrgid_r(gid_t gid, struct group *to, char *text, size_t size, struct group **result);
+
 struct group *getgrent(void);   /* one after the other */
 void setgrent(void);
 void endgrent(void);

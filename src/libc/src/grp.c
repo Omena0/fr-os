@@ -5,6 +5,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +13,7 @@
 #define GROUP_FILE "/etc/group"
 
 static FILE *file;
-static char line[4096];
-static char *members[sizeof(line) / 2];     /* a name and a comma take at least 2 */
+static char line[8192];
 static struct group entry;
 
 /* Cut off what is ahead of the next `separator`. Returns what follows, or NULL. */
@@ -25,49 +25,65 @@ static char *cut(char *s, char separator)
     return s;
 }
 
-/* name:password:gid:user,user */
-static struct group *parse(void)
+/* name:password:gid:user,user. The list of users goes behind the text. */
+static bool parse(char *text, size_t size, struct group *to, int *error)
 {
-    char *password, *gid, *users, *end;
-    size_t count = 0;
+    char *password, *gid, *users, *end, **members;
+    size_t length = strcspn(text, "\n"), start, room, count = 0;
 
-    line[strcspn(line, "\n")] = '\0';
-    password = cut(line, ':');
+    text[length] = '\0';
+    password = cut(text, ':');
     gid = password ? cut(password, ':') : NULL;
     users = gid ? cut(gid, ':') : NULL;
-    if (!users || !*line || *line == '#')
-        return NULL;
-    entry = (struct group){ .gr_name = line, .gr_passwd = password, .gr_mem = members };
-    entry.gr_gid = (gid_t)strtoul(gid, &end, 10);
+    if (!users || !*text || *text == '#')
+        return false;
+    *to = (struct group){ .gr_name = text, .gr_passwd = password };
+    to->gr_gid = (gid_t)strtoul(gid, &end, 10);
     if (end == gid || *end)
-        return NULL;
-    while (users && *users) {
+        return false;
+    start = length + 1 + -((uintptr_t)text + length + 1) % sizeof(char *);
+    room = start < size ? (size - start) / sizeof(char *) : 0;
+    members = (char **)(text + start);
+    while (users && *users && count < room) {
         char *next = cut(users, ',');
 
         if (*users)
             members[count++] = users;
         users = next;
     }
+    if (count >= room) {
+        *error = ERANGE;
+        return false;
+    }
     members[count] = NULL;
-    return &entry;
+    to->gr_mem = members;
+    return true;
 }
 
-static struct group *read_entry(FILE *from)
+/* The next one. False at the end, and *error if it does not fit. */
+static bool read_entry(FILE *from, struct group *to, char *text, size_t size, int *error)
 {
-    while (fgets(line, sizeof(line), from)) {
-        struct group *g = parse();
-
-        if (g)
-            return g;
+    while (!*error && fgets(text, (int)size, from)) {
+        if (!strchr(text, '\n') && !feof(from))
+            *error = ERANGE;
+        else if (parse(text, size, to, error))
+            return true;
     }
-    return NULL;
+    return false;
+}
+
+static struct group *next_entry(FILE *from)
+{
+    int error = 0;
+
+    return read_entry(from, &entry, line, sizeof(line), &error) ? &entry : NULL;
 }
 
 struct group *getgrent(void)
 {
     if (!file)
         file = fopen(GROUP_FILE, "re");
-    return file ? read_entry(file) : NULL;
+    return file ? next_entry(file) : NULL;
 }
 
 void endgrent(void)
@@ -82,28 +98,48 @@ void setgrent(void)
     endgrent();
 }
 
-static struct group *find(const char *name, gid_t gid)
+/* Returns an error number. That there is no such group is none. */
+static int find(const char *name, gid_t gid, struct group *to, char *text, size_t size,
+                struct group **result)
 {
     FILE *from = fopen(GROUP_FILE, "re");
-    struct group *g;
+    int error = 0;
 
+    *result = NULL;
     if (!from)
-        return NULL;
-    while ((g = read_entry(from)) != NULL)
-        if (name ? !strcmp(g->gr_name, name) : g->gr_gid == gid)
-            break;
+        return errno;
+    while (!*result && read_entry(from, to, text, size, &error))
+        if (name ? !strcmp(to->gr_name, name) : to->gr_gid == gid)
+            *result = to;
     fclose(from);
-    return g;
+    return error;
+}
+
+int getgrnam_r(const char *name, struct group *to, char *text, size_t size,
+               struct group **result)
+{
+    return find(name, 0, to, text, size, result);
+}
+
+int getgrgid_r(gid_t gid, struct group *to, char *text, size_t size, struct group **result)
+{
+    return find(NULL, gid, to, text, size, result);
 }
 
 struct group *getgrnam(const char *name)
 {
-    return find(name, 0);
+    struct group *g;
+
+    find(name, 0, &entry, line, sizeof(line), &g);
+    return g;
 }
 
 struct group *getgrgid(gid_t gid)
 {
-    return find(NULL, gid);
+    struct group *g;
+
+    find(NULL, gid, &entry, line, sizeof(line), &g);
+    return g;
 }
 
 static bool has_member(const struct group *g, const char *user)
@@ -122,7 +158,7 @@ int getgrouplist(const char *user, gid_t group, gid_t *list, int *count)
 
     if (found++ < room)
         list[0] = group;
-    while (from && (g = read_entry(from)) != NULL)
+    while (from && (g = next_entry(from)) != NULL)
         if (g->gr_gid != group && has_member(g, user) && found++ < room)
             list[found - 1] = g->gr_gid;
     if (from)

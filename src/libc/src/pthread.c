@@ -113,6 +113,8 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     child_tp = (uintptr_t)__tls_place(control->tls_region);
 
     uintptr_t stack_top = (uintptr_t)control->stack + stack_size;
+
+    __threads_exist = true;
     ret = __syscall6(SYS_thread_create, (long)thread_trampoline,
                      (long)control, (long)stack_top, (long)child_tp,
                      (long)&control->tid, (long)&control->tid);

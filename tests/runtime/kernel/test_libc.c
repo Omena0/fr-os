@@ -5,9 +5,11 @@
 
 #include "test_framework.h"
 #include <errno.h>
+#include <grp.h>
 #include <locale.h>
 #include <math.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,6 +134,63 @@ static int test_wide_characters(void)
     return TEST_PASS;
 }
 
+#define WRITERS 4
+#define LINES 2000
+
+static void *write_lines(void *file)
+{
+    for (int i = 0; i < LINES; i++)
+        fprintf(file, "%s %d\n", "a line that nobody else may come into", i % 10);
+    return NULL;
+}
+
+static int test_streams_in_threads(void)
+{
+    FILE *file = fopen(FILE_NAME, "w+");
+    pthread_t threads[WRITERS];
+    char line[80];
+    int count = 0;
+
+    for (int i = 0; i < WRITERS; i++)
+        TEST_ASSERT_EQ(pthread_create(&threads[i], NULL, write_lines, file), 0, "a thread");
+    flockfile(file);
+    fputs("two calls, ", file);
+    usleep(20000);
+    fputs("one line\n", file);
+    funlockfile(file);
+    for (int i = 0; i < WRITERS; i++)
+        pthread_join(threads[i], NULL);
+    rewind(file);
+    while (fgets(line, sizeof(line), file)) {
+        TEST_ASSERT(!strcmp(line, "two calls, one line\n") ||
+                        (strlen(line) == 40 && !strncmp(line, "a line that nobody", 18)),
+                    "every line is whole");
+        count++;
+    }
+    TEST_ASSERT_EQ(count, WRITERS * LINES + 1, "and all are there");
+    fclose(file);
+    unlink(FILE_NAME);
+    return TEST_PASS;
+}
+
+static int test_users(void)
+{
+    struct passwd user, *u;
+    struct group group, *g;
+    char text[1024];
+
+    TEST_ASSERT(getpwnam_r("root", &user, text, sizeof(text), &u) == 0 && u == &user &&
+                    user.pw_uid == 0 && text <= user.pw_dir && user.pw_dir < text + sizeof(text),
+                "a user, with the strings in our memory");
+    TEST_ASSERT(getpwnam_r("nobody at all", &user, text, sizeof(text), &u) == 0 && !u,
+                "no such user is no error");
+    TEST_ASSERT_EQ(getpwuid_r(0, &user, text, 5, &u), ERANGE, "too little memory");
+    TEST_ASSERT(getgrgid_r(0, &group, text, sizeof(text), &g) == 0 && g == &group &&
+                    !strcmp(group.gr_name, "root") && group.gr_mem, "a group");
+    TEST_ASSERT_EQ(getgrnam_r("root", &group, text, 12, &g), ERANGE, "too little for its list");
+    return TEST_PASS;
+}
+
 static int order(const void *a, const void *b, void *descending)
 {
     int x = *(const int *)a, y = *(const int *)b;
@@ -165,7 +224,9 @@ struct test_suite test_libc = {
         { "exit_flushes", test_exit_flushes, false },
         { "streams_on_pipes", test_streams_on_pipes, false },
         { "wide_characters", test_wide_characters, false },
+        { "streams_in_threads", test_streams_in_threads, false },
+        { "users", test_users, false },
         { "small_things", test_small_things, false },
     },
-    .num_cases = 7,
+    .num_cases = 9,
 };

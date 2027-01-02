@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <sys/types.h>
+#include "thread_impl.h"
 
 /* Line by line on a terminal, and else in blocks: decided when it is used first. */
 #define STDIO_UNDECIDED (-1)
@@ -15,6 +16,7 @@
  * __stdio_start_writing() and __stdio_fill() change from one to the other.
  */
 struct _IO_FILE {
+    struct lock lock;           /* each function takes it */
     int fd;                     /* or -1, and then `io` and `cookie` stand for it */
     int flags;                  /* FREAD | FWRITE | FAPPEND */
     int mode;                   /* _IOFBF, _IOLBF, _IONBF or STDIO_UNDECIDED */
@@ -33,8 +35,10 @@ struct _IO_FILE {
     FILE *next, *previous;      /* all but the standard ones */
 };
 
-/* For fflush(NULL), and with it exit(). */
+/* For fflush(NULL), and with it exit(). Who has the lock of the list may take that of a stream,
+ * and not the other way around. */
 extern FILE *__stdio_open_files;
+extern struct lock __stdio_list_lock;
 
 /* A new stream with a buffer, in the list. NULL if there is no memory. */
 FILE *__stdio_new(int fd, int flags);

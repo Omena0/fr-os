@@ -18,6 +18,12 @@ struct passwd {
 struct passwd *getpwnam(const char *name);
 struct passwd *getpwuid(uid_t uid);
 
+/* The same with your own memory: `text` is for the strings. *result is `to`, or NULL. They return
+ * an error number, which is ERANGE if `size` is too small. */
+int getpwnam_r(const char *name, struct passwd *to, char *text, size_t size,
+               struct passwd **result);
+int getpwuid_r(uid_t uid, struct passwd *to, char *text, size_t size, struct passwd **result);
+
 struct passwd *getpwent(void);      /* one after the other */
 void setpwent(void);
 void endpwent(void);

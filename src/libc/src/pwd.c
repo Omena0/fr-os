@@ -1,6 +1,7 @@
 /*
  * pwd.c - reading /etc/passwd.
  */
+#include <errno.h>
 #include <pwd.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -23,15 +24,15 @@ static bool parse_id(const char *text, unsigned *id)
 }
 
 /* name:password:uid:gid:full name:home:shell */
-static struct passwd *parse(void)
+static bool parse(char *s, struct passwd *to)
 {
-    char *fields[FIELDS], *s = line;
+    char *fields[FIELDS];
     unsigned uid, gid;
 
-    line[strcspn(line, "\n")] = '\0';
+    s[strcspn(s, "\n")] = '\0';
     for (int i = 0; i < FIELDS; i++) {
         if (!s)
-            return NULL;
+            return false;
         fields[i] = s;
         s = strchr(s, ':');
         if (s)
@@ -40,31 +41,36 @@ static struct passwd *parse(void)
     /* An id that is no number must not become 0, which is root. */
     if (!*fields[0] || *fields[0] == '#' || !parse_id(fields[2], &uid) ||
         !parse_id(fields[3], &gid))
-        return NULL;
-    entry = (struct passwd){
+        return false;
+    *to = (struct passwd){
         .pw_name = fields[0], .pw_passwd = fields[1],
         .pw_uid = uid, .pw_gid = gid,
         .pw_gecos = fields[4], .pw_dir = fields[5], .pw_shell = fields[6],
     };
-    return &entry;
+    return true;
 }
 
-static struct passwd *read_entry(FILE *from)
+/* The next one, with its text in `text`. False at the end, and *error if it does not fit. */
+static bool read_entry(FILE *from, struct passwd *to, char *text, size_t size, int *error)
 {
-    while (fgets(line, sizeof(line), from)) {
-        struct passwd *p = parse();
-
-        if (p)
-            return p;
+    while (fgets(text, (int)size, from)) {
+        if (!strchr(text, '\n') && !feof(from)) {
+            *error = ERANGE;
+            return false;
+        }
+        if (parse(text, to))
+            return true;
     }
-    return NULL;
+    return false;
 }
 
 struct passwd *getpwent(void)
 {
+    int error;
+
     if (!file)
         file = fopen(PASSWD_FILE, "re");
-    return file ? read_entry(file) : NULL;
+    return file && read_entry(file, &entry, line, sizeof(line), &error) ? &entry : NULL;
 }
 
 void endpwent(void)
@@ -79,26 +85,46 @@ void setpwent(void)
     endpwent();
 }
 
-static struct passwd *find(const char *name, uid_t uid)
+/* Returns an error number. That there is no such user is none. */
+static int find(const char *name, uid_t uid, struct passwd *to, char *text, size_t size,
+                struct passwd **result)
 {
     FILE *from = fopen(PASSWD_FILE, "re");
-    struct passwd *p = NULL;
+    int error = 0;
 
+    *result = NULL;
     if (!from)
-        return NULL;
-    while ((p = read_entry(from)) != NULL)
-        if (name ? !strcmp(p->pw_name, name) : p->pw_uid == uid)
-            break;
+        return errno;
+    while (!*result && read_entry(from, to, text, size, &error))
+        if (name ? !strcmp(to->pw_name, name) : to->pw_uid == uid)
+            *result = to;
     fclose(from);
-    return p;
+    return error;
+}
+
+int getpwnam_r(const char *name, struct passwd *to, char *text, size_t size,
+               struct passwd **result)
+{
+    return find(name, 0, to, text, size, result);
+}
+
+int getpwuid_r(uid_t uid, struct passwd *to, char *text, size_t size, struct passwd **result)
+{
+    return find(NULL, uid, to, text, size, result);
 }
 
 struct passwd *getpwnam(const char *name)
 {
-    return find(name, 0);
+    struct passwd *p;
+
+    find(name, 0, &entry, line, sizeof(line), &p);
+    return p;
 }
 
 struct passwd *getpwuid(uid_t uid)
 {
-    return find(NULL, uid);
+    struct passwd *p;
+
+    find(NULL, uid, &entry, line, sizeof(line), &p);
+    return p;
 }

@@ -29,7 +29,7 @@ extern "C" {
 /* Of clock(). The number is the one that POSIX asks for. */
 #define CLOCKS_PER_SEC 1000000L
 
-#define TIME_UTC 0
+#define TIME_UTC 1
 
 typedef long time_t;
 typedef long clock_t;
@@ -49,6 +49,8 @@ struct tm {
     int tm_wday;    /* 0..6, Sunday = 0 */
     int tm_yday;    /* 0..365 */
     int tm_isdst;   /* always 0: no local time zone */
+    long tm_gmtoff; /* seconds east of UTC. mktime() does not look at it */
+    const char *tm_zone;
 };
 
 /* The CLOCK_* ids and struct itimerspec come from <uapi/syscall.h>. CLOCK_BOOTTIME and
@@ -81,9 +83,20 @@ extern struct tm *gmtime_r(const time_t *t, struct tm *out);
 extern struct tm *localtime(const time_t *t);
 extern struct tm *localtime_r(const time_t *t, struct tm *out);
 extern time_t mktime(struct tm *tm);
+extern time_t timegm(struct tm *tm);
+
+/* They say that it is UTC. */
+extern char *tzname[2];
+extern long timezone;
+extern int daylight;
+extern void tzset(void);
+
 extern double difftime(time_t t1, time_t t0);
 extern size_t strftime(char *s, size_t max, const char *format,
                        const struct tm *tm);
+/* Returns where it stopped in the text, or NULL if that is not as the format says. */
+extern char *strptime(const char *text, const char *format, struct tm *tm);
+extern int timespec_get(struct timespec *to, int base);
 extern char *asctime(const struct tm *tm);
 extern char *asctime_r(const struct tm *tm, char *buf);
 extern char *ctime(const time_t *t);

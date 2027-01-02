@@ -95,6 +95,23 @@ static unsigned long get_random_seed(void)
     return rdtsc();
 }
 
+/*
+ * On Linux the same numbers are other system calls, and a program would do who knows what.
+ * It happens: configure scripts like to run what they have compiled. Only Linux says how many
+ * clock ticks a second has.
+ */
+static void refuse_linux(const unsigned long *auxv)
+{
+    enum { LINUX_AT_CLKTCK = 17, LINUX_WRITE = 1, LINUX_EXIT_GROUP = 231 };
+    static const char message[] = "This is a program for Fr OS, and not for Linux.\n";
+
+    for (; auxv[0] != AT_NULL; auxv += 2)
+        if (auxv[0] == LINUX_AT_CLKTCK) {
+            __syscall3(LINUX_WRITE, 2, (long)message, sizeof(message) - 1);
+            __syscall1(LINUX_EXIT_GROUP, 126);
+        }
+}
+
 static void run_init_array(void)
 {
     void (**ctor)(void);
@@ -152,6 +169,7 @@ __libc_start_c(unsigned long *sp)
         while (*scan)
             scan++;
         __libc_auxv = scan + 1;
+        refuse_linux(__libc_auxv);
     }
 
     environ = __libc_envp;

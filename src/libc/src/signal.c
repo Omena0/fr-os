@@ -40,11 +40,9 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
     if (!sig_valid(sig))
         return sig_bad();
     if (act) {
-        void (*restorer)(void) = act->sa_restorer ? act->sa_restorer : __restore_rt;
-
         ka.sa_handler = (uint64_t)(uintptr_t)act->sa_handler;
         ka.sa_flags = act->sa_flags | SA_RESTORER;
-        ka.sa_restorer = (uint64_t)(uintptr_t)restorer;
+        ka.sa_restorer = (uint64_t)(uintptr_t)__restore_rt;
         ka.sa_mask = act->sa_mask;
     }
     rc = sys_rt_sigaction(sig, act ? &ka : NULL, oact ? &old : NULL);
@@ -53,7 +51,6 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
     if (oact) {
         oact->sa_handler = (sighandler_t)(uintptr_t)old.sa_handler;
         oact->sa_flags = old.sa_flags;
-        oact->sa_restorer = (void (*)(void))(uintptr_t)old.sa_restorer;
         oact->sa_mask = old.sa_mask;
     }
     return 0;
@@ -142,7 +139,6 @@ sighandler_t signal(int sig, sighandler_t handler)
 
     act.sa_handler = handler;
     act.sa_flags = SA_RESTART;
-    act.sa_restorer = NULL;
     sigemptyset(&act.sa_mask);
     if (sigaction(sig, &act, &old) < 0)
         return SIG_ERR;

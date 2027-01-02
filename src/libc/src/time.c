@@ -87,3 +87,8 @@ clock_t clock(void)
         return (clock_t)-1;
     return ts.tv_sec * CLOCKS_PER_SEC + ts.tv_nsec / (1000000000 / CLOCKS_PER_SEC);
 }
+
+int timespec_get(struct timespec *to, int base)
+{
+    return base == TIME_UTC && clock_gettime(CLOCK_REALTIME, to) == 0 ? base : 0;
+}
