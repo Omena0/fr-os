@@ -25,6 +25,7 @@
 #include <percpu.h>
 #include <pmm.h>
 #include <task.h>
+#include <load.h>
 #include <sched.h>
 #include <timer.h>
 #include <process.h>
@@ -1487,6 +1488,8 @@ void sched_tick(void)
     bool need_switch = false;
 
     rq->clock = now;
+    if (this_cpu_id() == 0)
+        load_tick(now);
 
     if (!t) {
         /* No current task: the CPU is between init and sched_start(). */

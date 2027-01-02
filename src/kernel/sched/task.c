@@ -47,6 +47,11 @@ static u32 alloc_pid(void)
     return __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED);
 }
 
+u32 task_last_pid(void)
+{
+    return __atomic_load_n(&next_pid, __ATOMIC_RELAXED) - 1;
+}
+
 /* ------------------------------------------------------------------ alloc --- */
 
 /*

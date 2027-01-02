@@ -7,6 +7,7 @@
 #include <cpu_features.h>
 #include <irq.h>
 #include <ktime.h>
+#include <load.h>
 #include <pagecache.h>
 #include <pmm.h>
 #include <sched.h>
@@ -150,10 +151,28 @@ static void show_cpuinfo(struct textbuf *out)
 
 static int count_running(struct task *t, void *arg)
 {
-    u32 *count = arg;
-
-    count[0] += t->mm && (t->state == TASK_RUNNING || t->state == TASK_RUNNABLE);
+    *(u32 *)arg += t->mm && (t->state == TASK_RUNNING || t->state == TASK_RUNNABLE);
     return 0;
+}
+
+static int count_threads(struct task *t, void *arg)
+{
+    *(u32 *)arg += t->mm != NULL;
+    return 0;
+}
+
+static void show_loadavg(struct textbuf *out)
+{
+    u32 running = 0, threads = 0;
+
+    for (unsigned int i = 0; i < LOAD_AVERAGES; i++) {
+        u32 hundredths = (u32)(((u64)load_average(i) * 100) >> LOAD_SHIFT);
+
+        text_printf(out, "%u.%02u ", hundredths / 100, hundredths % 100);
+    }
+    task_for_each(count_running, &running);
+    task_for_each(count_threads, &threads);
+    text_printf(out, "%u/%u %u\n", running, threads, task_last_pid());
 }
 
 static void show_stat(struct textbuf *out)
@@ -196,6 +215,7 @@ void proc_add_system_files(void)
     } files[] = {
         { "cmdline", show_cmdline }, { "cpuinfo", show_cpuinfo },
         { "filesystems", vfs_show_types }, { "interrupts", irq_show },
+        { "loadavg", show_loadavg },
         { "meminfo", show_meminfo },
         { "stat", show_stat }, { "uptime", show_uptime }, { "version", show_version },
     };

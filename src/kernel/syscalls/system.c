@@ -6,7 +6,9 @@
 #include <kstring.h>
 #include <process.h>
 #include <ktime.h>
+#include <load.h>
 #include <random.h>
+#include <sched.h>
 #include <signals.h>
 #include <syscall.h>
 #include <version.h>
@@ -31,9 +33,16 @@ long sc_uname(struct syscall_regs *r)
     return copy_to_user(arg0(r), &u, sizeof(u)) < 0 ? -EFAULT : 0;
 }
 
+static int count_process(struct task *t, void *arg)
+{
+    *(u32 *)arg += t->mm && t->pid == t->tgid;
+    return 0;
+}
+
 long sc_sysinfo(struct syscall_regs *r)
 {
     struct sysinfo si;
+    u32 processes = 0;
 
     if (!arg0(r))
         return -EFAULT;
@@ -43,7 +52,10 @@ long sc_sysinfo(struct syscall_regs *r)
     si.totalram = (u64)pmm_total_bytes();
     si.freeram = (u64)pmm_free_bytes();
     si.mem_unit = 1;
-    si.procs = 1;
+    task_for_each(count_process, &processes);
+    si.procs = (u16)MIN(processes, 0xffffu);
+    for (unsigned int i = 0; i < LOAD_AVERAGES; i++)
+        si.loads[i] = load_average(i);
 
     return copy_to_user(arg0(r), &si, sizeof(si)) < 0 ? -EFAULT : 0;
 }

@@ -482,6 +482,9 @@ struct address_space *task_get_mm(struct task *t);
 /* Give it other memory, or none, and return what it had, with the reference. */
 struct address_space *task_swap_mm(struct task *t, struct address_space *mm);
 
+/* The newest process or thread ID. */
+u32 task_last_pid(void);
+
 /* Iterate the global task list. The callback must not sleep. */
 void task_for_each(int (*fn)(struct task *, void *), void *arg);
 

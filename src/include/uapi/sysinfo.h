@@ -23,8 +23,8 @@ struct utsname {
 
 /*
  * A practical subset of Linux's struct sysinfo. Memory is reported in bytes
- * with mem_unit = 1; loads and swap are zero because there is no load average
- * and no swap.
+ * with mem_unit = 1, and the loads have 16 bits behind the point. Swap is zero, because there is
+ * none.
  */
 struct sysinfo {
     uint64_t uptime;

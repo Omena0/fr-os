@@ -11,6 +11,7 @@ It is mounted at boot. `mount -t proc proc DIRECTORY` shows it at another place 
 | `cmdline` | The command line of the kernel |
 | `cpuinfo` | Each processor: its name, speed and what it can do (`flags`) |
 | `filesystems` | The kinds of filesystem. `nodev` means that no disk is needed |
+| `loadavg` | How many threads want to run, on average over 1, 5 and 15 minutes; how many do now, of how many there are; and the last process ID |
 | `meminfo` | How the memory is used |
 | `modules` | The [modules](../kernel/module-system.md) in the kernel: size, users, state and address |
 | `mounts` | A link to `self/mounts` |
@@ -37,7 +38,7 @@ It is mounted at boot. `mount -t proc proc DIRECTORY` shows it at another place 
 | `stat`, `statm` | Numbers in one line, see `proc(5)` of Linux |
 | `status` | The same and more for people to read |
 
-What the kernel does not count is 0: page faults, and system time, which is part of the user time.
+What the kernel does not count is 0.
 
 A process without memory of its own, such as a zombie or a thread of the kernel, has an empty `cmdline` and `maps`, and no `exe`.
 

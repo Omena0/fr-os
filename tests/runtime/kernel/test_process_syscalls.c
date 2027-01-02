@@ -1219,6 +1219,7 @@ static int test_sysinfo_basic(void) {
     TEST_ASSERT(si.freeram <= si.totalram, "freeram should not exceed totalram");
     TEST_ASSERT_EQ(si.mem_unit, 1, "mem_unit should be 1 (bytes)");
     TEST_ASSERT(si.procs >= 1, "at least the caller should be counted");
+    TEST_ASSERT(si.loads[0] < 100 << 16, "a load that can be");
     return TEST_PASS;
 }
 
