@@ -19,6 +19,29 @@ int utimes(const char *path, const struct timeval times[2]);
 int setitimer(int which, const struct itimerval *value, struct itimerval *old);
 int getitimer(int which, struct itimerval *value);
 
+#define timerclear(t)       ((t)->tv_sec = (t)->tv_usec = 0)
+#define timerisset(t)       ((t)->tv_sec || (t)->tv_usec)
+#define timercmp(a, b, op)  ((a)->tv_sec == (b)->tv_sec ? (a)->tv_usec op (b)->tv_usec \
+                                                        : (a)->tv_sec op (b)->tv_sec)
+#define timeradd(a, b, sum)                                 \
+    do {                                                    \
+        (sum)->tv_sec = (a)->tv_sec + (b)->tv_sec;          \
+        (sum)->tv_usec = (a)->tv_usec + (b)->tv_usec;       \
+        if ((sum)->tv_usec >= 1000000) {                    \
+            (sum)->tv_sec++;                                \
+            (sum)->tv_usec -= 1000000;                      \
+        }                                                   \
+    } while (0)
+#define timersub(a, b, rest)                                \
+    do {                                                    \
+        (rest)->tv_sec = (a)->tv_sec - (b)->tv_sec;         \
+        (rest)->tv_usec = (a)->tv_usec - (b)->tv_usec;      \
+        if ((rest)->tv_usec < 0) {                          \
+            (rest)->tv_sec--;                               \
+            (rest)->tv_usec += 1000000;                     \
+        }                                                   \
+    } while (0)
+
 #ifdef __cplusplus
 }
 #endif

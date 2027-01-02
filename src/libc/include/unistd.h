@@ -134,19 +134,32 @@ extern int    fchdir(int fd);
 extern char   *getcwd(char *buf, size_t size);
 extern int    truncate(const char *path, off_t length);
 
+/* Limits of the system. Returns -1, and leaves errno alone, for what has none. */
 extern long   sysconf(int name);
+extern long   pathconf(const char *path, int name);
+extern long   fpathconf(int fd, int name);
 
-#define _SC_PAGESIZE            0
-#define _SC_NPROCESSORS_ONLN    1
-#define _SC_NPROCESSORS_CONF    2
-#define _SC_PHYS_PAGES          3
-#define _SC_USER_PROCESSES      4
-#define _SC_PID_MAX             5
-#define _SC_OPEN_MAX            6
-#define _SC_CLK_TCK             7
-#define _SC_HOST_NAME_MAX       8
-#define _SC_LOGIN_NAME_MAX      9
-#define _SC_ARG_MAX             10
+/* A text about the system. Returns the size it needs, or 0. */
+extern size_t confstr(int name, char *buf, size_t size);
+
+enum {
+    _SC_PAGESIZE, _SC_NPROCESSORS_ONLN, _SC_NPROCESSORS_CONF, _SC_PHYS_PAGES, _SC_AVPHYS_PAGES,
+    _SC_CHILD_MAX, _SC_PID_MAX, _SC_OPEN_MAX, _SC_CLK_TCK, _SC_HOST_NAME_MAX,
+    _SC_LOGIN_NAME_MAX, _SC_TTY_NAME_MAX, _SC_ARG_MAX, _SC_NGROUPS_MAX, _SC_LINE_MAX,
+    _SC_IOV_MAX, _SC_SYMLOOP_MAX, _SC_GETPW_R_SIZE_MAX, _SC_GETGR_R_SIZE_MAX, _SC_VERSION,
+    _SC_2_VERSION, _SC_JOB_CONTROL, _SC_SAVED_IDS, _SC_THREADS, _SC_MAPPED_FILES, _SC_FSYNC,
+    _SC_MONOTONIC_CLOCK, _SC_TIMERS, _SC_REALTIME_SIGNALS, _SC_REGEXP, _SC_SHELL,
+    _SC_THREAD_STACK_MIN, _SC_ATEXIT_MAX, _SC_BC_BASE_MAX, _SC_BC_DIM_MAX, _SC_BC_SCALE_MAX,
+    _SC_BC_STRING_MAX, _SC_COLL_WEIGHTS_MAX, _SC_EXPR_NEST_MAX, _SC_RE_DUP_MAX,
+    _SC_PAGE_SIZE = _SC_PAGESIZE,
+};
+
+enum {
+    _PC_LINK_MAX, _PC_MAX_CANON, _PC_MAX_INPUT, _PC_NAME_MAX, _PC_PATH_MAX, _PC_PIPE_BUF,
+    _PC_CHOWN_RESTRICTED, _PC_NO_TRUNC, _PC_VDISABLE, _PC_SYMLINK_MAX,
+};
+
+enum { _CS_PATH = 1 };
 
 extern int getcpu(unsigned *cpu, unsigned *node);
 

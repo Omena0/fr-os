@@ -28,6 +28,10 @@ void ktime_init(void);
 /* Nanoseconds since ktime_init(). */
 u64 ktime_mono_ns(void);
 
+/* A faster clock for measuring. Only the differences mean something. */
+u64 ktime_cycles(void);
+u64 ktime_cycles_to_ns(u64 cycles);
+
 /* Seconds since the Unix epoch, with nanosecond resolution. Falls back to
  * uptime if the RTC could not be read. */
 u64 ktime_realtime_ns(void);

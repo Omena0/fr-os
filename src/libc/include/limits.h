@@ -38,4 +38,27 @@
 #define PIPE_BUF 4096   /* bytes that go into a pipe in one piece */
 #define NGROUPS_MAX 32  /* groups of a process, besides the effective one */
 
+#define ARG_MAX 2097152 /* bytes of arguments and environment */
+#define IOV_MAX 1024    /* parts of readv() and writev() */
+#define SYMLOOP_MAX 40  /* links that lead to other links */
+#define MAX_CANON 4096  /* bytes in a line that is typed */
+#define MAX_INPUT 4096
+#define HOST_NAME_MAX 64
+
+/* What the libc and the programs accept. */
+#define LINE_MAX 2048
+#define LOGIN_NAME_MAX 256
+#define TTY_NAME_MAX 32
+#define RE_DUP_MAX 255
+
+/* That of POSIX, which every system has to have at least. */
+#define _POSIX_ARG_MAX 4096
+#define _POSIX_CHILD_MAX 25
+#define _POSIX_HOST_NAME_MAX 255
+#define _POSIX_LOGIN_NAME_MAX 9
+#define _POSIX_NAME_MAX 14
+#define _POSIX_OPEN_MAX 20
+#define _POSIX_PATH_MAX 256
+#define _POSIX_PIPE_BUF 512
+
 #endif /* LIMITS_H */

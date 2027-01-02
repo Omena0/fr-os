@@ -5,24 +5,31 @@
 #include <args.h>
 #include <errno.h>
 #include <signal.h>
+#include <sys/resource.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 static const struct arg_program program = {
     .name = "time", .operands = "command [argument...]",
-    .summary = "Run a command, and print how long it took.",
+    .summary = "Run a command, and print how long it took, and how much of that on the processor.",
     .command = true, .min = 1, .failure = 125,
 };
 
+static void print(const char *name, long seconds, long microseconds)
+{
+    fprintf(stderr, "%s %ld.%03ld\n", name, seconds, microseconds / 1000);
+}
+
 int main(int argc, char **argv)
 {
-    struct timespec start, end;
-    long milliseconds;
+    struct timeval start, end;
+    struct rusage used;
     int status;
     pid_t pid;
 
     args_parse(&program, argc, &argv);
-    clock_gettime(CLOCK_MONOTONIC, &start);
+    gettimeofday(&start, NULL);
     pid = fork();
     if (pid == 0) {
         execvp(argv[0], argv);
@@ -35,11 +42,12 @@ int main(int argc, char **argv)
     }
     /* ^C is for the command, and the time until then is still of interest. */
     signal(SIGINT, SIG_IGN);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+    while (wait4(pid, &status, 0, &used) < 0 && errno == EINTR)
         ;
-    clock_gettime(CLOCK_MONOTONIC, &end);
-    milliseconds = (long)(end.tv_sec - start.tv_sec) * 1000 +
-                   (long)(end.tv_nsec - start.tv_nsec) / 1000000;
-    fprintf(stderr, "real %ld.%03ld\n", milliseconds / 1000, milliseconds % 1000);
+    gettimeofday(&end, NULL);
+    timersub(&end, &start, &end);
+    print("real", end.tv_sec, end.tv_usec);
+    print("user", used.ru_utime.tv_sec, used.ru_utime.tv_usec);
+    print("sys", used.ru_stime.tv_sec, used.ru_stime.tv_usec);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }

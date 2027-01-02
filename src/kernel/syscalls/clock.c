@@ -14,10 +14,18 @@ long sc_clock_gettime(struct syscall_regs *r)
 {
     struct timespec ts;
     int clock = (int)(s32)arg0(r);
+    struct usage used;
 
-    if (!clock_is_valid(clock))
+    /* These two can be read, but nothing can wait for them. */
+    if (clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID) {
+        used = clock == CLOCK_THREAD_CPUTIME_ID ? usage_of_thread(current_task())
+                                                : usage_of_process(current_task()->process);
+        ts = ns_to_timespec(ktime_cycles_to_ns(used.user + used.system));
+    } else if (clock_is_valid(clock)) {
+        ts = ns_to_timespec(clock_now(clock));
+    } else {
         return -EINVAL;
-    ts = ns_to_timespec(clock_now(clock));
+    }
     return copy_to_user(arg1(r), &ts, sizeof(ts)) < 0 ? -EFAULT : 0;
 }
 

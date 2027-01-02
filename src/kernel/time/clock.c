@@ -176,18 +176,23 @@ void ktime_init(void)
               (unsigned long long)cpu_features.tsc_khz);
 }
 
+u64 ktime_cycles(void)
+{
+    return cpu_features.tsc_khz ? rdtsc_unordered() : sched_now_ns();
+}
+
+u64 ktime_cycles_to_ns(u64 cycles)
+{
+    u64 khz = cpu_features.tsc_khz;
+
+    return khz ? cycles / khz * 1000000ull + cycles % khz * 1000000ull / khz : cycles;
+}
+
 u64 ktime_mono_ns(void)
 {
     u64 khz = cpu_features.tsc_khz;
 
-    if (!khz)
-        return sched_now_ns() - pit_base_ns;
-
-    u64 cycles = rdtsc() - tsc_base;
-    u64 ms = cycles / khz;
-    u64 rem = cycles % khz;
-
-    return ms * 1000000ull + (rem * 1000000ull) / khz;
+    return khz ? ktime_cycles_to_ns(rdtsc() - tsc_base) : sched_now_ns() - pit_base_ns;
 }
 EXPORT_SYMBOL(ktime_mono_ns);
 

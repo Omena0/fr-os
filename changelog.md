@@ -67,6 +67,8 @@
 - Machines with little memory can use all of it. The first 16 MiB were only for old devices, and programs ran out of memory while they were free.
 - Fixed a crash that was possible when one task freed a large piece of kernel memory while another asked for one, and a limit of 768 such pieces.
 - Added `sed`, `stty`, `nohup` and `sha256sum`. `df`, `ps`, `mount`, `su`, `useradd` and the others that had their own way of reading options have long names and `--help` too.
+- The CPU time of processes is counted, apart for the program and the kernel: `time` and `ps` show it, the shell has `times`, and the libc `getrusage`, `times`, `clock`, `wait3` and the clocks `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID`.
+- `sysconf` answers what programs usually ask, with the real number of processors. Added `pathconf` and `confstr`.
 
 ## 0D
 

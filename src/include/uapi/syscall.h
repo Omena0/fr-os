@@ -318,6 +318,7 @@ struct iovec {
 #define SYS_timer_gettime 148u
 #define SYS_timer_getoverrun 149u
 #define SYS_timer_delete  150u
+#define SYS_getrusage     151u
 
 /* Sockets. */
 #define SYS_socket      160u

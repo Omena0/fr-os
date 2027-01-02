@@ -168,6 +168,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_timerfd_gettime] = sc_timerfd_gettime,
     [SYS_signalfd4] = sc_signalfd4,
     [SYS_waitid] = sc_waitid,
+    [SYS_getrusage] = sc_getrusage,
     [SYS_rt_sigsuspend] = sc_rt_sigsuspend,
     [SYS_rt_sigtimedwait] = sc_rt_sigtimedwait,
     [SYS_setitimer] = sc_setitimer,
@@ -270,6 +271,8 @@ long syscall_dispatch(struct syscall_regs *regs)
     struct task *t = current_task();
 
     if (t) {
+        usage_enter_kernel(t);
+
         /*
          * Mirror the same fact on the task. The per-CPU slot is what the
          * entry path reads, but it is this task's attribute, and a context
@@ -299,6 +302,8 @@ long syscall_dispatch(struct syscall_regs *regs)
 
         regs->rax = (u64)fn(regs);
         signal_deliver_syscall(regs, number);
+        if (t)
+            usage_leave_kernel(t);
         return (long)regs->rax;
     }
 }

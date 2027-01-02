@@ -59,7 +59,7 @@ static void print_task(const char *dir)
 {
     char stat[1024], *name, *rest;
     unsigned parent, group, session;
-    unsigned long long ticks, resident;
+    unsigned long long ticks, kernel_ticks, resident;
     char state;
 
     if (read_file(dir, "stat", stat, sizeof(stat)) < 0)
@@ -70,11 +70,12 @@ static void print_task(const char *dir)
     if (!name || !rest)
         return;
     *rest = '\0';
-    if (sscanf(rest + 1, " %c %u %u %u %*d %*d %*u %*u %*u %*u %*u %llu", &state, &parent,
-               &group, &session, &ticks) != 5 ||
+    if (sscanf(rest + 1, " %c %u %u %u %*d %*d %*u %*u %*u %*u %*u %llu %llu", &state,
+               &parent, &group, &session, &ticks, &kernel_ticks) != 6 ||
         sscanf(rest + 1, " %*c %*u %*u %*u %*d %*d %*u %*u %*u %*u %*u %*u %*u %*u %*u "
                          "%*d %*d %*u %*u %*u %*u %llu", &resident) != 1)
         return;
+    ticks += kernel_ticks;
     printf("%5d %5u %c %7llu %3llu:%02llu.%02llu ", atoi(stat), parent, state, resident * 4,
            ticks / 6000, ticks / 100 % 60, ticks % 100);
     print_command(dir, name + 1);

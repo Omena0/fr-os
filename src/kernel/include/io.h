@@ -236,6 +236,15 @@ static inline void flush_tlb(void)
  * but it is not guaranteed present; RDTSC plus LFENCE is available on every
  * x86-64 part, which is the only portability claim this kernel makes.
  */
+/* Without waiting for what comes before it, which can make the time a few cycles wrong. */
+static inline u64 rdtsc_unordered(void)
+{
+    u32 lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (u64)hi << 32 | lo;
+}
+
 static inline u64 rdtsc(void)
 {
     u32 lo, hi;

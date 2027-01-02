@@ -26,11 +26,13 @@
 extern "C" {
 #endif
 
-#define CLOCKS_PER_SEC 1000000000UL
+/* Of clock(). The number is the one that POSIX asks for. */
+#define CLOCKS_PER_SEC 1000000L
 
 #define TIME_UTC 0
 
 typedef long time_t;
+typedef long clock_t;
 typedef int clockid_t;
 typedef int timer_t;
 
@@ -51,12 +53,13 @@ struct tm {
 
 /* The CLOCK_* ids and struct itimerspec come from <uapi/syscall.h>. CLOCK_BOOTTIME and
  * CLOCK_MONOTONIC_RAW are the monotonic clock: the system is never suspended, and
- * nothing adjusts the clock. CLOCK_PROCESS_CPUTIME_ID still answers with the monotonic
- * clock, and CLOCK_THREAD_CPUTIME_ID fails with EINVAL. */
+ * nothing adjusts the clock. CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID are the CPU time that was
+ * used, and cannot be waited for. */
 
 extern int  clock_gettime(clockid_t clk_id, struct timespec *tp);
 extern int  clock_getres(clockid_t clk_id, struct timespec *res);
 extern time_t time(time_t *t);
+extern clock_t clock(void);     /* the CPU time of this process */
 extern int  nanosleep(const struct timespec *req, struct timespec *rem);
 /* Returns an error number, and does not set errno. */
 extern int  clock_nanosleep(clockid_t clk_id, int flags,

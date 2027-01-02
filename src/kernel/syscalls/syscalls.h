@@ -30,6 +30,7 @@ long sc_fork(struct syscall_regs *r);
 long sc_execve(struct syscall_regs *r);
 long sc_wait4(struct syscall_regs *r);
 long sc_waitid(struct syscall_regs *r);
+long sc_getrusage(struct syscall_regs *r);
 long sc_clone(struct syscall_regs *r);
 long sc_thread_create(struct syscall_regs *r);
 long sc_getpgid(struct syscall_regs *r);

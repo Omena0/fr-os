@@ -19,6 +19,7 @@
 #include <list.h>
 #include <spinlock.h>
 #include <klog.h>
+#include <ktime.h>
 #include <panic.h>
 #include <kstring.h>
 #include <percpu.h>
@@ -1232,6 +1233,8 @@ static u64 sched_switch_frame(struct task *prev, struct task *next)
     if (prev == next)
         panic("scheduler switched to the task it is already running");
 
+    /* One that is ready to go on did not want to leave. */
+    usage_switch(prev, next, prev->state != TASK_RUNNABLE);
     rq->current = next;
     next->state = TASK_RUNNING;
     next->last_run = now_ticks();
@@ -1498,7 +1501,7 @@ void sched_tick(void)
      * blocks, so it has to be charged on every tick regardless of what the
      * rest of the tick decides to do.
      */
-    t->total_ticks++;
+    usage_hand_over(t);
 
     if (t->exec_budget)
         t->exec_budget--;
@@ -1771,6 +1774,7 @@ void sched_init(void)
     per_cpu(in_scheduler) = true;
     rq->current = idle;
     idle->state = TASK_RUNNING;
+    idle->usage.since = ktime_cycles();
 
     /*
      * Nothing is scheduled yet, but the syscall entry path needs a kernel

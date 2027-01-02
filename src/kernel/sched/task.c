@@ -549,6 +549,7 @@ __noreturn void task_exit_current(int code)
      * subreaper, as they must not point to a task that is gone.
      */
     flags = spinlock_irqsave(&task_all_lock);
+    usage_hand_over(t);
     __atomic_store_n(&t->state, TASK_ZOMBIE, __ATOMIC_RELEASE);
     __atomic_store_n(&t->detached, true, __ATOMIC_RELEASE);
     t->reaped = false;

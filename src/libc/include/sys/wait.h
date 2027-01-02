@@ -12,9 +12,13 @@ struct siginfo_t;                /* <signal.h> */
 typedef int idtype_t;            /* P_ALL, P_PID or P_PGID */
 typedef unsigned int id_t;
 
+struct rusage;
+
 extern pid_t wait(int *wstatus);
 extern pid_t waitpid(pid_t pid, int *wstatus, int options);
-extern pid_t wait4(pid_t pid, int *wstatus, int options, void *rusage);
+/* Also what the child has used, if `rusage` is not NULL. */
+extern pid_t wait3(int *wstatus, int options, struct rusage *rusage);
+extern pid_t wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage);
 extern int   waitid(idtype_t idtype, id_t id, struct siginfo_t *infop,
                     int options);
 

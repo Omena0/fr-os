@@ -48,6 +48,10 @@ struct sig_process {
 
     struct cred cred;           /* only with the functions in cred.h */
     u32 umask;                  /* permissions that new files do not get */
+
+    /* See usage.h. */
+    struct usage usage;
+    struct usage usage_children;
 };
 
 /* Give a new task its own state / drop it with the last reference to the task. */

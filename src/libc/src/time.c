@@ -1,8 +1,5 @@
 /*
  * time.c - reading the clocks and sleeping by them.
- *
- * CLOCK_PROCESS_CPUTIME_ID answers with the monotonic clock, because the kernel does
- * not account CPU time by process yet.
  */
 #include <time.h>
 #include <errno.h>
@@ -17,19 +14,7 @@ extern int sys_clock_nanosleep(clockid_t clk_id, int flags,
 
 int clock_gettime(clockid_t clk_id, struct timespec *tp)
 {
-    switch (clk_id) {
-    case CLOCK_REALTIME:
-    case CLOCK_MONOTONIC:
-    case CLOCK_MONOTONIC_RAW:
-    case CLOCK_BOOTTIME:
-        return sys_clock_gettime(clk_id, tp);
-    case CLOCK_PROCESS_CPUTIME_ID:
-        /* Approximate: map to monotonic since we don't track per-process CPU time */
-        return sys_clock_gettime(CLOCK_MONOTONIC, tp);
-    default:
-        __errno = EINVAL;
-        return -1;
-    }
+    return sys_clock_gettime(clk_id, tp);
 }
 
 int clock_getres(clockid_t clk_id, struct timespec *res)
@@ -40,6 +25,7 @@ int clock_getres(clockid_t clk_id, struct timespec *res)
     case CLOCK_MONOTONIC_RAW:
     case CLOCK_BOOTTIME:
     case CLOCK_PROCESS_CPUTIME_ID:
+    case CLOCK_THREAD_CPUTIME_ID:
         if (res) {
             res->tv_sec = 0;
             res->tv_nsec = 1;  /* 1ns resolution */
@@ -91,4 +77,13 @@ int gettimeofday(struct timeval *tv, void *tz)
     tv->tv_sec = ts.tv_sec;
     tv->tv_usec = ts.tv_nsec / 1000;
     return 0;
+}
+
+clock_t clock(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) < 0)
+        return (clock_t)-1;
+    return ts.tv_sec * CLOCKS_PER_SEC + ts.tv_nsec / (1000000000 / CLOCKS_PER_SEC);
 }

@@ -69,3 +69,16 @@ The full syscall number assignment is in `src/include/uapi/syscall.h`. Numbers a
 - [memory-syscalls.md](memory-syscalls.md)
 - [ipc/signals.md](../ipc/signals.md)
 - [scheduling/multicore-overview.md](../scheduling/multicore-overview.md)
+
+## CPU time
+
+`getrusage` (151), `wait4` with a `struct rusage`, and `clock_gettime` with
+`CLOCK_PROCESS_CPUTIME_ID` or `CLOCK_THREAD_CPUTIME_ID` tell how long a process has had the
+processor. `times` and `clock` of the libc are made from them.
+
+- The time is measured with the TSC on every way into the kernel and back (`usage.h`), so what
+  was in the program and what in the kernel are exact. It costs about 10 ns for a system call.
+- A thread hands its time to its process on each tick and when it loses the CPU. What ended
+  threads used therefore still counts.
+- A child counts for `RUSAGE_CHILDREN` when it was waited for, together with its own children.
+- Page faults and switches are counted too. The other fields of `struct rusage` are 0.

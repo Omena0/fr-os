@@ -27,7 +27,7 @@ struct task_info {
     struct task *task;
     bool thread;                /* only about this one */
     u32 threads;
-    u64 ticks;
+    struct usage used;
     u64 pending, shared_pending, blocked, ignored, caught;
 };
 
@@ -38,8 +38,6 @@ static int add_thread(struct task *t, void *arg)
     if (t->process != info->task->process || t->detached)
         return 0;
     info->threads++;
-    if (!info->thread)
-        info->ticks += t->total_ticks;
     return 0;
 }
 
@@ -65,8 +63,7 @@ static struct task_info task_info(struct task *t, bool thread)
     /* A thread that has ended is not counted, but its process is there until it is
      * waited for. */
     info.threads = MAX(info.threads, 1u);
-    if (thread)
-        info.ticks = t->total_ticks;
+    info.used = thread ? usage_of_thread(t) : usage_of_process(t->process);
     return info;
 }
 
@@ -124,6 +121,16 @@ static void show_comm(struct textbuf *out, struct task *t, bool thread)
 }
 
 /* One line, in the order of proc(5). What the kernel does not count is 0. */
+static unsigned long long ticks_of(u64 ns)
+{
+    return ns / (NSEC_PER_SEC / SCHED_HZ);
+}
+
+static unsigned long long cpu_ticks(u64 cycles)
+{
+    return ticks_of(ktime_cycles_to_ns(cycles));
+}
+
 static void show_stat(struct textbuf *out, struct task *t, bool thread)
 {
     struct task_info info = task_info(t, thread);
@@ -132,18 +139,24 @@ static void show_stat(struct textbuf *out, struct task *t, bool thread)
     struct mm_usage usage = { 0 };
     static const struct address_space none;
     const struct address_space *m = mm ? mm : &none;
+    struct usage children = { 0 };
     bool rt = t->policy == SCHED_FIFO || t->policy == SCHED_RR;
 
     if (mm)
         mm_get_usage(mm, &usage);
+    if (!thread)
+        children = usage_of_children(t->process);
     text_printf(out, "%u (%s) %c %u %u %u %u %d ", t->pid, t->comm, state_letter(t),
                 t->ppid, t->pgid, t->sid, tty ? tty->rdev : 0,
                 tty ? (int)tty->foreground : -1);
     /* flags, page faults, CPU time, and that of the children */
-    text_printf(out, "0 0 0 0 0 %llu 0 0 0 ", (unsigned long long)info.ticks);
+    text_printf(out, "0 %llu %llu 0 0 %llu %llu %llu %llu ", (unsigned long long)info.used.faults,
+                (unsigned long long)children.faults, cpu_ticks(info.used.user),
+                cpu_ticks(info.used.system), cpu_ticks(children.user),
+                cpu_ticks(children.system));
     text_printf(out, "%d %d %u 0 %llu ", rt ? -1 - (int)t->rt_priority : 20 + t->nice,
                 t->nice, info.threads,
-                (unsigned long long)(t->start_ns / (NSEC_PER_SEC / SCHED_HZ)));
+                ticks_of(t->start_ns));
     text_printf(out, "%llu %llu %llu ", (unsigned long long)(usage.mapped * PAGE_SIZE),
                 (unsigned long long)usage.resident,
                 (unsigned long long)t->rlim[RLIMIT_RSS].rlim_cur);

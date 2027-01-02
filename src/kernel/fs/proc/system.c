@@ -26,11 +26,11 @@ static void show_cmdline(struct textbuf *out)
 }
 
 /* Time that is not idle is not told apart into user and system. */
-static u64 idle_ticks(u32 cpu)
+static u64 idle_ns(u32 cpu)
 {
     const struct task *idle = sched_runqueues[cpu]->idle;
 
-    return idle ? idle->total_ticks : 0;
+    return idle ? ktime_cycles_to_ns(usage_of_thread(idle).system) : 0;
 }
 
 static void show_seconds(struct textbuf *out, u64 ns, char end)
@@ -45,9 +45,9 @@ static void show_uptime(struct textbuf *out)
 
     for (u32 cpu = 0; cpu < MAX_CPUS; cpu++)
         if (sched_runqueues[cpu])
-            idle += idle_ticks(cpu);
+            idle += idle_ns(cpu);
     show_seconds(out, ktime_mono_ns(), ' ');
-    show_seconds(out, idle * (NSEC_PER_SEC / SCHED_HZ), '\n');
+    show_seconds(out, idle, '\n');
 }
 
 static void meminfo_row(struct textbuf *out, const char *name, u64 bytes)
@@ -158,6 +158,7 @@ static int count_running(struct task *t, void *arg)
 
 static void show_stat(struct textbuf *out)
 {
+    u64 now = ktime_mono_ns(), tick = NSEC_PER_SEC / SCHED_HZ;
     u64 busy = 0, idle = 0, switches = 0;
     u32 running = 0;
 
@@ -166,19 +167,19 @@ static void show_stat(struct textbuf *out)
 
         if (!rq)
             continue;
-        idle += idle_ticks(cpu);
-        busy += rq->clock - MIN(rq->clock, idle_ticks(cpu));
+        idle += idle_ns(cpu);
+        busy += now - MIN(now, idle_ns(cpu));
         switches += rq->nr_switches;
     }
-    text_printf(out, "cpu  %llu 0 0 %llu 0 0 0 0 0 0\n", (unsigned long long)busy,
-                (unsigned long long)idle);
+    text_printf(out, "cpu  %llu 0 0 %llu 0 0 0 0 0 0\n", (unsigned long long)(busy / tick),
+                (unsigned long long)(idle / tick));
     for (u32 cpu = 0; cpu < MAX_CPUS; cpu++) {
         const struct runqueue *rq = sched_runqueues[cpu];
 
         if (rq)
             text_printf(out, "cpu%u %llu 0 0 %llu 0 0 0 0 0 0\n", cpu,
-                        (unsigned long long)(rq->clock - MIN(rq->clock, idle_ticks(cpu))),
-                        (unsigned long long)idle_ticks(cpu));
+                        (unsigned long long)((now - MIN(now, idle_ns(cpu))) / tick),
+                        (unsigned long long)(idle_ns(cpu) / tick));
     }
     task_for_each(count_running, &running);
     text_printf(out, "ctxt %llu\nbtime %llu\nprocs_running %u\n",

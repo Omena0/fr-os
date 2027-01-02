@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
@@ -870,6 +871,28 @@ static void print_allowed(mode_t allowed)
     putchar('\n');
 }
 
+static void print_time(const struct timeval *tv, char end)
+{
+    printf("%ldm%ld.%03lds%c", (long)tv->tv_sec / 60, (long)tv->tv_sec % 60,
+           (long)tv->tv_usec / 1000, end);
+}
+
+/* The time in programs and in the kernel, of the shell and of what it has run. */
+static int run_times(int argc, char **argv)
+{
+    static const int who[] = { RUSAGE_SELF, RUSAGE_CHILDREN };
+
+    (void)argc, (void)argv;
+    for (int i = 0; i < 2; i++) {
+        struct rusage usage = { 0 };
+
+        getrusage(who[i], &usage);
+        print_time(&usage.ru_utime, ' ');
+        print_time(&usage.ru_stime, '\n');
+    }
+    return 0;
+}
+
 static int run_umask(int argc, char **argv)
 {
     bool letters = argc > 1 && !strcmp(argv[1], "-S");
@@ -983,6 +1006,7 @@ static const struct builtin list[] = {
     { "shift", run_shift, true },
     { "source", run_dot, false },
     { "test", test_arguments, false },
+    { "times", run_times, true },
     { "trap", builtin_trap, true },
     { "true", run_true, false },
     { "type", run_type, false },

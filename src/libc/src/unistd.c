@@ -10,8 +10,6 @@
  * The kernel publishes AT_PHDR, AT_PHNUM, AT_PAGESZ, AT_BASE, AT_ENTRY,
  * AT_UID, AT_EUID, AT_GID, AT_RANDOM and AT_ABI_VERSION, terminated by
  * AT_NULL (process.c build_user_stack). There is no AT_EGID.
- * sysconf handles _SC_PAGESIZE, _SC_NPROCESSORS_ONLN, _SC_PID_MAX,
- * _SC_USER_PROCESSES; others return -1/ENOSYS.
  * fork calls sys_fork (declared extern, kernel-side concurrent) and resets
  * allocator state in the child.
  * execve calls sys_execve (declared extern, defined in syscall.c).
@@ -72,7 +70,7 @@ extern pid_t sys_setsid(void);
 extern pid_t sys_getsid(pid_t pid);
 extern int sys_execve(const char *path, char *const argv[], char *const envp[]);
 extern pid_t sys_fork(void);
-extern pid_t sys_wait4(pid_t pid, int *wstatus, int options, void *rusage);
+extern pid_t sys_wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage);
 extern int sys_waitid(int idtype, unsigned int id, struct siginfo_t *infop,
                       int options);
 extern int sys_getcpu(unsigned *cpu, void *cache);
@@ -372,7 +370,12 @@ pid_t waitpid(pid_t pid, int *wstatus, int options)
     return wait4(pid, wstatus, options, NULL);
 }
 
-pid_t wait4(pid_t pid, int *wstatus, int options, void *rusage)
+pid_t wait3(int *wstatus, int options, struct rusage *rusage)
+{
+    return wait4(-1, wstatus, options, rusage);
+}
+
+pid_t wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage)
 {
     return sys_wait4(pid, wstatus, options, rusage);
 }
@@ -426,32 +429,6 @@ int pause(void)
 }
 
 /* -------------------------------- sysconf ---------------------------------- */
-
-/*
- * _SC_PAGESIZE and the cpu count are answers, not queries: there is no
- * scheduler interface on this target to ask, so _SC_NPROCESSORS_ONLN reports
- * what the kernel was built for rather than what the machine has. Naming the
- * selectors instead of repeating their numbers matters because the header's
- * values are the POSIX ones, not an internal enumeration, and a program that
- * passes _SC_NPROCESSORS_CONF must not silently get _SC_NPROCESSORS_ONLN.
- */
-long sysconf(int name)
-{
-    switch (name) {
-    case _SC_PAGESIZE:
-        return (long)getpagesize();
-    case _SC_NPROCESSORS_ONLN:
-    case _SC_NPROCESSORS_CONF:
-        return 8;
-    case _SC_PID_MAX:
-        return 32768;
-    case _SC_USER_PROCESSES:
-        return 64;
-    default:
-        __errno = ENOSYS;
-        return -1;
-    }
-}
 
 int getpagesize(void)
 {

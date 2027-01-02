@@ -49,6 +49,7 @@
 #include <stdbool.h>
 #include <io.h>
 #include <types.h>
+#include <usage.h>
 #include <boot.h>
 #include <list.h>
 #include <mm.h>
@@ -307,7 +308,7 @@ struct task {
     u64 affinity_mask;    /* 1 << cpu when pinned, 0 when unpinned */
     cpumask_t cpumask;
     u64 last_run;         /* tick it last started running */
-    u64 total_ticks;      /* lifetime CPU ticks */
+    struct usage_thread usage;
     u64 wait_ticks;       /* ticks spent runnable-but-not-running (aging) */
     bool cpu_accounted;   /* charged to a per-CPU accounting bucket */
 

@@ -132,6 +132,11 @@ long sc_wait4(struct syscall_regs *r)
     return sys_wait4((s64)arg0(r), arg1(r), arg2(r), arg3(r));
 }
 
+long sc_getrusage(struct syscall_regs *r)
+{
+    return sys_getrusage((s64)(s32)arg0(r), arg1(r));
+}
+
 long sc_waitid(struct syscall_regs *r)
 {
     return sys_waitid((s64)(s32)arg0(r), (s64)(s32)arg1(r), arg2(r),

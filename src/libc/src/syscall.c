@@ -17,6 +17,7 @@
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <uapi/sysinfo.h>
 #include <uapi/signal.h>
 #include <uapi/mount.h>
@@ -491,6 +492,11 @@ int sys_setitimer(int which, const struct itimerval *value,
     return (int)check0(__syscall3(SYS_setitimer, which, (long)value, (long)old));
 }
 
+int sys_getrusage(int who, struct rusage *usage)
+{
+    return (int)check0(__syscall2(SYS_getrusage, who, (long)usage));
+}
+
 int sys_getitimer(int which, struct itimerval *value)
 {
     return (int)check0(__syscall2(SYS_getitimer, which, (long)value));
@@ -750,7 +756,7 @@ int sys_waitid(int idtype, unsigned int id, struct siginfo_t *infop, int options
                                   options));
 }
 
-pid_t sys_wait4(pid_t pid, int *wstatus, int options, void *rusage)
+pid_t sys_wait4(pid_t pid, int *wstatus, int options, struct rusage *rusage)
 {
     return (pid_t)check0(__syscall4(SYS_wait4, pid, (long)wstatus, options,
                     (long)rusage));

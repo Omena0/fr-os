@@ -17,6 +17,7 @@
 #include <task.h>
 #include <types.h>
 #include <uapi/errno.h>
+#include <usage.h>
 #include <vfs.h>
 #include <vmm.h>
 
@@ -123,6 +124,8 @@ long mm_handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t error_
     do {
         rc = handle_fault(mm, addr, error_code);
     } while (rc == -ENOMEM && pagecache_make_free(true));
+    if (rc == 0)
+        usage_fault(current_task());
     return rc;
 }
 

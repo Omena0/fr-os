@@ -26,7 +26,6 @@ In this order, except that the programs can be improved at any time.
     - [ ] `less`
     - [ ] `diff`
     - [ ] `dmesg`
-  - [ ] Processor time in `time` (needs "CPU time" in P2)
 
 - [ ] **Benchmarks** ([docs](docs/src/architecture/performance-mandate.md))
   - [ ] Programs that run on Fr OS and on Linux
@@ -75,9 +74,8 @@ Needed for bigger software, but a lot works without it.
   - [x] Clocks and timers, in steps of 10 ms
   - [ ] High-resolution timers
   - [ ] CPU time of each thread and process
-    - [ ] `CLOCK_PROCESS_CPUTIME_ID`, which answers with the uptime now
-    - [ ] `CLOCK_THREAD_CPUTIME_ID`
-    - [ ] `getrusage`, `times`
+    - [x] `getrusage`, `times`, and the clocks for it
+    - [ ] The most memory that a process had (`ru_maxrss`)
     - [ ] `ITIMER_VIRTUAL`, `ITIMER_PROF`
   - [ ] `SIGEV_THREAD`
   - [ ] Setting the clock: `clock_settime` (for `date -s`), `adjtimex`
@@ -184,7 +182,7 @@ Needed for bigger software, but a lot works without it.
   - [ ] `<(command)` (needs named pipes, or `/dev/fd`)
   - [ ] `select`, `fc`
   - [ ] `ulimit` (needs limits that are enforced)
-  - [ ] `times` (needs CPU time)
+  - [ ] `time` as a word of the shell, for pipelines
 
 - [ ] **Init system** ([docs](docs/src/userspace/init-system.md))
   - [x] The command of `init=`, and logging in on the console

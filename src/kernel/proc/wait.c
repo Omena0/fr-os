@@ -9,7 +9,9 @@
 #include <spinlock.h>
 #include <task.h>
 #include <uapi/errno.h>
+#include <uapi/resource.h>
 #include <uapi/wait.h>
+#include <usage.h>
 
 /* Which children a wait is for: a waitid(2) idtype and id. */
 struct wait_selector {
@@ -156,8 +158,11 @@ static void wait_event_done(struct task *me, struct wait_event *ev,
         }
         spinlock_unlock_irqrestore(&task_all_lock, flags);
     }
-    if (ev->consumed && delivered && exited)
+    if (ev->consumed && delivered && exited) {
+        if (ev->child->process != me->process)
+            usage_add_child(me->process, ev->child->process);
         task_put(ev->child);        /* the reference the child list held */
+    }
     task_put(ev->child);
 }
 
@@ -236,11 +241,8 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
         return -ESRCH;
     if (options & ~(u64)(WNOHANG | WUNTRACED | WCONTINUED))
         return -EINVAL;
-    if (rusage != 0)
-        /* No accounting subsystem yet; claiming success would make a
-         * caller believe it got zeros it never received. */
-        return -ENOSYS;
-    if (!wait_buffer_ok(me, wstatus, sizeof(int)))
+    if (!wait_buffer_ok(me, wstatus, sizeof(int)) ||
+        !wait_buffer_ok(me, rusage, sizeof(struct rusage)))
         return -EFAULT;
 
     if (pid > 0)
@@ -256,6 +258,11 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
 
     if (wstatus)
         rc = copy_to_user(wstatus, &status, sizeof(status));
+    if (rc >= 0 && rusage) {
+        struct usage used = usage_of_process(ev.child->process);
+
+        rc = usage_copy_to_user(rusage, &used);
+    }
     if (rc >= 0)
         rc = (long)ev.child->pid;
     klog_emit(KLOG_DEBUG, "process", "wait4: pid=%u status=%#x",

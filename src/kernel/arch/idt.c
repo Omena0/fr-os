@@ -308,7 +308,7 @@ void idt_request_reschedule(void)
     need_resched[this_cpu_id() & (MAX_CPUS - 1)] = 1;
 }
 
-void interrupt_dispatch(struct interrupt_frame *f)
+static void dispatch(struct interrupt_frame *f)
 {
     unsigned vector = (u8)f->vector;
 
@@ -371,4 +371,15 @@ void interrupt_dispatch(struct interrupt_frame *f)
 
     if (sched_runqueues[cpu])
         sched_tick();
+}
+
+void interrupt_dispatch(struct interrupt_frame *f)
+{
+    bool from_user = frame_from_user(f);
+
+    if (from_user)
+        usage_enter_kernel(current_task());
+    dispatch(f);
+    if (from_user)
+        usage_leave_kernel(current_task());
 }
