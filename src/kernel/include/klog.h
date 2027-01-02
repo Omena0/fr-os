@@ -31,14 +31,6 @@ typedef enum {
     KLOG_FATAL = 4,
 } klog_level_t;
 
-struct klog_record {
-    klog_level_t level;
-    uint64_t timestamp;      /* TSC ticks */
-    uint32_t cpu;
-    const char *subsystem;   /* static string, set by KLOG_SUBSYSTEM */
-    const char *message;     /* static format string */
-};
-
 /*
  * Tag this translation unit's log messages with a subsystem name.
  *
@@ -79,11 +71,15 @@ void klog_emit(klog_level_t level, const char *subsystem,
 #define klog(level, ...)                                                  \
     do {                                                              \
         if ((level) >= KLOG_COMPILE_LEVEL &&                     \
-            (level) >= klog_effective_level(klog_subsys_name)) \
+            ((level) >= KLOG_KEEP_LEVEL ||                   \
+             (level) >= klog_effective_level(klog_subsys_name))) \
             klog_emit((level), klog_subsys_name, __VA_ARGS__); \
     } while (0)
 
-/* Current runtime threshold; messages below it are dropped. */
+/* From this level on, messages are kept for dmesg even if they are not shown. */
+#define KLOG_KEEP_LEVEL KLOG_INFO
+
+/* Current runtime threshold; messages below it are not shown. */
 extern klog_level_t klog_runtime_level;
 
 /* Raise or lower verbosity at runtime. Used by the observability interface. */
@@ -98,10 +94,6 @@ klog_level_t klog_effective_level(const char *subsystem);
 
 /* Number of messages emitted per level, for the statistics interface. */
 uint64_t klog_count(klog_level_t level);
-
-/* Raw formatted output to the console with no level, prefix or timestamp. Used
- * by the early-boot path before logging is initialised. */
-void klog_raw(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* Every file that logs calls KLOG_SUBSYSTEM() at file scope. There is no
  * fallback and no extern declaration: the klog() macro above refers to the

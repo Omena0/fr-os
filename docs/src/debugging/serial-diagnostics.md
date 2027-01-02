@@ -94,7 +94,7 @@ Alternatively, log to a file:
 ## Related Documents
 
 - [overview.md](overview.md)
-- [event-logging.md](event-logging.md)
+- [kernel/logging.md](../kernel/logging.md)
 - [kernel/logging.md](../kernel/logging.md)
 - [kernel/panic-system.md](../kernel/panic-system.md)
 - [build/qemu-setup.md](../build/qemu-setup.md)

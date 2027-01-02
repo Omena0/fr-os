@@ -15,6 +15,7 @@
 #define DEV_FULL    DEV_MAKE(1u, 7u)
 #define DEV_RANDOM  DEV_MAKE(1u, 8u)
 #define DEV_URANDOM DEV_MAKE(1u, 9u)     /* the same */
+#define DEV_KMSG    DEV_MAKE(1u, 11u)    /* the messages of the kernel */
 #define DEV_TTY     DEV_MAKE(5u, 0u)     /* the caller's controlling terminal */
 #define DEV_CONSOLE DEV_MAKE(5u, 1u)
 #define DEV_PTMX    DEV_MAKE(5u, 2u)

@@ -1,7 +1,6 @@
 /*
  * wait.c - what parents learn about their children: wait4(2) and waitid(2).
  */
-#include <klog.h>
 #include <kstring.h>
 #include <process.h>
 #include <sched.h>
@@ -265,8 +264,6 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
     }
     if (rc >= 0)
         rc = (long)ev.child->pid;
-    klog_emit(KLOG_DEBUG, "process", "wait4: pid=%u status=%#x",
-              (unsigned)ev.child->pid, status);
     wait_event_done(me, &ev, rc >= 0);
     return rc;
 }

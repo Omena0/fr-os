@@ -40,6 +40,8 @@ struct file_ops {
     int (*stat)(struct file *f, struct kstat *st);
     /* Files with a size can be read and written at any position; NULL means ESPIPE. */
     u64 (*size)(struct file *f);
+    /* lseek(2) of a file without a size, which has positions of another kind. Returns the new one. */
+    s64 (*seek)(struct file *f, s64 offset, u32 whence);
     int (*fsync)(struct file *f);       /* NULL means EINVAL */
     /* One directory entry per call; NULL means ENOTDIR. */
     int (*readdir)(struct file *f, struct kdirent *out, size_t cap);

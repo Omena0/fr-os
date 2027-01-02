@@ -84,7 +84,7 @@ If the default action is `DENY_ERRNO` (not `KILL`), the filter can be configured
 #define SCFILT_ACTION_DENY_LOG  3  // deny + write audit record
 ```
 
-Audit records go to the kernel audit log (see [debugging/event-logging.md](../debugging/event-logging.md)).
+Audit records go to the kernel audit log (see [kernel/logging.md](../kernel/logging.md)).
 
 ## Filter Evaluation Performance
 

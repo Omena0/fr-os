@@ -371,7 +371,7 @@ long sc_lseek(struct syscall_regs *r)
         goto out;
     }
     if (!file_seekable(f)) {
-        rc = -ESPIPE;
+        rc = f->ops && f->ops->seek ? f->ops->seek(f, offset, whence) : -ESPIPE;
         goto out;
     }
 

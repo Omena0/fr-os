@@ -310,8 +310,7 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
         mm->mmap_next = mm->mmap_base;
     }
 
-
-    klog(KLOG_INFO, "loaded ELF entry %#lx phdr %#lx count %u [%#lx,%#lx)",
+    klog(KLOG_DEBUG, "loaded ELF entry %#lx phdr %#lx count %u [%#lx,%#lx)",
         out->entry, out->phdr_vaddr, out->phdr_count, min_vaddr, max_vaddr);
     return 0;
 }

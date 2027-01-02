@@ -5,7 +5,7 @@
 #include <cpu_features.h>
 #include <interrupt.h>
 #include <io.h>
-#include <klog.h>
+#include <klog_buffer.h>
 #include <ktime.h>
 #include <panic.h>
 #include <tick.h>
@@ -18,6 +18,7 @@ static void tick(void *arg)
 {
     (void)arg;
     console_blink_tick(ktime_mono_ns());
+    klog_tick();
     /* The dispatcher calls sched_tick() when the interrupt is over. */
     idt_request_reschedule();
 }

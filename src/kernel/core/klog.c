@@ -11,7 +11,7 @@
  */
 
 #include <export.h>
-#include <klog.h>
+#include <klog_buffer.h>
 #include <console.h>
 #include <cpu_features.h>
 #include <io.h>
@@ -130,15 +130,12 @@ void klog_emit(klog_level_t level, const char *subsystem,
            const char *fmt, ...)
 {
     __builtin_va_list ap;
-    char msg[512];
+    char msg[KLOG_TEXT_MAX];
     char line[640];
     ksize_t len;
 
     if ((int)level < 0 || (int)level > KLOG_FATAL)
         return;
-    if (level < klog_effective_level(subsystem))
-        return;
-
     __atomic_fetch_add(&klog_counts[level], 1, __ATOMIC_RELAXED);
 
     __builtin_va_start(ap, fmt);
@@ -184,6 +181,10 @@ void klog_emit(klog_level_t level, const char *subsystem,
     while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r'))
         msg[--len] = '\0';
 
+    klog_store(level, cpu, now, subsystem, msg);
+    if (level < klog_effective_level(subsystem))
+        return;
+
     const char level_char =
         (unsigned)level < sizeof(level_names)
             ? level_names[(unsigned)level]
@@ -227,18 +228,6 @@ uint64_t klog_count(klog_level_t level)
     if ((int)level < 0 || (int)level > KLOG_FATAL)
         return 0;
     return klog_counts[level];
-}
-
-void klog_raw(const char *fmt, ...)
-{
-    __builtin_va_list ap;
-    char buf[512];
-
-    __builtin_va_start(ap, fmt);
-    kvsnprintf(buf, sizeof(buf), fmt, ap);
-    __builtin_va_end(ap);
-
-    console_write(buf);
 }
 
 /*

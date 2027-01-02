@@ -25,7 +25,6 @@ In this order, except that the programs can be improved at any time.
   - [ ] New ones
     - [ ] `less`
     - [ ] `diff`
-    - [ ] `dmesg`
 
 ## P2: For more complex programs
 
@@ -295,8 +294,7 @@ From `prompt.txt`, and not done yet.
 
 - [ ] **Logging** ([docs](docs/src/kernel/logging.md))
   - [x] Levels, and a name for each subsystem
-  - [ ] The last entries in the report of a panic
-  - [ ] Reading it from userspace, for `dmesg`
+  - [x] The last messages in memory: `/dev/kmsg`, `dmesg`, and in the report of a panic
   - [ ] A syslog daemon, with rotation
   - [ ] Key-value pairs
   - [ ] An early boot log with times and what hardware was found ([docs](docs/src/kernel/early-boot.md))

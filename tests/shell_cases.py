@@ -30,7 +30,7 @@ CASE_TIMEOUT = 20
 # Those that only need what other systems have as well.
 # They need Fr OS itself. All other programs are compared, so that none is forgotten: one that is
 # not built here would be that of this machine, which is always right.
-NOT_ON_HOST = ("beep", "insmod", "poweroff", "rmmod", "showkey")
+NOT_ON_HOST = ("beep", "dmesg", "insmod", "poweroff", "rmmod", "showkey")
 TOOL_LIBRARIES = ("files", "util", "mode", "owner", "when")
 
 # Keyboard repeat is the only thing in the shell that no other system has.

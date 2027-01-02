@@ -32,7 +32,8 @@ CASES = {
                r"In: +crash_init\+", r"Called from:", ENTRY),
 }
 ALWAYS = (r"Process: insmod, pid \d+", r"Tasks:", r"1 init +sleeps +\w+\+0x\S+ \(\w+/",
-          r"insmod +running", r"Memory: \d+ of \d+ KiB", r"The system has stopped\.")
+          r"insmod +running", r"Memory: \d+ of \d+ KiB", r"Last messages:\s+\[ *\d+\.\d{6}\] \w+: ",
+          r"The system has stopped\.")
 
 
 def find_in_order(text, patterns, case):

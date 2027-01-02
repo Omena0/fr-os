@@ -1,93 +1,72 @@
-# Kernel Logging
+# Kernel Messages
 
-## Overview
-
-The kernel logging system (`klog`) provides structured, level-filtered log output from kernel code. It supports multiple output sinks and is safe to call from most kernel contexts (not from NMI handlers or early boot before initialization).
-
-## Log Levels
-
-| Level | Value | Usage |
-|---|---|---|
-| `KLOG_DEBUG` | 0 | Verbose debug output, disabled in release builds |
-| `KLOG_INFO` | 1 | Normal informational messages |
-| `KLOG_WARN` | 2 | Unexpected but recoverable conditions |
-| `KLOG_ERROR` | 3 | Errors that affect functionality |
-| `KLOG_PANIC` | 4 | Used by the panic system; bypasses filters |
-
-The minimum log level is configurable at boot time via the kernel command line (`loglevel=N` while booting, `postloglevel=N` once PID 1 is up). With `run.sh` these are positional arguments, for example `./run.sh loglevel=0 postloglevel=0`; see [`run-script.md`](../build/run-script.md).
-
-## API
+What happens in the kernel is written with `klog`. It goes to the screen, to the serial port and to memory, where `dmesg` finds it.
 
 ```c
-// Primary logging macro
-#define klog(level, fmt, ...) \
-    _klog(level, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#include <klog.h>
 
-// Convenience macros
-#define klog_debug(fmt, ...)  klog(KLOG_DEBUG, fmt, ##__VA_ARGS__)
-#define klog_info(fmt, ...)   klog(KLOG_INFO,  fmt, ##__VA_ARGS__)
-#define klog_warn(fmt, ...)   klog(KLOG_WARN,  fmt, ##__VA_ARGS__)
-#define klog_error(fmt, ...)  klog(KLOG_ERROR, fmt, ##__VA_ARGS__)
+KLOG_SUBSYSTEM("nvme");                 /* once in each file */
+
+klog(KLOG_INFO, "%s: %llu MiB", disk->name, size);
+klog(KLOG_ERROR, "the controller does not answer");
 ```
 
-## Log Record Format
+A message is one line of at most 511 bytes, and needs no newline. The format is that of `printf`, without floating-point numbers. `klog` allocates nothing and never sleeps.
 
-Each log record consists of:
-
-```
-[<timestamp_ns>] [<cpu>] <level> <file>:<line>: <message>
-```
-
-Example:
-
-```
-[    0.123456] [0] INFO  mm/buddy.c:87: buddy allocator: 2048 MB free
-[    0.234567] [0] INFO  fs/ext4.c:44: ext4: mounted root filesystem
-[    0.345678] [2] WARN  sched/mlfq.c:201: CPU 2: run queue starvation detected
-```
-
-Timestamps are nanoseconds since boot, from the TSC of the processor. KVM tells a guest how fast it is, and so do many processors of Intel (CPUID leaf 0x15). Otherwise the kernel measures it at boot, against the PIT.
-
-## Output Sinks
-
-| Sink | When active | Notes |
+| Level | Number | For |
 |---|---|---|
-| Serial (COM1) | Always (after `klog_serial_init`) | 115200 8N1, direct port I/O |
-| Ring buffer | Always | In-memory circular buffer, exposed to userspace via `/dev/klog` |
-| Framebuffer | After display init | Scrolling text console on screen |
+| `KLOG_DEBUG` | 0 | Details that only help with a bug in that part |
+| `KLOG_INFO` | 1 | What was found and what is ready |
+| `KLOG_WARN` | 2 | Something is wrong, and it goes on |
+| `KLOG_ERROR` | 3 | Something did not work |
+| `KLOG_FATAL` | 4 | It cannot go on |
 
-### Ring Buffer
+Do not write a message for something that programs do all the time, such as starting a process: those push out the others.
 
-The in-kernel ring buffer is a lock-free single-producer multiple-consumer design:
+## On the Screen
 
-- Size: 1 MB (configurable at build time).
-- Producers: any kernel code calling `klog`.
-- Consumers: the `/dev/klog` device (userspace log daemon reads from here).
-
-When the buffer is full, the oldest records are overwritten (wrap-around). Consumers must track their read position.
-
-## Kernel Log Buffer (`/dev/klog`)
-
-A character device at `/dev/klog` exposes the ring buffer to userspace:
-
-- `read()`: Returns available log records from the consumer's current position.
-- `poll()`/`epoll`: Becomes readable when new records are available.
-- A userspace log daemon (part of the init system) reads from `/dev/klog` and writes to `/var/log/kernel.log`.
-
-## Rate Limiting
-
-To prevent log flooding from buggy code:
-
-```c
-// Emit at most once per second for a given call site
-klog_ratelimited(KLOG_WARN, "unexpected condition at %s", name);
+```
+[    0.078606 cpu0  nvme       /I] nvme0n1: 64 MiB
 ```
 
-Rate limiting is per call site using a per-site `rate_limit_t` struct with a token bucket.
+That is the time since the boot in seconds, the processor, the subsystem and the level. The time comes from the TSC of the processor. KVM tells a guest how fast it is, and so do many processors of Intel (CPUID leaf 0x15). Otherwise the kernel measures it at boot, against the PIT. Until then the time is 0.
 
-## Early Boot Logging
+Two words on the command line of the kernel say from which level on messages are shown: `loglevel=N` during the boot (0 if it is not there), and `postloglevel=N` when init runs (2). With `run.sh` they are arguments, as in `./run.sh loglevel=0 postloglevel=0`; see [run-script.md](../build/run-script.md). `klog_set_subsystem_level()` sets it for one subsystem.
 
-Before `klog_init()` is called, the kernel uses a minimal serial output function (`early_printk`) that writes directly to COM1 without buffering or level filtering. Messages are prefixed with `[early]`.
+## In Memory
+
+The last messages are in a ring of 128 KiB (`klog_buffer.h`), about a thousand of them. A new one replaces the oldest. Those from `KLOG_INFO` on are kept even if they are not shown, and `KLOG_DEBUG` only if it is shown at that time.
+
+The report of a [panic](panic-system.md) ends with the last ten.
+
+## For Programs
+
+`/dev/kmsg` has the format of Linux. Only root can open it, as there are addresses of the kernel in it.
+
+```
+6,41,78606,-;nvme0n1: 64 MiB
+ SUBSYSTEM=nvme
+ CPU=0
+```
+
+The first line has the level as in `syslog`, the number of the message, the time in microseconds, and the text. In the text, a byte that is no printable ASCII character, and a backslash, is `\xNN`.
+
+| Call | |
+|---|---|
+| `read` | The next message. `EINVAL` if it does not fit. It waits for one, or is `EAGAIN` with `O_NONBLOCK`. `EPIPE`, once, if messages were replaced before they were read |
+| `write` | Adds a message from the subsystem `user`. It can start with a level, as in `<3>text` |
+| `lseek` | To the oldest message with `SEEK_SET`, or behind the newest with `SEEK_END`. The offset is 0 |
+| `poll` | Readable if there is a message that was not read |
+
+Who waits is woken by the next tick of the clock, up to 10 ms later. A message can come from code that holds the locks of the scheduler, where waking somebody is not possible.
+
+`dmesg` prints them. `dmesg -l warn+` shows only what went wrong, `-T` has the date, and `-w` waits for more. `dmesg --help` lists the rest.
+
+## Not There Yet
+
+- A daemon that writes them to `/var/log`, and `syslog(3)` for programs.
+- Values with a name in a message, to search for.
+- A limit for messages that come too often.
 
 ## Related Documents
 

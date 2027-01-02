@@ -85,4 +85,4 @@ struct trace_event_header {
 - [overview.md](overview.md)
 - [performance-counters.md](performance-counters.md)
 - [observability-api.md](observability-api.md)
-- [event-logging.md](event-logging.md)
+- [kernel/logging.md](../kernel/logging.md)

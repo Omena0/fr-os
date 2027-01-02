@@ -45,7 +45,6 @@
         "debugging/overview": "Overview",
         "debugging/serial-diagnostics": "Serial Diagnostics",
         "debugging/debug-filesystem": "Debug Filesystem",
-        "debugging/event-logging": "Event Logging",
         "debugging/kernel-tracing": "Kernel Tracing",
         "debugging/observability-api": "Observability API",
         "debugging/performance-counters": "Performance Counters",

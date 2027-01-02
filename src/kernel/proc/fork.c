@@ -1,7 +1,6 @@
 /*
  * fork.c - new processes and threads: fork(2), clone(2) and thread_create.
  */
-#include <klog.h>
 #include <process.h>
 #include <sched.h>
 #include <signals.h>
@@ -16,9 +15,6 @@
 static __noreturn void fork_child_start(void *arg)
 {
     struct task *t = arg;
-
-    klog_emit(KLOG_DEBUG, "process", "fork_child_start: pid=%u rip=%p rsp=%p",
-          t->pid, (void *)(intptr_t)t->user_rip, (void *)(intptr_t)t->user_rsp);
 
     /*
      * RAX = 0 is the entire contract of fork's return value in the child.

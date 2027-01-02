@@ -244,8 +244,6 @@ static __noreturn void idle_thread(void *arg)
 
 	UNUSED(arg);
 
-	klog_emit(KLOG_DEBUG, "sched", "idle_thread: START pid=%u", current_task()->pid);
-
 	for (;;) {
         u64 flags;
 
@@ -272,8 +270,6 @@ static __noreturn void idle_thread(void *arg)
         spinlock_unlock_irqrestore(&rq->lock, flags);
 
         if (work || global_has_runnable(this_cpu_id())) {
-            klog_emit(KLOG_DEBUG, "sched", "idle: work=%d global=%d, scheduling",
-                      work, global_has_runnable(this_cpu_id()));
             schedule();
             continue;
         }

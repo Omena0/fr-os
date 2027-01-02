@@ -9,7 +9,7 @@ This section documents the facilities available for debugging and observing syst
 | Component | Description | Document |
 |---|---|---|
 | Kernel tracing | Lightweight tracepoints with ring-buffer output | [kernel-tracing.md](kernel-tracing.md) |
-| Event logging | Structured subsystem events with priority levels | [event-logging.md](event-logging.md) |
+| Event logging | Structured subsystem events with priority levels | [kernel/logging.md](../kernel/logging.md) |
 | Hardware counters | PMU (Performance Monitoring Unit) via RDPMC[^intel-sdm-pmu] | [performance-counters.md](performance-counters.md) |
 | Profiling | Sampling-based CPU profiler | [profiling.md](profiling.md) |
 | Debug filesystem | /proc and /debug pseudo-filesystems | [debug-filesystem.md](debug-filesystem.md) |
@@ -26,7 +26,7 @@ This section documents the facilities available for debugging and observing syst
 ## Related Documents
 
 - [kernel-tracing.md](kernel-tracing.md)
-- [event-logging.md](event-logging.md)
+- [kernel/logging.md](../kernel/logging.md)
 - [performance-counters.md](performance-counters.md)
 - [profiling.md](profiling.md)
 - [debug-filesystem.md](debug-filesystem.md)

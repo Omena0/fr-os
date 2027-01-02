@@ -10,6 +10,7 @@
 #include <export.h>
 #include <interrupt.h>
 #include <io.h>
+#include <klog_buffer.h>
 #include <kprintf.h>
 #include <kstring.h>
 #include <ktime.h>
@@ -21,6 +22,7 @@
 #include <version.h>
 
 #define MAX_TASKS_SHOWN 40
+#define MESSAGES_SHOWN  10
 #define CODE_BEFORE     16
 #define CODE_BYTES      32
 
@@ -183,6 +185,19 @@ static void show_tasks(void)
         (unsigned long long)pmm_total_bytes() / 1024);
 }
 
+static void show_messages(void)
+{
+    static struct klog_entry entry;
+    u64 next = klog_next_number();
+
+    klog_break_lock();
+    say("\nLast messages:\n");
+    for (u64 i = next > MESSAGES_SHOWN ? next - MESSAGES_SHOWN : 0;
+         i < next && klog_fetch(i, &entry); i = entry.number + 1)
+        say("  [%5llu.%06llu] %s: %s\n", (unsigned long long)entry.time / 1000000,
+            (unsigned long long)entry.time % 1000000, entry.subsystem, entry.text);
+}
+
 /* --------------------------------------------------------------- panics ----- */
 
 static __noreturn void panic_common(const char *fmt, __builtin_va_list ap,
@@ -213,6 +228,7 @@ static __noreturn void panic_common(const char *fmt, __builtin_va_list ap,
     }
     show_calls(f, frame_pointer);
     show_tasks();
+    show_messages();
     say("\nThe system has stopped.\n");
     console_sync();
     halt();

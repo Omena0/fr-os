@@ -87,6 +87,7 @@
 - The kernel is protected from its own mistakes: its code is read-only, its data is not executable, and it cannot use the memory of programs by accident (SMEP, SMAP).
 - System calls take a third of the time, starting a program and switching between two less than half. Copying memory is 30 times as fast in programs, and reading and writing files and pipes about four times.
 - Added `bench`, which measures how fast the system is, and `make bench`, which compares it with Linux.
+- Added `dmesg` and `/dev/kmsg`: the last messages of the kernel, also those that were not shown. The report of a panic ends with the last ten.
 
 ## 0D
 

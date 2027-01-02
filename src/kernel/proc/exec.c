@@ -248,7 +248,7 @@ static int load(struct task *t, const void *image, size_t size, const char *name
     t->user_rflags = USER_RFLAGS;
     t->fs_base = 0;
     strlcpy(t->comm, slash ? slash + 1 : name, sizeof(t->comm));
-    klog(KLOG_INFO, "\"%s\" starts at %#lx", name, (unsigned long)info.entry);
+    klog(KLOG_DEBUG, "\"%s\" starts at %#lx", name, (unsigned long)info.entry);
     return 0;
 }
 

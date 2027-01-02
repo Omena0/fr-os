@@ -34,6 +34,10 @@ Tasks:
       1 init            sleeps   wait_for_event+0x520/0x5b0 (proc/wait.c)
       5 insmod          running
 Memory: 4153120 of 4156408 KiB are free
+
+Last messages:
+  ...
+  [    0.108112] module: test_crash: 12 KiB at 0xffffffffc0000000
 ```
 
 | Part | |
@@ -43,6 +47,7 @@ Memory: 4153120 of 4156408 KiB are free
 | `Registers`, `Code` | Only for an exception. The instruction that failed starts at the brackets |
 | `Called from` | The innermost call first. A line with `?` is what was on top of the stack: the caller if the function has no frame, and otherwise it may be an old address |
 | `Tasks` | What the others do, and in which function they wait |
+| `Last messages` | The last ten [messages](logging.md), also those that were not shown |
 
 `addr2line -e build/kernel.elf ADDRESS` gives the line for an address.
 
