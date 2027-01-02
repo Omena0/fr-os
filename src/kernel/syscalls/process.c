@@ -87,13 +87,13 @@ long sc_fork(struct syscall_regs *r)
     /*
      * The child resumes at the instruction after the syscall, which is only
      * knowable from the register frame the entry path built. A fresh child has
-     * no frame of its own, so the whole register state travels to sys_fork();
+     * no frame of its own, so the whole register state travels along;
      * it must re-enter the parent's compiled code with the parent's
      * callee-saved registers intact.
      */
     struct fork_regs fr;
     fork_regs_from_frame(&fr, r);
-    return sys_fork(&fr);
+    return process_clone(&(struct clone_request){ .exit_signal = SIGCHLD }, &fr);
 }
 
 long sc_execve(struct syscall_regs *r)
@@ -126,21 +126,96 @@ long sc_waitid(struct syscall_regs *r)
                       (u64)(u32)arg3(r));
 }
 
+/* clone(flags, stack, parent_tid, child_tid, tls) */
 long sc_clone(struct syscall_regs *r)
 {
+    /* Only the low half counts, as in Linux, so the flags of clone3 alone are not here. */
+    struct clone_request rq = {
+        .flags = (u32)arg0(r) & ~(u32)CSIGNAL,
+        .exit_signal = (int)(arg0(r) & CSIGNAL),
+        .stack = arg1(r),
+        .parent_tid = arg2(r),
+        .child_tid = arg3(r),
+        .tls = arg4(r),
+    };
     struct fork_regs fr;
+
+    if (rq.flags & CLONE_PIDFD) {
+        if (rq.flags & (CLONE_PARENT_SETTID | CLONE_DETACHED))
+            return -EINVAL;
+        rq.pidfd = rq.parent_tid;
+    }
     fork_regs_from_frame(&fr, r);
-    return sys_clone(arg0(r), arg1(r), arg2(r), arg3(r), arg4(r),
-                     r->rip, r->rsp, r->rflags, &fr);
+    return process_clone(&rq, &fr);
+}
+
+/* A struct of a program that is older or newer than this kernel. What the kernel does not know
+ * has to be 0. */
+static long clone_args_from_user(u64 from, u64 size, struct clone_args *args)
+{
+    u8 more;
+
+    if (size < CLONE_ARGS_SIZE_VER0)
+        return -EINVAL;
+    if (size > PAGE_SIZE)
+        return -E2BIG;
+    *args = (struct clone_args){ 0 };
+    if (copy_from_user(args, from, MIN(size, sizeof(*args))) < 0)
+        return -EFAULT;
+    for (u64 at = sizeof(*args); at < size; at++) {
+        if (copy_from_user(&more, from + at, 1) < 0)
+            return -EFAULT;
+        if (more)
+            return -E2BIG;
+    }
+    return 0;
+}
+
+long sc_clone3(struct syscall_regs *r)
+{
+    struct clone_request rq;
+    struct clone_args args;
+    struct fork_regs fr;
+    long rc = clone_args_from_user(arg0(r), arg1(r), &args);
+
+    if (rc < 0)
+        return rc;
+    if ((args.flags & (CSIGNAL | CLONE_DETACHED)) || args.exit_signal >= NSIG ||
+        ((args.flags & CLONE_THREAD) && args.exit_signal) || !args.stack != !args.stack_size ||
+        args.stack + args.stack_size < args.stack || args.set_tid || args.set_tid_size ||
+        args.cgroup)
+        return -EINVAL;
+    rq = (struct clone_request){
+        .flags = args.flags,
+        .exit_signal = (int)args.exit_signal,
+        .stack = args.stack + args.stack_size,
+        .parent_tid = args.parent_tid,
+        .child_tid = args.child_tid,
+        .pidfd = args.pidfd,
+        .tls = args.tls,
+    };
+    fork_regs_from_frame(&fr, r);
+    return process_clone(&rq, &fr);
 }
 
 long sc_thread_create(struct syscall_regs *r)
 {
+    struct clone_request rq = {
+        .flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+                 CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID,
+        .start = arg0(r),
+        .argument = arg1(r),
+        .stack = arg2(r),
+        .tls = arg3(r),
+        .parent_tid = arg4(r),
+        .child_tid = arg5(r),
+    };
     struct fork_regs fr;
 
+    if (!rq.start)
+        return -EFAULT;
     fork_regs_from_frame(&fr, r);
-    return sys_thread_create(arg0(r), arg1(r), arg2(r), arg3(r),
-                             arg4(r), arg5(r), &fr);
+    return process_clone(&rq, &fr);
 }
 
 long sc_getpgid(struct syscall_regs *r)

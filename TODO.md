@@ -23,11 +23,6 @@ Needed for bigger software, but a lot works without it.
 
 ### Processes and threads
 
-- [ ] **System calls for processes**
-  - [x] `prctl`, and those for users and groups
-  - [ ] `clone3`
-  - [ ] `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`
-
 - [ ] **Scheduler** ([docs](docs/src/syscalls/scheduling-syscalls.md))
   - [x] Queues for 8 normal levels and idle
   - [ ] Queues for real time and deadlines, which are written but were never in use

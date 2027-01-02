@@ -2,6 +2,7 @@
  * wait.c - what parents learn about their children: wait4(2) and waitid(2).
  */
 #include <kstring.h>
+#include <pidfd.h>
 #include <process.h>
 #include <sched.h>
 #include <signals.h>
@@ -11,6 +12,8 @@
 #include <uapi/resource.h>
 #include <uapi/wait.h>
 #include <usage.h>
+
+#define WAIT_KINDS (__WNOTHREAD | __WALL | __WCLONE)
 
 /* Which children a wait is for: a waitid(2) idtype and id. */
 struct wait_selector {
@@ -27,9 +30,14 @@ struct wait_event {
 };
 
 /* Threads are on the list of children too, but are not children of their process. */
-static bool wait_selects(const struct wait_selector *sel, const struct task *child)
+static bool wait_selects(const struct wait_selector *sel, u32 options,
+                         const struct task *child)
 {
+    bool other = child->process->exit_signal != SIGCHLD;
+
     if (child->pid != child->tgid)
+        return false;
+    if (!(options & __WALL) && other != !!(options & __WCLONE))
         return false;
     switch (sel->idtype) {
     case P_PID:  return (s64)child->pid == sel->id;
@@ -90,12 +98,12 @@ static long wait_scan(struct task *me, const struct wait_selector *sel,
 
     ev->child = NULL;
     list_for_each_entry(parent, &task_all_list, all_node) {
-        if (parent->process != me->process)
+        if (parent->process != me->process || ((options & __WNOTHREAD) && parent != me))
             continue;
         list_for_each_entry(c, &parent->children, sibling) {
             int code, status;
 
-            if (!wait_selects(sel, c))
+            if (!wait_selects(sel, options, c))
                 continue;
             if (!wait_child_ended(c) || (options & WEXITED))
                 eligible = true;
@@ -233,7 +241,7 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
 
     if (!me)
         return -ESRCH;
-    if (options & ~(u64)(WNOHANG | WUNTRACED | WCONTINUED))
+    if ((u32)options & ~(WNOHANG | WUNTRACED | WCONTINUED | WAIT_KINDS))
         return -EINVAL;
     if (!wait_buffer_ok(me, wstatus, sizeof(int)) ||
         !wait_buffer_ok(me, rusage, sizeof(struct rusage)))
@@ -263,6 +271,19 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage)
     return rc;
 }
 
+/* The child of a pidfd. One that is O_NONBLOCK says so for the wait too. */
+static long select_pidfd(struct wait_selector *sel, bool *nonblock)
+{
+    struct file *f = fd_get(current_task(), (int)sel->id);
+    const struct task *leader = f ? pidfd_task(f) : NULL;
+
+    if (leader)
+        *sel = (struct wait_selector){ P_PID, leader->pid };
+    *nonblock = f && (f->f_flags & O_NONBLOCK);
+    file_put(f);
+    return leader ? 0 : f ? -EINVAL : -EBADF;
+}
+
 /* waitid(2). With WNOHANG and nothing to report, the information is all zero,
  * so si_pid tells the two outcomes apart. */
 long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options)
@@ -272,24 +293,32 @@ long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options)
     struct wait_selector sel = { idtype, id };
     struct wait_event ev;
     struct siginfo_t info;
+    bool nonblock = false;
     long rc;
 
     if (!me)
         return -ESRCH;
-    if ((options & ~(u64)(events | WNOHANG | WNOWAIT)) || !(options & events))
+    if (((u32)options & ~(events | WNOHANG | WNOWAIT | WAIT_KINDS)) || !(options & events))
         return -EINVAL;
-    if (idtype != P_ALL && idtype != P_PID && idtype != P_PGID)
+    if (idtype != P_ALL && idtype != P_PID && idtype != P_PGID && idtype != P_PIDFD)
         return -EINVAL;
     if (idtype != P_ALL && (id < 0 || (id == 0 && idtype == P_PID)))
         return -EINVAL;
     if (idtype == P_PGID && id == 0)
         sel.id = (s64)me->pgid;
+    if (idtype == P_PIDFD) {
+        rc = select_pidfd(&sel, &nonblock);
+        if (rc < 0)
+            return rc;
+    }
     if (!wait_buffer_ok(me, infop, sizeof(info)))
         return -EFAULT;
 
-    rc = wait_for_event(me, &sel, (u32)options, &ev);
+    rc = wait_for_event(me, &sel, (u32)options | (nonblock ? WNOHANG : 0), &ev);
     if (rc < 0)
         return rc;
+    if (!ev.child && nonblock && !(options & WNOHANG))
+        return -EAGAIN;
 
     memset(&info, 0, sizeof(info));
     if (ev.child) {

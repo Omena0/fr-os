@@ -314,7 +314,7 @@ static int test_clone_basic(void) {
      * a malloc failure here would be a false positive about the clone. */
     unsigned char stack[65536];
     int child_tid = 0;
-    int flags = 0; /* No CLONE_VM = new process */
+    int flags = SIGCHLD; /* No CLONE_VM = new process */
     long ret = syscall5(SYS_clone, flags,
                 (long)(stack + sizeof(stack)), 0,
                 (long)&child_tid, 0);

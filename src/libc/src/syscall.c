@@ -22,6 +22,7 @@
 #include <uapi/signal.h>
 #include <uapi/mount.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <time.h>
 #include <uapi/timex.h>
 #include <unistd.h>
@@ -669,6 +670,19 @@ int sys_sched_yield(void)
 int sys_getcpu(unsigned *cpu, void *cache)
 {
     return (int)check0(__syscall2(SYS_getcpu, (long)cpu, (long)cache));
+}
+
+long syscall(long number, ...)
+{
+    long a[6];
+    va_list args;
+
+    /* Those that the call does not have are not looked at. */
+    va_start(args, number);
+    for (int i = 0; i < 6; i++)
+        a[i] = va_arg(args, long);
+    va_end(args);
+    return check0(__syscall6(number, a[0], a[1], a[2], a[3], a[4], a[5]));
 }
 
 int sys_clock_settime(clockid_t clock, const struct timespec *ts)

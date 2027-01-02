@@ -42,6 +42,7 @@ struct sig_process {
     int exit_code;
     int term_signal;            /* or 0 */
     struct task *survivor;      /* the thread that ends the others by execve */
+    int exit_signal;            /* for the parent when it ends: SIGCHLD, another one or 0 */
 
     /* Set by prctl(2), on no lock. */
     int parent_death_signal;    /* to get when the parent ends, or 0 */
@@ -65,6 +66,8 @@ void signal_free(struct task *t);
  * be sure to run after this, because it counts as live. */
 void signal_inherit(struct task *child, struct task *parent, bool share_actions,
                     bool same_process);
+/* No signal has a handler any more. */
+void signal_drop_handlers(struct task *t);
 
 /*
  * A thread is never ended from outside. It is woken, leaves the system call it is
@@ -146,6 +149,13 @@ void signal_send_to_process(struct sig_process *p, const struct siginfo_t *info)
 void signal_send_to_thread(struct sig_process *p, u32 tid, const struct siginfo_t *info);
 /* Whether the signal waits there to be taken. */
 bool signal_is_queued(struct sig_process *p, u32 tid, int sig);
+
+/* As the current process would with kill(2), or with rt_sigqueueinfo(2) if `uinfo` is not 0.
+ * `leader` stands for the process. */
+long signal_send_checked(struct task *leader, s64 sig, u64 uinfo);
+
+/* Woken when a process ends. */
+extern struct wait_queue process_ends;
 
 /* What is pending for the current task, blocked or not, and taking the first of `mask`
  * without delivering it. Returns the signal, or 0 if there is none. */

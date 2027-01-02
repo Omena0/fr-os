@@ -1,12 +1,14 @@
 /*
- * fork.c - new processes and threads: fork(2), clone(2) and thread_create.
+ * fork.c - new processes and threads, for fork(2), clone(2), clone3(2) and thread_create.
  */
 #include <limits.h>
+#include <pidfd.h>
 #include <process.h>
 #include <sched.h>
 #include <signals.h>
 #include <spinlock.h>
 #include <task.h>
+#include <waitqueue.h>
 #include <uapi/errno.h>
 
 /*
@@ -34,147 +36,183 @@ static __noreturn void fork_child_start(void *arg)
     __builtin_unreachable();
 }
 
-static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid,
-                       u64 tls, u64 caller_rip, u64 caller_rsp,
-                       u64 caller_rflags, const struct fork_regs *fr,
-                       u64 start, u64 start_arg)
+static bool flags_are_valid(u64 flags)
 {
-    const u64 supported = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
-                          CLONE_THREAD | CLONE_SETTLS | CLONE_PARENT_SETTID |
-                          CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID;
-    struct task *me = current_task();
-    struct address_space *new_mm;
-    struct task *child;
-    bool do_copy = !(flags & CLONE_VM);
+    const u64 supported = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_PIDFD |
+                          CLONE_VFORK | CLONE_THREAD | CLONE_SETTLS | CLONE_PARENT_SETTID |
+                          CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_CLEAR_SIGHAND;
+    /* About things that there are not, or that are so anyway. */
+    const u64 harmless = CLONE_SYSVSEM | CLONE_DETACHED | CLONE_UNTRACED | CLONE_IO;
+    const u64 thread = CLONE_VM | CLONE_SIGHAND;
 
-    if (!me || !me->mm)
-        return -EFAULT;
-    if (!fr || (flags & ~supported))
-        return -EINVAL;
-    if ((flags & CLONE_SIGHAND) && !(flags & CLONE_VM))
-        return -EINVAL;
-    if ((flags & CLONE_THREAD) &&
-        (flags & (CLONE_VM | CLONE_SIGHAND)) != (CLONE_VM | CLONE_SIGHAND))
-        return -EINVAL;
-    if ((flags & CLONE_PARENT_SETTID) && !parent_tid)
-        return -EFAULT;
-    if ((flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) && !child_tid)
-        return -EFAULT;
-    if ((flags & CLONE_PARENT_SETTID) &&
-        user_write_range_prepare(me->mm, parent_tid, sizeof(u32)) < 0)
-        return -EFAULT;
-    if (start && (!child_stack || !user_range_ok(me->mm, start, 1)))
-        return -EFAULT;
+    if (flags & ~(supported | harmless))
+        return false;
+    if ((flags & CLONE_SIGHAND) && (!(flags & CLONE_VM) || (flags & CLONE_CLEAR_SIGHAND)))
+        return false;
+    return !(flags & CLONE_THREAD) ||
+           ((flags & thread) == thread && !(flags & CLONE_PIDFD));
+}
 
-    if (!limits_allow_task())
-        return -EAGAIN;
+/* Nothing has to be undone for a bad address when this is asked first. */
+static bool can_store(struct address_space *mm, bool wanted, u64 address)
+{
+    return !wanted || (address && user_write_range_prepare(mm, address, sizeof(u32)) == 0);
+}
 
-    if (do_copy) {
-        new_mm = mm_fork(me->mm);
-        if (!new_mm)
-            return -ENOMEM;
-    } else {
-        new_mm = me->mm;
+static struct wait_queue vfork_ends = WAIT_QUEUE_INIT(vfork_ends);
+
+void process_vfork_done(struct task *t)
+{
+    if (__atomic_exchange_n(&t->vfork_child, false, __ATOMIC_ACQ_REL))
+        wait_queue_wake(&vfork_ends);
+}
+
+/* The child uses the memory of this task, maybe even its stack, so only the end of the process
+ * ends the wait before the child lets go. A handler has to wait as well. */
+static void wait_for_vfork(struct task *me, struct task *child)
+{
+    struct waiter_entry entry;
+    struct waiter waiter;
+    u64 mask = me->sig_mask;
+
+    me->sig_mask = ~SIG_UNBLOCKABLE;
+    waiter_init(&waiter);
+    waiter_add(&waiter, &entry, &vfork_ends);
+    for (;;) {
+        waiter_reset(&waiter);
+        if (!__atomic_load_n(&child->vfork_child, __ATOMIC_ACQUIRE) || signal_interrupted())
+            break;
+        waiter_sleep(&waiter, WAIT_FOREVER);
     }
+    wait_queue_remove(&entry.entry);
+    me->sig_mask = mask;
+}
 
-    child = task_alloc(me->comm, new_mm);
-    if (!child) {
-        if (do_copy)
-            mm_put(new_mm);
-        return -ENOMEM;
-    }
-    if (do_copy)
-        mm_put(new_mm);
+/* What the child starts with in user mode. */
+static int set_registers(struct task *child, const struct clone_request *rq,
+                         const struct fork_regs *fr)
+{
+    struct fork_regs *regs = &child->user_fork_regs;
+    const u64 return_address = 0;
 
-    if ((flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) &&
-        user_write_range_prepare(new_mm, child_tid, sizeof(u32)) < 0) {
-        task_put(child);
-        return -EFAULT;
-    }
-
-    u64 user_stack = child_stack;
-    if (start) {
-        u64 return_address = 0;
-        user_stack = ALIGN_DOWN(child_stack, 16) - sizeof(u64);
-        if (copy_to_mm(new_mm, user_stack, &return_address,
-                       sizeof(return_address)) < 0) {
-            task_put(child);
+    *regs = *fr;
+    regs->rflags |= 1ULL << 9;
+    if (rq->stack)
+        regs->rsp = rq->stack;
+    if (rq->start) {
+        regs->rip = rq->start;
+        regs->rdi = rq->argument;
+        regs->rsp = ALIGN_DOWN(rq->stack, 16) - sizeof(u64);
+        if (copy_to_mm(child->mm, regs->rsp, &return_address, sizeof(return_address)) < 0)
             return -EFAULT;
-        }
     }
+    child->user_rip = regs->rip;
+    child->user_rsp = regs->rsp;
+    child->user_rflags = regs->rflags;
+    return 0;
+}
 
-    if (fd_table_inherit(child, me, (flags & CLONE_FILES) != 0) < 0) {
-        task_put(child);
+static struct task *child_alloc(struct task *me, u64 flags)
+{
+    struct address_space *mm = flags & CLONE_VM ? me->mm : mm_fork(me->mm);
+    struct task *child = mm ? task_alloc(me->comm, mm) : NULL;
+
+    if (!(flags & CLONE_VM))
+        mm_put(mm);             /* the child has its own reference */
+    return child;
+}
+
+/* Everything that can fail. On an error the caller drops the child. */
+static long child_prepare(struct task *child, struct task *me, const struct clone_request *rq,
+                          const struct fork_regs *fr)
+{
+    const u64 flags = rq->flags;
+    long fd;
+
+    if (!can_store(child->mm, flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID),
+                   rq->child_tid) ||
+        set_registers(child, rq, fr) < 0)
+        return -EFAULT;
+    if (fd_table_inherit(child, me, (flags & CLONE_FILES) != 0) < 0)
         return -ENOMEM;
-    }
 
     task_inherit(child, me);
     child->tgid = (flags & CLONE_THREAD) ? me->tgid : child->pid;
     child->ppid = (flags & CLONE_THREAD) ? me->ppid : me->tgid;
-    child->pgid = me->pgid;
-    child->sid = me->sid;
     child->parent = me;
     if (flags & CLONE_SETTLS)
-        child->fs_base = tls;
-
-    child->user_fork_regs = *fr;
-    child->user_rip = start ? start : caller_rip;
-    child->user_rsp = start ? user_stack : (child_stack ? child_stack : caller_rsp);
-    child->user_rflags = caller_rflags | (1ULL << 9);
-    child->user_fork_regs.rip = child->user_rip;
-    child->user_fork_regs.rsp = child->user_rsp;
-    child->user_fork_regs.rflags = child->user_rflags;
-    if (start)
-        child->user_fork_regs.rdi = start_arg;
+        child->fs_base = rq->tls;
     if (flags & CLONE_CHILD_CLEARTID)
-        child->clear_child_tid = child_tid;
+        child->clear_child_tid = rq->child_tid;
+    child->vfork_child = flags & CLONE_VFORK;
+    child->thread_fn = fork_child_start;
+    child->thread_arg = child;
 
-    if (flags & CLONE_CHILD_SETTID) {
-        u32 tid = child->tid;
-        if (copy_to_mm(new_mm, child_tid, &tid, sizeof(tid)) < 0) {
-            task_put(child);
+    if ((flags & CLONE_CHILD_SETTID) &&
+        copy_to_mm(child->mm, rq->child_tid, &child->tid, sizeof(child->tid)) < 0)
+        return -EFAULT;
+    if ((flags & CLONE_PARENT_SETTID) &&
+        copy_to_user(rq->parent_tid, &child->tid, sizeof(child->tid)) < 0)
+        return -EFAULT;
+    if (flags & CLONE_PIDFD) {
+        fd = pidfd_create(child, 0);
+        if (fd < 0)
+            return fd;
+        if (copy_to_user(rq->pidfd, &(int){ (int)fd }, sizeof(int)) < 0) {
+            fd_close(me, (int)fd);
             return -EFAULT;
         }
     }
-    if ((flags & CLONE_PARENT_SETTID) &&
-        copy_to_user(parent_tid, &child->tid, sizeof(child->tid)) < 0) {
-        task_put(child);
+    return 0;
+}
+
+long process_clone(const struct clone_request *rq, const struct fork_regs *fr)
+{
+    struct task *me = current_task();
+    struct task *child;
+    u64 irq;
+    long rc;
+
+    if (!me || !me->mm)
         return -EFAULT;
+    if (!flags_are_valid(rq->flags) || rq->exit_signal < 0 || rq->exit_signal >= NSIG)
+        return -EINVAL;
+    if (!can_store(me->mm, rq->flags & CLONE_PARENT_SETTID, rq->parent_tid) ||
+        !can_store(me->mm, rq->flags & CLONE_PIDFD, rq->pidfd) ||
+        (rq->start && (!rq->stack || !user_range_ok(me->mm, rq->start, 1))))
+        return -EFAULT;
+    if (!limits_allow_task())
+        return -EAGAIN;
+
+    child = child_alloc(me, rq->flags);
+    if (!child)
+        return -ENOMEM;
+    rc = child_prepare(child, me, rq, fr);
+    if (rc < 0) {
+        task_put(child);
+        return rc;
     }
 
-    child->thread_fn = fork_child_start;
-    child->thread_arg = child;
-    signal_inherit(child, me, (flags & CLONE_SIGHAND) != 0,
-                   (flags & CLONE_THREAD) != 0);
-    u64 child_flags = spinlock_irqsave(&task_all_lock);
+    /* From here on nothing fails, and the child counts as a live thread or process. */
+    signal_inherit(child, me, (rq->flags & CLONE_SIGHAND) != 0,
+                   (rq->flags & CLONE_THREAD) != 0);
+    if (rq->flags & CLONE_CLEAR_SIGHAND)
+        signal_drop_handlers(child);
+    if (!(rq->flags & CLONE_THREAD))
+        child->process->exit_signal = rq->exit_signal;
+
+    irq = spinlock_irqsave(&task_all_lock);
     list_add_tail(&child->sibling, &me->children);
     refcount_inc(&child->refs);
-    spinlock_unlock_irqrestore(&task_all_lock, child_flags);
+    spinlock_unlock_irqrestore(&task_all_lock, irq);
+
+    rc = (long)child->tid;
+    if (rq->flags & CLONE_VFORK)
+        task_get(child);
     sched_add(child);
-    return (long)child->tid;
-}
-
-long sys_fork(const struct fork_regs *fr)
-{
-    return clone_task(0, 0, 0, 0, 0, fr->rip, fr->rsp, fr->rflags, fr, 0, 0);
-}
-
-long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tls,
-               u64 caller_rip, u64 caller_rsp, u64 caller_rflags,
-               const struct fork_regs *fr)
-{
-    return clone_task(flags, child_stack, parent_tid, child_tid, tls,
-                      caller_rip, caller_rsp, caller_rflags, fr, 0, 0);
-}
-
-long sys_thread_create(u64 start, u64 arg, u64 child_stack, u64 tls,
-               u64 parent_tid, u64 child_tid, const struct fork_regs *fr)
-{
-    if (!fr)
-        return -EINVAL;
-    return clone_task(CLONE_VM | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
-                      CLONE_SETTLS | CLONE_PARENT_SETTID |
-                      CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID,
-                      child_stack, parent_tid, child_tid, tls,
-                      fr->rip, fr->rsp, fr->rflags, fr, start, arg);
+    if (rq->flags & CLONE_VFORK) {
+        wait_for_vfork(me, child);
+        task_put(child);
+    }
+    return rc;
 }

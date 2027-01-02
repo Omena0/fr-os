@@ -474,6 +474,7 @@ long process_exec(const char *path, u64 argv, u64 envp)
     /* The old tables can only go when the processor does not use them any more. */
     write_cr3(t->mm->pgd);
     mm_put(old);
+    process_vfork_done(t);
     signal_end_other_threads(t);
     cred_write(&cred);
     fd_close_on_exec(t);

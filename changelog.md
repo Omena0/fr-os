@@ -16,6 +16,9 @@
 - The clock can be set, with `date -s`, `clock_settime` and `settimeofday`, and go faster or slower, with `adjtimex` and `adjtime`. Sleeps and timers until a time of day follow it.
 - Fixed: in a program with threads, `read` and other calls that failed with `ECANCELED` ended the thread.
 - `setfsuid` and `setfsgid`: a file server can be its client for files, and stay root for the rest.
+- Descriptors for processes: `pidfd_open`, `pidfd_send_signal`, `pidfd_getfd`, and `waitid` with `P_PIDFD`. `clone3`, and `clone` in the libc.
+- `clone` takes the signal for the end of the child, `CLONE_VFORK` and `CLONE_PIDFD`. As in Linux, a child without `SIGCHLD` needs `__WALL` to be waited for. `vfork` no longer copies the page tables.
+- The libc has `syscall`.
 - Reading or writing something that cannot be, such as an epoll instance, fails with `EINVAL` and not `EBADF`.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 

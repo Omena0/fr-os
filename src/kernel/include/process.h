@@ -123,19 +123,26 @@ long sys_wait4(s64 pid, u64 wstatus, u64 options, u64 rusage);
 /* waitid(2). Returns 0, or a negative errno. `infop` may be 0. */
 long sys_waitid(s64 idtype, s64 id, u64 infop, u64 options);
 
+/* A new process or thread. Addresses are those of the program, and 0 for what is not used. */
+struct clone_request {
+    u64 flags;                  /* CLONE_* (uapi/sched.h), without a signal */
+    int exit_signal;
+    u64 stack;                  /* where it begins, or 0 for the one of the parent */
+    u64 parent_tid, child_tid, pidfd, tls;
+    u64 start, argument;        /* a function to begin with, for thread_create */
+};
+
 /*
- * fork(2).
+ * Returns the id of the child, or a negative errno.
  *
  * `fr` is the parent's saved user register state, borrowed from the syscall
  * frame: the fresh child has no frame of its own and must resume at the
  * parent's syscall return site with the parent's registers.
  */
-long sys_fork(const struct fork_regs *fr);
+long process_clone(const struct clone_request *rq, const struct fork_regs *fr);
 
-/* clone(2): create a child task. flags use the Linux CLONE_* bitmask. */
-long sys_clone(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid, u64 tls, u64 caller_rip, u64 caller_rsp, u64 caller_rflags, const struct fork_regs *fr);
-long sys_thread_create(u64 start, u64 arg, u64 child_stack, u64 tls,
-               u64 parent_tid, u64 child_tid, const struct fork_regs *fr);
+/* The current task has its own memory now, or none any more: a parent in CLONE_VFORK goes on. */
+void process_vfork_done(struct task *t);
 
 /*
  * execve(2). `argv` and `envp` are addresses in the process. When this returns 0 the process

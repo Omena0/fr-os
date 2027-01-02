@@ -269,6 +269,7 @@ struct task {
     int exit_code;
     bool detached;        /* removed from every run queue for good */
     bool reaped;          /* parent has collected the exit status */
+    bool vfork_child;     /* the parent waits until this has its own memory or ends */
     struct address_space *mm;     /* others use task_get_mm() */
     refcount_t refs;
     u64 clear_child_tid;  /* set_tid_address(2) */

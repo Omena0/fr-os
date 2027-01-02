@@ -23,6 +23,7 @@
 #define UAPI_SYSCALL_H
 
 #include <uapi/mman.h>
+#include <uapi/sched.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -282,6 +283,9 @@ struct iovec {
 #define EFD_CLOEXEC   O_CLOEXEC
 #define EFD_NONBLOCK  O_NONBLOCK
 
+/* pidfd_open(2). */
+#define PIDFD_NONBLOCK O_NONBLOCK
+
 /* timerfd(2). */
 #define TFD_TIMER_ABSTIME 0x0001u
 #define TFD_TIMER_CANCEL_ON_SET 0x0002u   /* a read fails with ECANCELED after somebody set the clock */
@@ -323,6 +327,10 @@ struct iovec {
 #define SYS_getrusage     151u
 #define SYS_set_robust_list 152u
 #define SYS_get_robust_list 153u
+#define SYS_pidfd_open    154u
+#define SYS_pidfd_send_signal 155u
+#define SYS_pidfd_getfd   156u
+#define SYS_clone3        157u    /* uapi/sched.h */
 
 /* Sockets. */
 #define SYS_socket      160u
@@ -466,18 +474,6 @@ struct kdirent {
     uint8_t  d_namlen;
     char     d_name[];
 };
-
-/* clone(2) flags. Kept compatible with the widely-deployed Linux values so
- * ported pthreads implementations work unmodified. */
-#define CLONE_VM             0x00000100
-#define CLONE_FS             0x00000200
-#define CLONE_FILES          0x00000400
-#define CLONE_SIGHAND        0x00000800
-#define CLONE_THREAD         0x00010000
-#define CLONE_SETTLS         0x00080000
-#define CLONE_PARENT_SETTID  0x00100000
-#define CLONE_CHILD_CLEARTID 0x00200000
-#define CLONE_CHILD_SETTID   0x01000000
 
 /* open(2) flags. */
 #define O_RDONLY    0x0

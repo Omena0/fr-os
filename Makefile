@@ -683,6 +683,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_mount.c \
 		 tests/runtime/kernel/test_timers.c \
 		 tests/runtime/kernel/test_wall_clock.c \
+		 tests/runtime/kernel/test_clone.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
 		 tests/runtime/kernel/test_ipc_syscalls.c \
 		 tests/runtime/kernel/test_scheduling_syscalls.c \

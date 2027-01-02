@@ -133,8 +133,12 @@ extern int    dup3(int oldfd, int newfd, int flags);
 extern int    pipe(int pipefd[2]);
 extern int    pipe2(int pipefd[2], int flags);
 
+/* Any system call, by its number in sys/syscall.h. Those are not the ones of Linux. */
+extern long   syscall(long number, ...);
+
 extern pid_t  fork(void);
-/* The same: memory is copied only when it is written to, so there is nothing to gain. */
+/* The parent waits, and the child uses its memory, until that calls execve() or _exit(). It may do
+ * nothing else of note, and is faster than after fork() if the parent has much memory. */
 extern pid_t  vfork(void);
 extern int    execve(const char *path, char *const argv[], char *const envp[]);
 extern int    execv(const char *path, char *const argv[]);

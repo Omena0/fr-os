@@ -442,6 +442,7 @@ static void release_resources(struct task *t)
     mm = task_swap_mm(t, NULL);
     write_cr3(kernel_pgd);
     mm_put(mm);
+    process_vfork_done(t);
 }
 
 static void task_free(struct task *t)

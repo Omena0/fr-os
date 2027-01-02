@@ -78,6 +78,7 @@ int signal_alloc(struct task *t)
     spinlock_init(&t->sighand->lock);
     refcount_set(&t->process->refs, 1);
     t->process->live = 1;
+    t->process->exit_signal = SIGCHLD;
     sigqueue_init(&t->process->queue);
     process_timers_init(&t->process->timers);
     limits_init(&t->process->limits);
@@ -204,6 +205,7 @@ static bool sig_take(struct task *t, int sig, struct siginfo_t *info)
 }
 
 struct wait_queue signal_arrivals = WAIT_QUEUE_INIT(signal_arrivals);
+struct wait_queue process_ends = WAIT_QUEUE_INIT(process_ends);
 
 u64 signal_pending(void)
 {
@@ -357,12 +359,12 @@ static bool group_is_orphaned_locked(u32 pgid, const struct task *ending)
 static int send_locked(struct task *t, bool to_process,
                        const struct siginfo_t *info);
 
-/* Tell the parent of a process what happened to it: SIGCHLD, and a wakeup for
- * every thread that waits for a child. */
-static void notify_parent_locked(struct sig_process *p, int code, int status)
+/* Tell the parent of a process what happened to it: a signal, if `sig` is not 0, and a wakeup
+ * for every thread that waits for a child. */
+static void notify_parent_locked(struct sig_process *p, int sig, int code, int status)
 {
     struct task *leader = leader_locked(p);
-    struct siginfo_t info = { .si_signo = SIGCHLD, .si_code = code };
+    struct siginfo_t info = { .si_signo = sig, .si_code = code };
     struct task *parent = leader ? leader->parent : NULL;
 
     if (!parent || parent->process == p)
@@ -370,8 +372,8 @@ static void notify_parent_locked(struct sig_process *p, int code, int status)
     info.si_pid = (int)leader->tgid;
     info.si_uid = (int)leader->process->cred.uid;
     info.si_status = status;
-    if ((code != CLD_STOPPED && code != CLD_CONTINUED) ||
-        !(parent->sighand->actions[SIGCHLD].sa_flags & SA_NOCLDSTOP))
+    if (sig && ((code != CLD_STOPPED && code != CLD_CONTINUED) ||
+                !(parent->sighand->actions[SIGCHLD].sa_flags & SA_NOCLDSTOP)))
         send_locked(parent, true, &info);
     signal_wake_waiters_locked(parent);
 }
@@ -388,7 +390,7 @@ static void continue_locked(struct sig_process *p)
         p->stop_complete = false;
         p->stop_unreported = false;
         p->continue_unreported = true;
-        notify_parent_locked(p, CLD_CONTINUED, SIGCONT);
+        notify_parent_locked(p, SIGCHLD, CLD_CONTINUED, SIGCONT);
     }
     for_each_thread_locked(t, p)
         if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED)
@@ -528,7 +530,7 @@ static void stop_check_locked(struct sig_process *p)
     p->stop_complete = true;
     p->stop_unreported = true;
     p->continue_unreported = false;
-    notify_parent_locked(p, CLD_STOPPED, p->stop_signal);
+    notify_parent_locked(p, SIGCHLD, CLD_STOPPED, p->stop_signal);
 }
 
 /* While the process is stopped, keep the current thread off the CPU. Other
@@ -616,16 +618,16 @@ static int disown_locked(struct task *t, struct task **unwanted)
     return 1;
 }
 
-/* SIGCHLD for a process without a live thread. */
+/* For a process without a live thread. */
 static void report_exit_locked(const struct task *leader)
 {
     struct sig_process *p = leader->process;
 
     if (p->group_exit && p->term_signal)
-        notify_parent_locked(p, CLD_KILLED, p->term_signal);
+        notify_parent_locked(p, p->exit_signal, CLD_KILLED, p->term_signal);
     else
-        notify_parent_locked(p, CLD_EXITED, (p->group_exit ? p->exit_code
-                                             : leader->exit_code) & 0xff);
+        notify_parent_locked(p, p->exit_signal, CLD_EXITED,
+                             (p->group_exit ? p->exit_code : leader->exit_code) & 0xff);
 }
 
 void signal_parent_ended_locked(struct task *child, const struct task *old)
@@ -635,6 +637,8 @@ void signal_parent_ended_locked(struct task *child, const struct task *old)
 
     if (child->pid != child->tgid || p == old->process)
         return;         /* a thread, and not a process */
+    if (child->parent && child->parent->process != old->process)
+        p->exit_signal = SIGCHLD;   /* the new parent did not choose another one */
     if (!p->live) {
         if (child->parent && child->parent->process != old->process)
             report_exit_locked(child);
@@ -666,6 +670,7 @@ int signal_exit_locked(struct task *t, struct task *unwanted[2])
         return n;
     }
 
+    wait_queue_wake(&process_ends);
     leader = leader_locked(p);
     if (!leader || !leader->parent || leader->parent->process == p)
         return n;
@@ -673,7 +678,8 @@ int signal_exit_locked(struct task *t, struct task *unwanted[2])
 
     /* A parent that ignores SIGCHLD does not want to wait for its children. */
     chld = &leader->parent->sighand->actions[SIGCHLD];
-    if (chld->sa_handler == SIGACT_IGN || (chld->sa_flags & SA_NOCLDWAIT))
+    if (p->exit_signal == SIGCHLD &&
+        (chld->sa_handler == SIGACT_IGN || (chld->sa_flags & SA_NOCLDWAIT)))
         n += disown_locked(leader, unwanted + n);
     return n;
 }
@@ -1039,26 +1045,55 @@ long sys_tkill(s64 tid, s64 sig)
     return send_to_tid(tid, false, &info);
 }
 
-/* rt_sigqueueinfo(pid, sig, info): send a process a signal that carries the
- * caller's si_code and si_value. The sender's identity is always the real one.
- * `uinfo` may be NULL. -EAGAIN if the queue of real-time signals is full. */
+/* What a program sends along with a signal: its si_code and si_value. The sender's identity is
+ * always the real one. `uinfo` may be 0. */
+static long queued_info(s64 sig, u64 uinfo, struct siginfo_t *info)
+{
+    struct siginfo_t from;
+
+    *info = info_from(current_task(), (int)sig, SI_QUEUE);
+    if (!uinfo)
+        return 0;
+    if (copy_from_user(&from, uinfo, sizeof(from)) < 0)
+        return -EFAULT;
+    if (from.si_code)
+        info->si_code = from.si_code;
+    info->si_errno = from.si_errno;
+    info->si_value = from.si_value;
+    return 0;
+}
+
+/* rt_sigqueueinfo(pid, sig, info). -EAGAIN if the queue of real-time signals is full. */
 long sys_rt_sigqueueinfo(s64 pid, s64 sig, const struct siginfo_t *uinfo)
 {
-    struct siginfo_t info = info_from(current_task(), (int)sig, SI_QUEUE);
+    struct siginfo_t info;
+    long rc;
 
     if (sig <= 0 || sig >= NSIG)
         return -EINVAL;
-    if (uinfo) {
-        struct siginfo_t from;
+    rc = queued_info(sig, (u64)uinfo, &info);
+    return rc < 0 ? rc : send_to_tid(pid, true, &info);
+}
 
-        if (copy_from_user(&from, (u64)(uintptr_t)uinfo, sizeof(from)) < 0)
-            return -EFAULT;
-        if (from.si_code)
-            info.si_code = from.si_code;
-        info.si_errno = from.si_errno;
-        info.si_value = from.si_value;
-    }
-    return send_to_tid(pid, true, &info);
+long signal_send_checked(struct task *leader, s64 sig, u64 uinfo)
+{
+    struct siginfo_t info = info_from(current_task(), (int)sig, SI_USER);
+    long rc = 0;
+    u64 flags;
+
+    if (sig < 0 || sig >= NSIG)
+        return -EINVAL;
+    if (uinfo && (rc = queued_info(sig, uinfo, &info)) < 0)
+        return rc;
+    flags = spinlock_irqsave(&task_all_lock);
+    if (leader->reaped)
+        rc = -ESRCH;
+    else if (!sig_may_send(current_task(), leader, (int)sig))
+        rc = -EPERM;
+    else if (sig && leader->process->live)
+        rc = send_locked(leader, true, &info);
+    spinlock_unlock_irqrestore(&task_all_lock, flags);
+    return rc;
 }
 
 long sys_rt_sigaction(int sig, u64 act, u64 oact, u64 sigsetsize)
@@ -1155,6 +1190,15 @@ long sys_rt_sigpending(u64 set, u64 sigsetsize)
     return 0;
 }
 
+void signal_drop_handlers(struct task *t)
+{
+    struct sighand *h = t->sighand;
+
+    for (int sig = 1; sig < NSIG; sig++)
+        if (h->actions[sig].sa_handler > SIGACT_IGN)
+            memset(&h->actions[sig], 0, sizeof(h->actions[sig]));
+}
+
 void signal_exec_reset(struct task *t)
 {
     struct sighand *h = t->sighand;
@@ -1173,12 +1217,9 @@ void signal_exec_reset(struct task *t)
         t->sighand = own;
         spinlock_unlock_irqrestore(&task_all_lock, flags);
         sighand_put(h);
-        h = own;
     }
-
-    for (int sig = 1; sig < NSIG; sig++)
-        if (h->actions[sig].sa_handler > SIGACT_IGN)
-            memset(&h->actions[sig], 0, sizeof(h->actions[sig]));
+    signal_drop_handlers(t);
+    t->process->exit_signal = SIGCHLD;
 
     /* The alternate stack was in the old address space. */
     t->ss_sp = 0;

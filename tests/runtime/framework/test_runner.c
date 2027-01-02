@@ -80,6 +80,7 @@ int main(int argc, char* argv[]) {
     extern struct test_suite test_mount;
     extern struct test_suite test_timers;
     extern struct test_suite test_wall_clock;
+    extern struct test_suite test_clone;
     extern struct test_suite test_mux_syscalls;
     extern struct test_suite test_ipc_syscalls;
     extern struct test_suite test_scheduling_syscalls;
@@ -114,6 +115,7 @@ int main(int argc, char* argv[]) {
         &test_mount,
         &test_timers,
         &test_wall_clock,
+        &test_clone,
         &test_mux_syscalls,
         &test_ipc_syscalls,
         &test_scheduling_syscalls,

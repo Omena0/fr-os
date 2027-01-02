@@ -28,29 +28,46 @@
 
 The full syscall number assignment is in `src/include/uapi/syscall.h`. Numbers are grouped by domain: process (0–31), memory (32–63), files (64–127), IPC (128–159), sockets (160–199), scheduling (200–231), security (256–287).
 
-## `sys_fork` Implementation
+## New Processes and Threads
 
-1. Allocate a new `struct process` for the child.
-2. Copy the parent's areas and page tables (`mm_fork()`). The pages are shared until one of the two writes to them.
-3. Copy the fd table (increment refcounts on all open `struct file` objects).
-4. Copy signal dispositions, credentials.
-5. Child's `RAX` = 0, parent's `RAX` = child PID.
-6. Place both child and parent on the scheduler run queues.
+`fork`, `clone`, `clone3` and `thread_create` are all `process_clone()` in `src/kernel/proc/fork.c`:
 
-## `sys_clone` Flags
+1. Copy the areas and page tables of the parent (`mm_fork()`), or share them with `CLONE_VM`. The pages are shared until one of the two writes to them.
+2. Copy the table of descriptors, or share it. Both have the same open files.
+3. Do the rest that can fail, such as storing the ids. Nobody has seen the child until then.
+4. Copy or share the signal handlers, and start the child. It continues where the parent made the system call, with the same registers but 0 as the result.
+
+`clone` has the flags in its first argument, with the signal that the parent gets at the end in the lowest byte. `clone3` takes a `struct clone_args` and its size (`uapi/sched.h`), so that it can grow: a program for a newer kernel works as long as it does not use what this one does not know.
 
 | Flag | Effect |
 |---|---|
-| `CLONE_VM` | Share virtual address space (thread, not process) |
-| `CLONE_FS` | Share filesystem root and cwd |
-| `CLONE_FILES` | Share file descriptor table |
-| `CLONE_SIGHAND` | Share signal handlers |
-| `CLONE_THREAD` | Same thread group (for `getpid()` to return same value) |
-| `CLONE_NEWPID` | New PID namespace |
-| `CLONE_NEWNS` | New mount namespace |
-| `CLONE_SETTLS` | Set TLS base (FSBASE) to `tls` argument |
+| `CLONE_VM` | The same memory |
+| `CLONE_FILES` | The same table of descriptors |
+| `CLONE_SIGHAND` | The same signal handlers. Needs `CLONE_VM` |
+| `CLONE_THREAD` | A thread of the same process. Needs both |
+| `CLONE_SETTLS` | Set the thread pointer (`FS`) |
+| `CLONE_PARENT_SETTID`, `CLONE_CHILD_SETTID` | Store the id of the child |
+| `CLONE_CHILD_CLEARTID` | Store 0 there when it ends, and wake a futex |
+| `CLONE_VFORK` | The parent waits until the child ends or calls `execve`. A signal does not end that, unless it ends the process |
+| `CLONE_PIDFD` | Open a pidfd for the child, see below |
+| `CLONE_CLEAR_SIGHAND` | No signal has a handler in the child. Only with `clone3` |
 
-`CLONE_VM | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`: creates a POSIX thread (used by `pthread_create`).
+`CLONE_SYSVSEM`, `CLONE_IO`, `CLONE_UNTRACED` and `CLONE_DETACHED` have no effect. Everything else fails with `EINVAL`, such as `CLONE_PARENT`, the namespaces, and `set_tid` and `cgroup` of `clone3`.
+
+A child with another signal than `SIGCHLD`, or none, is only waited for with `__WALL` or `__WCLONE`. After `execve`, and with a new parent, it is a normal one.
+
+## Descriptors for Processes
+
+The id of a process can belong to another one later. A pidfd cannot, and it can be waited for together with other descriptors. `src/kernel/syscalls/pidfd.c`:
+
+| Number | Name | Description |
+|---|---|---|
+| 154 | `sys_pidfd_open(pid, flags)` | One for a process. `PIDFD_NONBLOCK` is the only flag |
+| 155 | `sys_pidfd_send_signal(pidfd, sig, info, flags)` | As `kill`, or with an `info` as `rt_sigqueueinfo`. `ESRCH` when somebody has waited for the process already |
+| 156 | `sys_pidfd_getfd(pidfd, fd, flags)` | A descriptor for what `fd` is in that process. For those who may look into its memory |
+| 157 | `sys_clone3(args, size)` | See above |
+
+`poll` and `epoll` report a pidfd as readable when the process has ended, and `waitid` takes one with `P_PIDFD`.
 
 ## `sys_execve` Implementation
 

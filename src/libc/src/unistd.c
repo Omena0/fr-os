@@ -291,11 +291,6 @@ int sched_yield(void)
     return sys_sched_yield();
 }
 
-pid_t vfork(void)
-{
-    return fork();
-}
-
 int execve(const char *path, char *const argv[], char *const envp[])
 {
     return sys_execve(path, argv, envp);
