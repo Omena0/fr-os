@@ -95,7 +95,6 @@ static long copy(struct copy_end *in, struct copy_end *out, size_t count)
 /* Fill in an end from a descriptor and an optional pointer to an offset. */
 static long end_open(struct copy_end *end, int fd, u64 uoffset, bool write)
 {
-    u32 refused = write ? O_RDONLY : O_WRONLY;
     s64 offset = 0;
 
     end->own = uoffset == 0;
@@ -107,10 +106,7 @@ static long end_open(struct copy_end *end, int fd, u64 uoffset, bool write)
     end->f = fd_get(caller(), fd);
     if (!end->f)
         return -EBADF;
-    if ((end->f->f_flags & O_ACCMODE) == refused ||
-        !(write ? (void *)end->f->ops->write : (void *)end->f->ops->read))
-        return -EBADF;
-    return 0;
+    return file_may_transfer(end->f, write);
 }
 
 /* Close it, and tell the program how far it went. */

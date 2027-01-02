@@ -68,6 +68,18 @@ static long file_io(struct task *t, struct file *f, u64 buf,
     return total;
 }
 
+long file_may_transfer(const struct file *f, bool write)
+{
+    u32 mode = __atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE;
+
+    if (mode == (write ? O_RDONLY : O_WRONLY))
+        return -EBADF;
+    /* It is open, and nothing that can be read or written, such as an epoll instance. */
+    if (!f->ops || !(write ? (void *)f->ops->write : (void *)f->ops->read))
+        return -EINVAL;
+    return 0;
+}
+
 static long file_read(struct task *t, int fd, u64 buf, size_t count)
 {
     struct file *f = fd_get(t, fd);
@@ -75,13 +87,12 @@ static long file_read(struct task *t, int fd, u64 buf, size_t count)
 
     if (!f)
         return -EBADF;
-    if (!f->ops || !f->ops->read)
-        rc = -EBADF;
-    else if ((__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_WRONLY)
-        rc = -EBADF;
-    else if (count == 0)
-        rc = 0;
-    else if (user_write_range_prepare(t->mm, buf, count) < 0)
+    rc = file_may_transfer(f, false);
+    if (rc < 0 || count == 0) {
+        file_put(f);
+        return rc;
+    }
+    if (user_write_range_prepare(t->mm, buf, count) < 0)
         rc = -EFAULT;
     else if (file_seekable(f)) {
         spinlock_acquire(&f->pos_lock);
@@ -102,13 +113,12 @@ static long file_write(struct task *t, int fd, u64 buf, size_t count)
 
     if (!f)
         return -EBADF;
-    if (!f->ops || !f->ops->write)
-        rc = -EBADF;
-    else if ((__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
-        rc = -EBADF;
-    else if (count == 0)
-        rc = 0;
-    else if (!user_range_ok(t->mm, buf, count))
+    rc = file_may_transfer(f, true);
+    if (rc < 0 || count == 0) {
+        file_put(f);
+        return rc;
+    }
+    if (!user_range_ok(t->mm, buf, count))
         rc = -EFAULT;
     else if (file_seekable(f)) {
         spinlock_acquire(&f->pos_lock);
@@ -309,10 +319,12 @@ long sc_pread(struct syscall_regs *r)
     f = fd_get(t, fd);
     if (!f)
         return -EBADF;
-    if (!f->ops || !f->ops->read ||
-        (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_WRONLY)
-        rc = -EBADF;
-    else if (offset > (u64)SIZE_MAX / 2)
+    rc = file_may_transfer(f, false);
+    if (rc < 0) {
+        file_put(f);
+        return rc;
+    }
+    if (offset > (u64)SIZE_MAX / 2)
         rc = -EINVAL;
     else if (!file_seekable(f))
         rc = -ESPIPE;
@@ -339,10 +351,12 @@ long sc_pwrite(struct syscall_regs *r)
     f = fd_get(t, fd);
     if (!f)
         return -EBADF;
-    if (!f->ops || !f->ops->write ||
-        (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
-        rc = -EBADF;
-    else if (offset > (u64)SIZE_MAX / 2)
+    rc = file_may_transfer(f, true);
+    if (rc < 0) {
+        file_put(f);
+        return rc;
+    }
+    if (offset > (u64)SIZE_MAX / 2)
         rc = -EINVAL;
     else if (!file_seekable(f))
         rc = -ESPIPE;

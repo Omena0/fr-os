@@ -19,6 +19,10 @@ static inline struct task *caller(void)
 long path_from_user(u64 user, char **out);
 void path_free(char *path);
 
+/* io.c: 0 if the descriptor was opened for that and the file can do it,
+ * or else a negative errno. */
+long file_may_transfer(const struct file *f, bool write);
+
 /* process.c */
 __noreturn long sc_exit(struct syscall_regs *r);
 __noreturn long sc_exit_group(struct syscall_regs *r);

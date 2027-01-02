@@ -16,6 +16,7 @@
 - The clock can be set, with `date -s`, `clock_settime` and `settimeofday`, and go faster or slower, with `adjtimex` and `adjtime`. Sleeps and timers until a time of day follow it.
 - Fixed: in a program with threads, `read` and other calls that failed with `ECANCELED` ended the thread.
 - `setfsuid` and `setfsgid`: a file server can be its client for files, and stay root for the rest.
+- Reading or writing something that cannot be, such as an epoll instance, fails with `EINVAL` and not `EBADF`.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A
