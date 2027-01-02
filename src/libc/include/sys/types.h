@@ -24,5 +24,18 @@ typedef uint32_t nlink_t;
 typedef int64_t  time_t;
 typedef int64_t  blkcnt_t;
 typedef int64_t  blksize_t;
+typedef char    *caddr_t;
+
+/* What BSD has, and older programs expect. */
+typedef unsigned char  u_char;
+typedef unsigned short u_short;
+typedef unsigned int   u_int;
+typedef unsigned long  u_long;
+typedef uint8_t  u_int8_t;
+typedef uint16_t u_int16_t;
+typedef uint32_t u_int32_t;
+typedef uint64_t u_int64_t;
+typedef int64_t  quad_t;
+typedef uint64_t u_quad_t;
 
 #endif /* SYS_TYPES_H */

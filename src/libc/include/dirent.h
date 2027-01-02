@@ -21,6 +21,8 @@ struct dirent {
     char           d_name[256];
 };
 
+#define d_fileno d_ino          /* as BSD calls it */
+
 DIR *opendir(const char *name);
 DIR *fdopendir(int fd);         /* which then belongs to the stream */
 int dirfd(DIR *dirp);

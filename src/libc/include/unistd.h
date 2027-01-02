@@ -23,6 +23,16 @@
 extern "C" {
 #endif
 
+/* Which POSIX this follows, and what of its options there is. See also sysconf(). */
+#define _POSIX_VERSION           200809L
+#define _POSIX2_VERSION          200809L
+#define _POSIX_JOB_CONTROL       1
+#define _POSIX_SAVED_IDS         1
+#define _POSIX_TIMERS            200809L
+#define _POSIX_MAPPED_FILES      200809L
+#define _POSIX_FSYNC             200809L
+#define _POSIX_REALTIME_SIGNALS  200809L
+
 #define STDIN_FILENO  0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -172,6 +182,11 @@ enum {
 enum { _CS_PATH = 1 };
 
 extern int getcpu(unsigned *cpu, unsigned *node);
+
+/* Options of a program; getopt.h has more. */
+extern char *optarg;
+extern int optind, opterr, optopt;
+int getopt(int argc, char *const argv[], const char *optstring);
 
 #ifdef __cplusplus
 }

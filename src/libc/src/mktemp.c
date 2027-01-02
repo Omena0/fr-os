@@ -23,6 +23,17 @@ static int make_directory(const char *path, int flags)
     return mkdir(path, 0700);
 }
 
+/* Nothing is made, and the name can be taken at any time. */
+static int only_look(const char *path, int flags)
+{
+    struct stat st;
+
+    (void)flags;
+    if (lstat(path, &st) == 0)
+        errno = EEXIST;
+    return errno == ENOENT ? 0 : -1;
+}
+
 /* Replace the six X ahead of the last `suffix` bytes until nothing has this name. */
 static int try_names(char *template, int suffix, int flags, int (*make)(const char *, int))
 {
@@ -72,6 +83,13 @@ int mkstemp(char *template)
 char *mkdtemp(char *template)
 {
     return try_names(template, 0, 0, make_directory) < 0 ? NULL : template;
+}
+
+char *mktemp(char *template)
+{
+    if (try_names(template, 0, 0, only_look) < 0)
+        *template = '\0';
+    return template;
 }
 
 FILE *tmpfile(void)

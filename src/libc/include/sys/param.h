@@ -7,6 +7,12 @@
 #ifndef SYS_PARAM_H
 #define SYS_PARAM_H
 
+#include <limits.h>
+
+#define MAXPATHLEN     PATH_MAX
+#define MAXHOSTNAMELEN 64
+#define NOFILE         256
+
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif

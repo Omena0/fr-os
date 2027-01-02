@@ -148,6 +148,7 @@ int   mkostemp(char *template, int flags);
 int   mkstemps(char *template, int suffix);
 int   mkostemps(char *template, int suffix, int flags);
 char *mkdtemp(char *template);
+char *mktemp(char *template);     /* only a name: somebody else can take it first */
 
 /* Pseudo-terminals. The slave can be opened by name after unlockpt(). */
 int   posix_openpt(int flags);

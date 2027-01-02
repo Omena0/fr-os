@@ -9,6 +9,7 @@
 #define STRING_H
 
 #include <stddef.h>
+#include <strings.h>        /* as most systems do */
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,8 +38,6 @@ char  *strndup(const char *s, size_t n);
 char  *strsep(char **stringp, const char *delim);
 size_t strlcpy(char *dst, const char *src, size_t size);
 size_t strlcat(char *dst, const char *src, size_t size);
-int    strcasecmp(const char *a, const char *b);
-int    strncasecmp(const char *a, const char *b, size_t n);
 size_t strspn(const char *s, const char *accept);
 size_t strcspn(const char *s, const char *reject);
 char  *strtok(char *s, const char *delim);
