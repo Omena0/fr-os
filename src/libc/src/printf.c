@@ -8,13 +8,10 @@
  * nothing about buffers — the snprintf family and the FILE layer each supply
  * their own sink.
  *
- * No floating point. %f/%e/%g/%a and the L length modifier are unsupported on
- * this freestanding target (there is no FPU state save/restore, and enabling
- * the FPU for one conversion is not worth it). When one is encountered the
- * specifier is emitted as literal characters (% followed by the conversion
- * character) so a typo is visible in the output instead of vanishing.
+ * format_float.c does the floating-point numbers.
  */
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -22,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "format_impl.h"
 
 /* Length modifier encoding. */
 #define LEN_INT        0
@@ -43,6 +41,11 @@ static void sink_put(struct fmt_state *st, const char *data, size_t n)
         st->sink(st->ctx, data, n);
         st->total += n;
     }
+}
+
+static void sink_put_any(void *st, const char *data, size_t n)
+{
+    sink_put(st, data, n);
 }
 
 static void sink_repeat(struct fmt_state *st, char c, size_t n)
@@ -318,6 +321,21 @@ static inline unsigned long long get_unsigned_arg(struct fmt_state *st, int long
         return va_arg(st->ap, unsigned int);
 }
 
+/* %n: how much was written so far. */
+static void store_count(struct fmt_state *st, int longness)
+{
+    void *to = va_arg(st->ap, void *);
+
+    if (longness >= LEN_LONG)
+        *(long *)to = (long)st->total;
+    else if (longness == LEN_SHORT)
+        *(short *)to = (short)st->total;
+    else if (longness <= LEN_CHAR)
+        *(signed char *)to = (signed char)st->total;
+    else
+        *(int *)to = (int)st->total;
+}
+
 /*
  * The single formatting entry point. Every printf in the library is this
  * function plus a sink: the string family counts what it dropped, the FILE
@@ -343,12 +361,14 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
         int has_precision = 0;
         int plus = 0, space = 0, alternate = 0;
         int width = 0, precision = 0;
+        bool is_long_double = false;
         int longness = 0;    /* 0 = int, 1 = long, 2 = long long, -1 = short */
 
         if (*p != '%') {
-            char ch = *p++;
+            size_t length = strcspn(p, "%");
 
-            sink_put(&st, &ch, 1);
+            sink_put(&st, p, length);
+            p += length;
             continue;
         }
         p++;
@@ -448,14 +468,6 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
                         precision = precision * 10 + d;
                 }
             }
-            /*
-             * C99 7.21.6.1 p6: for d, i, o, u, x, X the '0' flag is
-             * *ignored* when a precision is specified, so the field is
-             * space-padded and only the precision floor is zero-filled:
-             * %08.5d of 42 is "   00042", not "00000042". Zero-filling
-             * the width pad as well is what produced the second.
-             */
-            zero_pad = 0;
         }
 
         /* Length modifier. On this LP64 target 'z' (size_t), 'j'
@@ -480,6 +492,9 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
             } else if (*p == 't') {
                 longness = LEN_LONG;
                 p++;
+            } else if (*p == 'L') {
+                is_long_double = true;
+                p++;
             } else {
                 break;
             }
@@ -489,6 +504,9 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
         case 'd':
         case 'i': {
             long long v = get_signed_arg(&st, longness);
+
+            /* C99 7.21.6.1 p6: with a precision, integers are not padded with zeros. */
+            zero_pad &= !has_precision;
 
             /* d/i have no alternate form, so '#' adds nothing. */
             handle_signed(&st, v, 10, width, left_align, zero_pad,
@@ -503,14 +521,10 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
         case 'b': {
             unsigned long long v = get_unsigned_arg(&st, longness);
             unsigned base;
-            /*
-             * "#" prefixes a '0' for o and "0x"/"0X" for x/X, and
-             * nothing for u. The '0' flag was already cleared
-             * below if a precision was given, so the two never
-             * compete for the same leading digit.
-             */
+            /* "#" prefixes a '0' for o and "0x"/"0X" for x/X, and nothing for u. */
             const char *alt_prefix = NULL;
 
+            zero_pad &= !has_precision;
             switch (*p) {
             case 'u': base = 10; break;
             case 'o': base = 8; break;
@@ -561,6 +575,21 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
                           has_precision);
             break;
         }
+        case 'a': case 'e': case 'f': case 'g':
+        case 'A': case 'E': case 'F': case 'G': {
+            struct format_spec spec = {
+                .width = width, .precision = has_precision ? precision : -1, .left = left_align,
+                .zeros = zero_pad, .plus = plus, .blank = space, .alternate = alternate,
+            };
+
+            __format_float(&spec, *p, is_long_double ? va_arg(st.ap, long double)
+                                                     : va_arg(st.ap, double),
+                           is_long_double, sink_put_any, &st);
+            break;
+        }
+        case 'n':
+            store_count(&st, longness);
+            break;
         case 'p': {
             unsigned long long v =
                 (unsigned long long)(uintptr_t)va_arg(st.ap, void *);
@@ -624,13 +653,9 @@ size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
             /*
              * Unsupported or unknown conversion: "%" followed by the
              * conversion character is emitted so a typo is visible
-             * in the output instead of silently vanishing, and so
-             * %f/%e/%g/%a and %L... read as unsupported rather
-             * than as a format string that happens to consume
-             * nothing. Flags, width, precision and the length
-             * modifier have already been consumed and are dropped
-             * -- so "%20.3f" is reported as "%f", not as
-             * "%20.3f". What identifies the unsupported
+             * in the output instead of silently vanishing. Flags,
+             * width, precision and the length modifier have already
+             * been consumed and are dropped. What identifies the
              * conversion is the character, and that is what is
              * kept. C99 7.21.6.1 p9 leaves an invalid conversion
              * specification undefined, so glibc's choice to fail

@@ -1,96 +1,70 @@
-# C Library (libc)
+# C Library (Fr Libc)
 
-## Overview
+Fr Libc is what programs in C are written against: the functions of C17 and POSIX, and some of glibc that other programs use. It is linked into each program (`build/libc.a`), since there are [no shared libraries](dynamic-linker.md) yet. The sources are in `src/libc/src/`, and the headers in `src/libc/include/`.
 
-The C library (`libc.so.1`) provides the POSIX C runtime. It is the primary interface between application code and the kernel — most applications never call syscalls directly; they call libc wrappers.
+Programs from elsewhere are compiled with it by `tools/fr-cc`, which is `gcc` with these headers and this library.
 
-## Component Map
+## What There Is
 
-```
-libc.so.1
-  ├── syscall wrappers     (open, read, write, fork, ...)
-  ├── stdio                (FILE *, printf, fgets, fopen, fclose, ...)
-  ├── stdlib               (malloc, free, atoi, strtol, qsort, ...)
-  ├── string               (memcpy, memset, strlen, strcpy, strcmp, ...)
-  ├── time                 (time, clock_gettime, strftime, ...)
-  ├── signal               (signal, sigaction, sigemptyset, ...)
-  ├── setjmp               (setjmp, longjmp — non-local exit)
-  ├── ctype                (isalpha, isdigit, toupper, ...)
-  ├── locale               (setlocale, nl_langinfo, ...)
-  ├── environment          (getenv, setenv, putenv, environ)
-  ├── errno                (thread-local errno variable)
-  └── startup              (_start, __libc_init, __cxa_atexit, ...)
-```
+| Headers | Notes |
+|---|---|
+| `stdio.h` | Streams on files, on memory (`fmemopen`, `open_memstream`) and on your own functions (`fopencookie`), `printf` and `scanf` with everything in C and `%m` |
+| `stdlib.h`, `inttypes.h` | Numbers, sorting, random numbers, `malloc` (see [Memory](../memory/userspace-malloc.md)) |
+| `string.h`, `strings.h`, `ctype.h` | With `memmem`, `strcasestr`, `stpcpy`, `strverscmp` and the like |
+| `math.h` | For `float`, `double` and `long double` |
+| `wchar.h`, `wctype.h`, `locale.h`, `langinfo.h` | See [Locale](locale.md) |
+| `time.h`, `sys/time.h`, `sys/times.h` | Clocks, timers, `strftime`. The time zone is UTC |
+| `signal.h`, `setjmp.h` | |
+| `unistd.h`, `fcntl.h`, `dirent.h`, `glob.h`, `fnmatch.h`, `ftw.h` | Files and processes |
+| `regex.h` | Basic and extended regular expressions |
+| `pthread.h` | See [Threads](libc-threading.md) |
+| `args.h`, `gfx.h`, `audio.h`, `kbd.h`, `mouse.h` | Of Fr OS only: options of [programs](programs.md), and the screen, sound and input |
 
-## Syscall Wrappers
+What is missing is in `TODO.md`.
 
-Each syscall has a thin wrapper that:
-1. Calls the kernel via the `SYSCALL` instruction.
-2. On negative return: negates the value, stores in `errno`, returns -1.
-3. On success: returns the value directly.
+## System Calls
 
-```c
-int open(const char *path, int flags, ...) {
-    va_list ap; va_start(ap, flags);
-    mode_t mode = va_arg(ap, mode_t); va_end(ap);
-    long ret = __syscall3(SYS_open, (long)path, (long)flags, (long)mode);
-    if (ret < 0) { errno = (int)-ret; return -1; }
-    return (int)ret;
-}
-```
+`syscall.c` has a function `sys_NAME` for each system call. The kernel returns `-errno`, which `check0` turns into `errno` and -1. The functions in the headers are on top of these.
 
-`errno` is a per-thread variable (stored in TLS).
+## Streams
 
-## stdio (Buffered I/O)
+A stream has one buffer, for reading or for writing. Output stays in it until it is full, and
 
-`FILE *` wraps a file descriptor with an in-memory buffer:
-- **Read buffer**: `fread`/`fgets`/`fgetc` read a large chunk at once from the fd and serve subsequent calls from the buffer.
-- **Write buffer**: `fwrite`/`fputs`/`fputc` accumulate writes in the buffer. The buffer is flushed on `fflush`, `\n` (line-buffered streams), or when the buffer is full.
-- **Line buffering**: `stdout` to a terminal is line-buffered. `stdout` to a file or pipe is fully buffered.
-- **Unbuffered**: `stderr` is unbuffered (writes go directly to the fd).
+- on a terminal, until the end of a line, or until the program reads from the terminal;
+- never, if the stream is unbuffered. `stderr` is, but each `fprintf` to it is still one `write`.
 
-## malloc Implementation
+`exit` and the end of `main` write what is left, and `_exit` does not. A program that ends its child with `exit` after a `fork` therefore writes twice what was in the buffer before.
 
-The libc `malloc` is the hardened allocator (see [security/hardened-allocator.md](../security/hardened-allocator.md)):
-- Size classes: 8, 16, 32, ..., 1024, 2048 bytes (per-thread cache, then per-CPU magazine).
-- Large allocations (> 32 KB): direct `mmap(MAP_ANONYMOUS)`.
-- All allocations: canary words, ASLR-influenced placement.
+Streams have no locks: two threads must not use the same one at the same time.
 
-`free(ptr)` with `ptr == NULL` is a no-op (required by C standard).
+## Floating-Point Numbers
 
-## `_start` and Program Startup
+`printf` and `strtod` are exact: each digit is right, also with `%.1000f`, and what is read is the closest number, with ties to the even one. They compute with integers of any size when it is necessary.
 
-The program's entry point (set in the ELF header, or `_start` for static executables):
+The functions in `math.h` use the x87 part of the processor, which has 64 bits of precision for the 53 of a `double`. Their results are the closest number except when two are almost equally close: less than 0.51 units in the last place off. Angles are reduced with as many digits of π as they need, so `sin(1e22)` is right too. The `long double` functions have no bits to spare, and can be wrong in the last one or two.
 
-```asm
-_start:
-    xor rbp, rbp          ; clear frame pointer (ABI requirement)
-    mov rdi, [rsp]        ; argc
-    lea rsi, [rsp+8]      ; argv
-    lea rdx, [rsp+8 + rdi*8 + 8]  ; envp
-    call __libc_init       ; set up libc internal state, TLS, etc.
-    call main              ; call application's main()
-    mov rdi, rax           ; main return value
-    call exit              ; call exit handlers and _exit
-```
+Nothing sets `errno` in `math.h`, which `math_errhandling` says.
 
-`__libc_init`:
-1. Sets up TLS for the main thread.
-2. Initializes `environ` pointer.
-3. Calls `__cxa_atexit` registrations from `.init_array`.
-4. Returns.
+## The Start of a Program
 
-## `exit` and Shutdown
+The kernel jumps to `_start` in `crt1.c` with the arguments, the environment and the auxiliary vector on the stack (see [ELF Loading](elf-loading.md)). It then
 
-`exit(status)`:
-1. Calls all `atexit` handlers in reverse registration order.
-2. Flushes and closes all open `FILE *` streams.
-3. Calls `sys_exit_group(status)`.
+1. copies the thread-local variables of the first thread, and sets the thread pointer (`tls.c`), since `errno` is one of them;
+2. calls the constructors;
+3. calls `main`, and `exit` with what it returns.
+
+`exit` calls the functions of `atexit`, the last one first, and writes what is left in the streams.
+
+## Tests
+
+`make libc-cases` compares the library with the one of the machine that builds it. The sources are compiled for that machine, with the sanitizers of gcc, and the programs in `tests/libc/` call the functions of both with millions of random arguments. It takes 10 seconds, and `tests/libc_cases.py --seed 7 --rounds 20` does more.
+
+What depends on the kernel is tested in the running system, in `tests/runtime/kernel/test_libc.c` and others there.
 
 ## Related Documents
 
-- [dynamic-linker.md](dynamic-linker.md)
-- [libc-threading.md](libc-threading.md)
-- [elf-loading.md](elf-loading.md)
-- [security/hardened-allocator.md](../security/hardened-allocator.md)
-- [memory/userspace-malloc.md](../memory/userspace-malloc.md)
+- [ELF Loading](elf-loading.md)
+- [Threads](libc-threading.md)
+- [Locale](locale.md)
+- [malloc](../memory/userspace-malloc.md)
+- [Hardened Allocator](../security/hardened-allocator.md)

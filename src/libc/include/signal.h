@@ -47,6 +47,13 @@ int sigwait(const sigset_t *set, int *sig);
 int sigwaitinfo(const sigset_t *set, siginfo_t *info);
 int sigtimedwait(const sigset_t *set, siginfo_t *info,
                  const struct timespec *timeout);
+/* Whether a system call that the signal interrupts ends, or starts again. */
+int siginterrupt(int sig, int ends);
+
+/* Print what the signal is called, after `text` if it is not empty. */
+void psignal(int sig, const char *text);
+extern const char *const sys_signame[];     /* "HUP" and so on, up to NSIG */
+
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);
@@ -54,6 +61,7 @@ int sigdelset(sigset_t *set, int sig);
 int sigismember(const sigset_t *set, int sig);
 sighandler_t signal(int sig, sighandler_t handler);
 int kill(pid_t pid, int sig);
+int killpg(pid_t group, int sig);
 int tkill(pid_t tid, int sig);
 int raise(int sig);
 int sigaltstack(const stack_t *ss, stack_t *oss);

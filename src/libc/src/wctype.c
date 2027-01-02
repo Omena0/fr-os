@@ -134,3 +134,15 @@ int iswctype(wint_t c, wctype_t type)
 {
     return type && type <= COUNT(classes) && classes[type - 1].is(c);
 }
+
+static const int to_lower = 1, to_upper = 2;
+
+wctrans_t wctrans(const char *name)
+{
+    return !strcmp(name, "tolower") ? &to_lower : !strcmp(name, "toupper") ? &to_upper : NULL;
+}
+
+wint_t towctrans(wint_t c, wctrans_t how)
+{
+    return how == &to_lower ? towlower(c) : how == &to_upper ? towupper(c) : c;
+}

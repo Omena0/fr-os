@@ -298,6 +298,11 @@ pid_t fork(void)
     return ret;
 }
 
+pid_t vfork(void)
+{
+    return fork();
+}
+
 int execve(const char *path, char *const argv[], char *const envp[])
 {
     return sys_execve(path, argv, envp);

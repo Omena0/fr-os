@@ -116,6 +116,8 @@ extern int    pipe(int pipefd[2]);
 extern int    pipe2(int pipefd[2], int flags);
 
 extern pid_t  fork(void);
+/* The same: memory is copied only when it is written to, so there is nothing to gain. */
+extern pid_t  vfork(void);
 extern int    execve(const char *path, char *const argv[], char *const envp[]);
 extern int    execv(const char *path, char *const argv[]);
 extern int    execvp(const char *file, char *const argv[]);

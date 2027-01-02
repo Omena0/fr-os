@@ -1,268 +1,406 @@
 /*
- * scanf.c — formatted input (sscanf/vsscanf).
+ * scanf.c - formatted input.
  *
- * A practical subset of the C format language: whitespace and literal
- * matching, %d %i %u %o %x %X %c %s %p %n, field widths, '*' assignment
- * suppression, and the h/hh/l/ll/z length modifiers. Scansets (%[...]) and
- * floating point are not implemented; an unsupported conversion stops the
- * scan, which is the conservative behaviour.
- *
- * No locale, no mbstate: a byte is a character, as in the rest of this libc.
+ * A text is read as a stream too. Input is looked at one byte ahead, and no more, so what does
+ * not belong to a value is still there for the next call.
  */
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
-#include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
+#include "stdio_impl.h"
 
-#define LEN_INT    0
-#define LEN_LONG   1
-#define LEN_LLONG  2
-#define LEN_SIZE   3
-#define LEN_SHORT  (-1)
-#define LEN_CHAR   (-2)
+enum size { CHAR, SHORT, INT, LONG, LONG_DOUBLE };
 
-static void store_signed(int len, va_list ap, long long v)
+struct scan {
+    FILE *from;
+    size_t count;               /* bytes that were taken */
+    size_t width;               /* of the field: how many bytes it can still have */
+};
+
+/* The text of a value, in `small` as long as it fits. */
+struct token {
+    char *text;
+    size_t length, room;
+    char small[128];
+};
+
+/* The next byte of the field, or EOF at its end. */
+static int next(struct scan *s)
 {
-    switch (len) {
-    case LEN_LLONG: *va_arg(ap, long long *) = v; break;
-    case LEN_LONG:  *va_arg(ap, long *) = (long)v; break;
-    case LEN_SIZE:  *va_arg(ap, ssize_t *) = (ssize_t)v; break;
-    case LEN_SHORT: *va_arg(ap, short *) = (short)v; break;
-    case LEN_CHAR:  *va_arg(ap, signed char *) = (signed char)v; break;
-    default:        *va_arg(ap, int *) = (int)v; break;
+    int c = s->width ? fgetc(s->from) : EOF;
+
+    if (c != EOF) {
+        s->width--;
+        s->count++;
+    }
+    return c;
+}
+
+static void back(struct scan *s, int c)
+{
+    if (c == EOF)
+        return;
+    ungetc(c, s->from);
+    s->count--;
+    s->width++;
+}
+
+static void skip_blanks(struct scan *s)
+{
+    int c;
+
+    s->width = SIZE_MAX;
+    while (isspace(c = next(s)))
+        ;
+    back(s, c);
+}
+
+static bool add(struct token *t, int c)
+{
+    if (t->length + 1 >= t->room) {
+        char *more = realloc(t->text == t->small ? NULL : t->text, 2 * t->room);
+
+        if (!more)
+            return false;
+        if (t->text == t->small)
+            memcpy(more, t->small, t->length);
+        t->text = more;
+        t->room *= 2;
+    }
+    t->text[t->length++] = (char)c;
+    t->text[t->length] = '\0';
+    return true;
+}
+
+/* Take the next byte if it is one of these. */
+static bool take(struct scan *s, struct token *t, const char *any_of)
+{
+    int c = next(s);
+
+    if (c != EOF && c && strchr(any_of, c))
+        return add(t, c);
+    back(s, c);
+    return false;
+}
+
+static const char digits[] = "0123456789abcdefABCDEF";
+
+/* The longest text that can be an integer. */
+static void take_integer(struct scan *s, struct token *t, int *base)
+{
+    char allowed[sizeof(digits)];
+
+    take(s, t, "+-");
+    if ((*base == 0 || *base == 16) && take(s, t, "0")) {
+        if (take(s, t, "xX"))
+            *base = 16;
+        else if (!*base)
+            *base = 8;
+    }
+    if (!*base)
+        *base = 10;
+    strlcpy(allowed, digits, *base == 16 ? sizeof(digits) : (size_t)*base + 1);
+    while (take(s, t, allowed))
+        ;
+}
+
+static bool take_word(struct scan *s, struct token *t, const char *word)
+{
+    for (; *word; word++) {
+        char both[] = { *word, (char)toupper((unsigned char)*word), '\0' };
+
+        if (!take(s, t, both))
+            return false;
+    }
+    return true;
+}
+
+static bool take_float(struct scan *s, struct token *t)
+{
+    bool hexadecimal = false;
+    size_t start, digits_at;
+
+    take(s, t, "+-");
+    start = t->length;
+    if (take_word(s, t, "inf")) {
+        size_t length = t->length;
+
+        return take_word(s, t, "inity") || t->length == length;
+    }
+    if (t->length > start)
+        return false;
+    if (take_word(s, t, "nan"))
+        return true;
+    if (t->length > start)
+        return false;
+    if (take(s, t, "0"))
+        hexadecimal = take(s, t, "xX");
+    digits_at = hexadecimal ? t->length : start;
+    while (take(s, t, hexadecimal ? digits : "0123456789"))
+        ;
+    if (take(s, t, "."))
+        digits_at++;
+    while (take(s, t, hexadecimal ? digits : "0123456789"))
+        ;
+    if (t->length <= digits_at)
+        return false;
+    if (take(s, t, hexadecimal ? "pP" : "eE")) {
+        size_t at;
+
+        take(s, t, "+-");
+        for (at = t->length; take(s, t, "0123456789");)
+            ;
+        return t->length > at;
+    }
+    return true;
+}
+
+static void store_integer(void *to, enum size size, uint64_t value)
+{
+    switch (size) {
+    case CHAR:  *(uint8_t *)to = (uint8_t)value; break;
+    case SHORT: *(uint16_t *)to = (uint16_t)value; break;
+    case INT:   *(uint32_t *)to = (uint32_t)value; break;
+    default:    *(uint64_t *)to = value; break;
     }
 }
 
-static void store_unsigned(int len, va_list ap, unsigned long long v)
+/* The characters of %[...]. Returns what follows it, or NULL if it has no end. */
+static const char *read_set(const char *f, bool set[256])
 {
-    switch (len) {
-    case LEN_LLONG: *va_arg(ap, unsigned long long *) = v; break;
-    case LEN_LONG:  *va_arg(ap, unsigned long *) = (unsigned long)v; break;
-    case LEN_SIZE:  *va_arg(ap, size_t *) = (size_t)v; break;
-    case LEN_SHORT: *va_arg(ap, unsigned short *) = (unsigned short)v; break;
-    case LEN_CHAR:  *va_arg(ap, unsigned char *) = (unsigned char)v; break;
-    default:        *va_arg(ap, unsigned int *) = (unsigned int)v; break;
-    }
-}
+    bool inverted = *f == '^', value = !inverted;
 
-/* Copy at most `width` bytes (or a bounded chunk when width is 0) into tmp so
- * the integer parsers cannot run off the end of the input. Returns the input
- * position after the copied region and the copied length. */
-static const char *grab(const char *s, int width, char *tmp, size_t tmpsz,
-                        size_t *len)
-{
-    size_t n = 0;
+    memset(set, inverted, 256);
+    f += inverted;
+    for (const char *start = f; *f && (*f != ']' || f == start); f++) {
+        unsigned char c = (unsigned char)*f;
 
-    while (*s && (width == 0 || n < (size_t)width) && n + 1 < tmpsz)
-        tmp[n++] = *s++;
-    tmp[n] = '\0';
-    *len = n;
-    return s;
-}
-
-int vsscanf(const char *str, const char *format, va_list ap)
-{
-    const char *s = str;
-    const char *f = format;
-    int assigned = 0;
-    int input_failure = 0;
-
-    if (!str || !format)
-        return -1;
-
-    while (*f) {
-        if (isspace((unsigned char)*f)) {
-            while (isspace((unsigned char)*f))
-                f++;
-            while (isspace((unsigned char)*s))
-                s++;
-            continue;
-        }
-
-        if (*f != '%') {
-            if (*s != *f)
-                break;
-            s++;
+        if (*f == '-' && f > start && f[1] && f[1] != ']') {
+            for (int i = (unsigned char)f[-1]; i <= (unsigned char)f[1]; i++)
+                set[i] = value;
             f++;
-            continue;
-        }
-
-        f++;
-        if (*f == '%') {
-            if (*s != '%')
-                break;
-            s++;
-            f++;
-            continue;
-        }
-
-        int suppress = 0;
-        if (*f == '*') {
-            suppress = 1;
-            f++;
-        }
-
-        int width = 0;
-        while (isdigit((unsigned char)*f)) {
-            width = width * 10 + (*f - '0');
-            f++;
-        }
-
-        int len = LEN_INT;
-        for (;;) {
-            if (*f == 'h') {
-                len = (len == LEN_SHORT) ? LEN_CHAR : LEN_SHORT;
-                f++;
-            } else if (*f == 'l') {
-                len = (len == LEN_LONG) ? LEN_LLONG : LEN_LONG;
-                f++;
-            } else if (*f == 'z') {
-                len = LEN_SIZE;
-                f++;
-            } else if (*f == 'j' || *f == 't') {
-                len = LEN_LLONG;
-                f++;
-            } else {
-                break;
-            }
-        }
-
-        char conv = *f++;
-        if (!conv)
-            break;
-
-        if (conv != 'c' && conv != 'n' && conv != '[')
-            while (isspace((unsigned char)*s))
-                s++;
-
-        if (conv == 'n') {
-            if (!suppress)
-                *va_arg(ap, int *) = (int)(s - str);
-            continue;
-        }
-
-        if (!*s) {
-            input_failure = 1;
-            break;
-        }
-
-        if (conv == 'c') {
-            int n = width ? width : 1;
-            char *out = suppress ? NULL : va_arg(ap, char *);
-
-            for (int i = 0; i < n; i++) {
-                if (!*s) {
-                    input_failure = 1;
-                    break;
-                }
-                if (out)
-                    out[i] = *s;
-                s++;
-            }
-            if (input_failure)
-                break;
-            if (!suppress)
-                assigned++;
-            continue;
-        }
-
-        if (conv == 's') {
-            char *out = suppress ? NULL : va_arg(ap, char *);
-            int n = 0;
-
-            while (*s && !isspace((unsigned char)*s) &&
-                   (width == 0 || n < width)) {
-                if (out)
-                    out[n] = *s;
-                n++;
-                s++;
-            }
-            if (n == 0) {
-                input_failure = 1;
-                break;
-            }
-            if (out)
-                out[n] = '\0';
-            if (!suppress)
-                assigned++;
-            continue;
-        }
-
-        int base;
-        int is_unsigned = 0;
-
-        switch (conv) {
-        case 'd': base = 10; break;
-        case 'i': base = 0; break;
-        case 'u': base = 10; is_unsigned = 1; break;
-        case 'o': base = 8; is_unsigned = 1; break;
-        case 'x':
-        case 'X': base = 16; is_unsigned = 1; break;
-        case 'p': base = 16; is_unsigned = 1; len = LEN_LLONG; break;
-        default:
-            /* Unsupported conversion: stop rather than guess. */
-            input_failure = 1;
-            goto done;
-        }
-
-        char tmp[64];
-        size_t copied;
-        const char *after = grab(s, width, tmp, sizeof(tmp), &copied);
-        char *end = NULL;
-
-        if (copied == 0) {
-            input_failure = 1;
-            break;
-        }
-
-        if (is_unsigned) {
-            unsigned long long v = strtoull(tmp, &end, base);
-
-            if (end == tmp) {
-                input_failure = 1;
-                break;
-            }
-            if (!suppress) {
-                if (conv == 'p')
-                    *va_arg(ap, void **) = (void *)(uintptr_t)v;
-                else
-                    store_unsigned(len, ap, v);
-                assigned++;
-            }
         } else {
-            long long v = strtoll(tmp, &end, base);
-
-            if (end == tmp) {
-                input_failure = 1;
-                break;
-            }
-            if (!suppress) {
-                store_signed(len, ap, v);
-                assigned++;
-            }
+            set[c] = value;
         }
-
-        s += (size_t)(end - tmp);
-        (void)after;
     }
-
-done:
-    if (assigned == 0 && input_failure && *str == '\0')
-        return EOF;
-    return assigned;
+    return *f ? f + 1 : NULL;
 }
 
-int sscanf(const char *str, const char *format, ...)
+static enum size read_size(const char **f)
+{
+    enum size size = INT;
+
+    for (;; ++*f) {
+        switch (**f) {
+        case 'h': size = size == SHORT ? CHAR : SHORT; break;
+        case 'l':
+        case 'q':
+        case 'j':
+        case 'z':
+        case 't': size = LONG; break;
+        case 'L': size = LONG_DOUBLE; break;
+        default:  return size;
+        }
+    }
+}
+
+/* Text into memory of the caller, or with `allocate` into new memory. Returns false if it has no
+ * characters, or there is no memory. */
+static bool take_text(struct scan *s, struct token *t, char conversion, const bool set[256],
+                      bool allocate, void *to)
+{
+    size_t length = 0;
+    char *out = to;
+    int c;
+
+    while ((c = next(s)) != EOF) {
+        if (conversion == 's' ? isspace(c) : conversion == '[' && !set[c]) {
+            back(s, c);
+            break;
+        }
+        if (allocate) {
+            if (!add(t, c))
+                return false;
+        } else if (out) {
+            out[length] = (char)c;
+        }
+        length++;
+    }
+    if (!length || (conversion == 'c' && s->width))
+        return false;
+    if (allocate) {
+        out = malloc(length + 1);
+        if (!out)
+            return false;
+        memcpy(out, t->text, length);
+        *(char **)to = out;
+    }
+    if (out && (conversion != 'c' || allocate))
+        out[length] = '\0';
+    return true;
+}
+
+int vfscanf(FILE *stream, const char *format, va_list ap)
+{
+    struct scan s = { .from = stream };
+    int stored = 0;
+
+    for (const char *f = format; *f;) {
+        bool suppress, allocate, ok = false, set[256], is_signed = false;
+        struct token t = { .text = t.small, .room = sizeof(t.small) };
+        enum size size;
+        size_t width = 0;
+        char conversion;
+        void *to = NULL;
+        int base = 10, c;
+
+        if (isspace((unsigned char)*f)) {
+            skip_blanks(&s);
+            f++;
+            continue;
+        }
+        if (*f != '%' || f[1] == '%') {
+            if (*f == '%') {
+                skip_blanks(&s);
+                f++;
+            }
+            s.width = 1;
+            c = next(&s);
+            if (c != (unsigned char)*f++) {
+                back(&s, c);
+                return c == EOF && !stored ? EOF : stored;
+            }
+            continue;
+        }
+        f++;
+        suppress = *f == '*';
+        f += suppress;
+        while (isdigit((unsigned char)*f))
+            width = width * 10 + (size_t)(*f++ - '0');
+        allocate = *f == 'm';
+        f += allocate;
+        size = read_size(&f);
+        conversion = *f ? *f++ : '\0';
+        if (conversion == '[') {
+            f = read_set(f, set);
+            if (!f)
+                return stored;
+        }
+        if (!suppress && conversion && strchr("diouxXpaefgAEFGsc[n", conversion))
+            to = va_arg(ap, void *);
+        if (conversion == 'n') {
+            if (to)
+                store_integer(to, size, s.count);
+            continue;
+        }
+        if (!strchr("c[", conversion))
+            skip_blanks(&s);
+        /* Nothing more at all is another failure than something that does not fit. */
+        s.width = 1;
+        c = next(&s);
+        if (c == EOF)
+            return stored ? stored : EOF;
+        back(&s, c);
+        s.width = width ? width : conversion == 'c' ? 1 : SIZE_MAX;
+
+        switch (conversion) {
+        case 'd': is_signed = true; break;
+        case 'i': is_signed = true; base = 0; break;
+        case 'u': break;
+        case 'o': base = 8; break;
+        case 'p': size = LONG; base = 16; break;
+        case 'x':
+        case 'X': base = 16; break;
+        case 'a': case 'e': case 'f': case 'g':
+        case 'A': case 'E': case 'F': case 'G':
+            ok = take_float(&s, &t);
+            if (!ok || !to)
+                break;
+            if (size == LONG_DOUBLE)
+                *(long double *)to = strtold(t.text, NULL);
+            else if (size == LONG)
+                *(double *)to = strtod(t.text, NULL);
+            else
+                *(float *)to = strtof(t.text, NULL);
+            break;
+        case 's':
+        case 'c':
+        case '[':
+            ok = take_text(&s, &t, conversion, set, allocate && to, to);
+            break;
+        default:
+            return stored;
+        }
+        if (strchr("diouxXp", conversion)) {
+            char *end;
+            uint64_t value;
+
+            take_integer(&s, &t, &base);
+            value = is_signed ? (uint64_t)strtoll(t.length ? t.text : "", &end, base)
+                              : strtoull(t.length ? t.text : "", &end, base);
+            /* All of it has to be a number: after 0x at least one digit is needed. */
+            ok = t.length && !*end;
+            if (ok && to)
+                store_integer(to, size, value);
+        }
+        if (t.text != t.small)
+            free(t.text);
+        if (!ok)            /* %3c without three of them is the end of the input */
+            return stored || conversion != 'c' ? stored : EOF;
+        stored += !suppress;
+    }
+    return stored;
+}
+
+int vsscanf(const char *text, const char *format, va_list ap)
+{
+    /* All of it is in the buffer already, and the file behind that is empty. */
+    struct _IO_FILE stream = {
+        .fd = -1, .flags = FREAD, .mode = _IOFBF, .ungot = -1,
+        .buf = (unsigned char *)text, .rend = strlen(text), .bufsize = 1,
+    };
+
+    return vfscanf(&stream, format, ap);
+}
+
+int vscanf(const char *format, va_list ap)
+{
+    return vfscanf(stdin, format, ap);
+}
+
+int sscanf(const char *text, const char *format, ...)
 {
     va_list ap;
-    int ret;
+    int n;
 
     va_start(ap, format);
-    ret = vsscanf(str, format, ap);
+    n = vsscanf(text, format, ap);
     va_end(ap);
-    return ret;
+    return n;
+}
+
+int fscanf(FILE *stream, const char *format, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, format);
+    n = vfscanf(stream, format, ap);
+    va_end(ap);
+    return n;
+}
+
+int scanf(const char *format, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, format);
+    n = vfscanf(stdin, format, ap);
+    va_end(ap);
+    return n;
 }

@@ -25,6 +25,12 @@ extern "C" {
 
 #define RAND_MAX 2147483647
 
+/* The closest number to the text, whatever its length. ERANGE if it is too large or too small. */
+double strtod(const char *text, char **end);
+float strtof(const char *text, char **end);
+long double strtold(const char *text, char **end);
+double atof(const char *text);
+
 void *malloc(size_t size);
 void  free(void *ptr);
 void *calloc(size_t nmemb, size_t size);
@@ -79,9 +85,22 @@ unsigned long strtoul(const char *nptr, char **endptr, int base);
 
 int    rand(void);
 void   srand(unsigned int seed);
+int    rand_r(unsigned int *seed);
+
+/* Numbers from 0 to 2^31 - 1, and with the 48 in the name from 0 to 1. None of them is for
+ * secrets: that is getrandom(). */
+long   random(void);
+void   srandom(unsigned int seed);
+double drand48(void);
+long   lrand48(void);
+long   mrand48(void);
+void   srand48(long seed);
+double erand48(unsigned short state[3]);
 
 void   qsort(void *base, size_t nmemb, size_t size,
          int (*compar)(const void *, const void *));
+void   qsort_r(void *base, size_t nmemb, size_t size,
+         int (*compar)(const void *, const void *, void *), void *context);
 void  *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
          int (*compar)(const void *, const void *));
 
@@ -97,7 +116,22 @@ div_t div(int numer, int denom);
 ldiv_t ldiv(long numer, long denom);
 lldiv_t lldiv(long long numer, long long denom);
 
+/* Ends with the functions of at_quick_exit(), and not those of atexit(). */
+void quick_exit(int status) __attribute__((noreturn));
+int  at_quick_exit(void (*func)(void));
+
+/* Characters of more than one byte, which are UTF-8. wchar.h has more about them. */
+#define MB_CUR_MAX 4
+int    mblen(const char *s, size_t n);
+int    mbtowc(wchar_t *to, const char *s, size_t n);
+int    wctomb(char *to, wchar_t c);
+size_t mbstowcs(wchar_t *to, const char *from, size_t n);
+size_t wcstombs(char *to, const wchar_t *from, size_t n);
+
+int getloadavg(double *load, int count);
+
 char *getenv(const char *name);
+char *secure_getenv(const char *name);      /* NULL in programs with a set-user-ID bit */
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int putenv(char *string);       /* "NAME=value", which is not copied */

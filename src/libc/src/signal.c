@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 extern int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct kernel_sigaction *oact);
@@ -182,3 +183,35 @@ int sigqueue(pid_t pid, int sig, const union sigval value)
     info.si_value = value;
     return sys_rt_sigqueueinfo(pid, sig, &info);
 }
+
+int killpg(pid_t group, int sig)
+{
+    if (group < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return kill(-group, sig);
+}
+
+int siginterrupt(int sig, int ends)
+{
+    struct sigaction action;
+
+    if (sigaction(sig, NULL, &action) < 0)
+        return -1;
+    action.sa_flags = ends ? action.sa_flags & ~(unsigned long)SA_RESTART
+                           : action.sa_flags | SA_RESTART;
+    return sigaction(sig, &action, NULL);
+}
+
+void psignal(int sig, const char *text)
+{
+    fprintf(stderr, "%s%s%s\n", text && *text ? text : "", text && *text ? ": " : "",
+            strsignal(sig));
+}
+
+const char *const sys_signame[NSIG] = {
+    "", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+    "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+    "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS",
+};

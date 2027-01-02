@@ -3,6 +3,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
@@ -71,4 +72,38 @@ int mkstemp(char *template)
 char *mkdtemp(char *template)
 {
     return try_names(template, 0, 0, make_directory) < 0 ? NULL : template;
+}
+
+FILE *tmpfile(void)
+{
+    char name[] = P_tmpdir "/tmp.XXXXXX";
+    int fd = mkostemp(name, O_CLOEXEC);
+    FILE *stream;
+
+    if (fd < 0)
+        return NULL;
+    unlink(name);
+    stream = fdopen(fd, "w+");
+    if (!stream)
+        close(fd);
+    return stream;
+}
+
+static int is_free(const char *path, int flags)
+{
+    struct stat st;
+
+    (void)flags;
+    if (lstat(path, &st) < 0)
+        return errno == ENOENT ? 0 : -1;
+    errno = EEXIST;
+    return -1;
+}
+
+char *tmpnam(char *name)
+{
+    static char own[L_tmpnam];
+
+    strcpy(name ? name : own, P_tmpdir "/tmp.XXXXXX");
+    return try_names(name ? name : own, 0, 0, is_free) < 0 ? NULL : name ? name : own;
 }

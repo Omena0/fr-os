@@ -69,6 +69,12 @@
 - Added `sed`, `stty`, `nohup` and `sha256sum`. `df`, `ps`, `mount`, `su`, `useradd` and the others that had their own way of reading options have long names and `--help` too.
 - The CPU time of processes is counted, apart for the program and the kernel: `time` and `ps` show it, the shell has `times`, and the libc `getrusage`, `times`, `clock`, `wait3` and the clocks `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID`.
 - `sysconf` answers what programs usually ask, with the real number of processors. Added `pathconf` and `confstr`.
+- The C library has floating-point numbers in `printf`, `scanf` and `strtod`, and `math.h`. All digits are right.
+- The C library has wide characters, `setlocale` and `nl_langinfo`, streams in memory (`fmemopen`, `open_memstream`, `fopencookie`), `inttypes.h`, `strings.h`, `err.h` and many more functions that programs from elsewhere use.
+- Output to a file or a pipe is written when the buffer is full, and not after each line, which is faster. Streams that are opened for reading and writing do both.
+- `tools/fr-cc` compiles programs from elsewhere for Fr OS.
+- Added `/proc/loadavg`, and the load in `uptime` and `sysinfo`, which also has the number of processes.
+- Columns are right in the shell, `ls` and others when there are wide characters, such as those of East Asia.
 
 ## 0D
 

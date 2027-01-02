@@ -51,7 +51,7 @@ static void reset(FILE *stream, int fd, int flags)
     stream->rpos = stream->rend = stream->wpos = 0;
 }
 
-static FILE *new_stream(int fd, int flags)
+FILE *__stdio_new(int fd, int flags)
 {
     FILE *stream = calloc(1, sizeof(*stream) + BUFSIZ);
 
@@ -87,7 +87,17 @@ FILE *fdopen(int fd, const char *mode)
         fcntl(fd, F_SETFL, now | O_APPEND);
     if (open_flags & O_CLOEXEC)
         fcntl(fd, F_SETFD, FD_CLOEXEC);
-    return new_stream(fd, flags);
+    return __stdio_new(fd, flags);
+}
+
+/* "a" starts at the end, so that ftell() says where the output goes. */
+static int open_stream(const char *path, int open_flags, int flags)
+{
+    int fd = open(path, open_flags, 0666);
+
+    if (fd >= 0 && (flags & (FAPPEND | FREAD)) == FAPPEND)
+        lseek(fd, 0, SEEK_END);
+    return fd;
 }
 
 FILE *fopen(const char *path, const char *mode)
@@ -95,9 +105,10 @@ FILE *fopen(const char *path, const char *mode)
     int open_flags, flags, fd;
     FILE *stream;
 
-    if (!parse_mode(mode, &open_flags, &flags) || (fd = open(path, open_flags, 0666)) < 0)
+    if (!parse_mode(mode, &open_flags, &flags) ||
+        (fd = open_stream(path, open_flags, flags)) < 0)
         return NULL;
-    stream = new_stream(fd, flags);
+    stream = __stdio_new(fd, flags);
     if (!stream)
         close(fd);
     return stream;
@@ -114,7 +125,8 @@ FILE *freopen(const char *path, const char *mode, FILE *stream)
         snprintf(own, sizeof(own), "/proc/self/fd/%d", old);
         path = own;
     }
-    if (!parse_mode(mode, &open_flags, &flags) || (fd = open(path, open_flags, 0666)) < 0) {
+    if (!parse_mode(mode, &open_flags, &flags) ||
+        (fd = open_stream(path, open_flags, flags)) < 0) {
         fclose(stream);
         return NULL;
     }
@@ -134,7 +146,8 @@ int fclose(FILE *stream)
     if (!stream)
         return EOF;
     rc = fflush(stream);
-    if (close(stream->fd) < 0)
+    if (stream->fd >= 0 ? close(stream->fd) < 0
+                        : stream->io.close && stream->io.close(stream->cookie) != 0)
         rc = EOF;
     if (is_standard(stream)) {
         /* These are not from malloc(), and can be opened again with freopen(). */
@@ -166,7 +179,7 @@ static off_t ahead(const FILE *stream)
 
 off_t ftello(FILE *stream)
 {
-    off_t at = lseek(stream->fd, 0, stream->wpos && (stream->flags & FAPPEND) ? SEEK_END
+    off_t at = __stdio_seek(stream, 0, stream->wpos && (stream->flags & FAPPEND) ? SEEK_END
                                                                               : SEEK_CUR);
 
     return at < 0 ? -1 : at - ahead(stream) + (off_t)stream->wpos;
@@ -178,7 +191,7 @@ int fseeko(FILE *stream, off_t offset, int whence)
         return -1;
     if (whence == SEEK_CUR)
         offset -= ahead(stream);
-    if (lseek(stream->fd, offset, whence) < 0)
+    if (__stdio_seek(stream, offset, whence) < 0)
         return -1;
     stream->rpos = stream->rend = 0;
     stream->ungot = -1;

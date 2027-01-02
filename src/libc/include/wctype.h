@@ -34,6 +34,11 @@ int iswctype(wint_t c, wctype_t type);
 wint_t towlower(wint_t c);
 wint_t towupper(wint_t c);
 
+/* "tolower" or "toupper". */
+typedef const int *wctrans_t;
+wctrans_t wctrans(const char *name);
+wint_t towctrans(wint_t c, wctrans_t how);
+
 #ifdef __cplusplus
 }
 #endif

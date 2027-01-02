@@ -9,13 +9,14 @@ What Fr OS needs in order to run real programs, the most important first.
 In this order, except that the programs can be improved at any time.
 
 - [ ] **A shell from elsewhere**
-  - [ ] Build programs from outside the tree with Fr Libc
+  - [x] Build programs from outside the tree with Fr Libc
   - [ ] `dash`
     - [ ] Builds
     - [ ] Runs scripts, and is usable at the prompt
     - [ ] Fix what it reveals
   - [ ] `zsh`, later
-    - [ ] Wide characters and locales in the libc
+    - [x] Wide characters and locales in the libc
+    - [ ] `ncurses`
   - [ ] `xsave` in the context switch, for programs that find AVX with `cpuid`
 
 - [ ] **Better programs** ([docs](docs/src/userspace/programs.md))
@@ -336,12 +337,9 @@ From `prompt.txt`, and not done yet.
   - [ ] `tput`, `reset`
 
 - [ ] **The rest of the C library** ([docs](docs/src/userspace/libc.md))
-  - [ ] Streams: `fmemopen`, `open_memstream`, `dprintf`, `tmpfile`, `fopencookie`
-  - [ ] Wide characters
-    - [x] `wctype.h`
-    - [ ] `mbrtowc`, `wcrtomb`, `mbsrtowcs`, `wcsrtombs`, `wcwidth`
-    - [ ] `wcsftime`
-  - [ ] Locales: `setlocale`, `localeconv`, `nl_langinfo`, `iconv`
+  - [ ] `iconv`
+  - [ ] More than 32 functions with `atexit`, and arguments of `__cxa_atexit`
+  - [ ] Locks in the streams, for threads
   - [ ] Times: `strptime`, `timegm`
   - [ ] Processes: `posix_spawn`, `wordexp`
   - [ ] Users: `getlogin`

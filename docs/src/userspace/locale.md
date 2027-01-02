@@ -1,79 +1,26 @@
-# Locale and Internationalization
+# Locale
 
-## Overview
+There is one locale: English, with text in **UTF-8**, and everything else as in C: a decimal point, no separators in numbers, and strings in the order of their bytes, which for UTF-8 is that of the characters.
 
-Locale support allows the OS to handle different languages, character encodings, number formats, date formats, and sorting rules.
+Its names are `C`, `POSIX` and `C.UTF-8`. A program that calls `setlocale(LC_ALL, "")` gets it whatever `LANG` says, and other names are an error (`NULL`), so that programs notice that their language is not there.
 
-## Locale Category Constants
+`nl_langinfo(CODESET)` is `UTF-8`, which is how programs find out that they can use it, and `MB_CUR_MAX` is 4.
 
-| Category | Constant | Controls |
-|---|---|---|
-| Character classification | `LC_CTYPE` | `isalpha`, `tolower`, multibyte chars |
-| Collation | `LC_COLLATE` | `strcoll`, `strxfrm` (locale-aware string comparison) |
-| Messages | `LC_MESSAGES` | Language for system messages |
-| Numeric | `LC_NUMERIC` | Decimal point, thousands separator |
-| Monetary | `LC_MONETARY` | Currency symbol, format |
-| Date/time | `LC_TIME` | `strftime` format, day/month names |
+## Wide Characters
 
-## `setlocale`
+A `wchar_t` has 32 bits and is a Unicode code point. `wchar.h` has the functions for strings of them, and for the way from and to UTF-8.
 
-```c
-char *setlocale(int category, const char *locale);
-```
+- What is no UTF-8 is an error (`EILSEQ`): bytes that do not belong together, characters in more bytes than they need, surrogates (U+D800 to U+DFFF), and everything above U+10FFFF.
+- A `mbstate_t` has the first bytes of a character whose others have not come yet. `mbrtowc` can therefore be given the data of a file in pieces.
+- `wcwidth` says how many columns of a terminal a character takes: 2 for those of East Asia and most emoji, and 0 for marks that go onto the character ahead of them. The tables are in `src/libc/src/wcwidth.c`.
+- Streams contain bytes. `fputwc` and `fputc` can be mixed on the same one, and `fwide` changes nothing.
 
-Example:
-```c
-setlocale(LC_ALL, "");           // use environment variables (LANG, LC_*)
-setlocale(LC_CTYPE, "en_US.UTF-8");
-setlocale(LC_TIME, "de_DE.UTF-8");
-```
+`towupper`, `iswalpha` and the like are in `src/libc/src/wctype.c`.
 
-## UTF-8 and Multibyte
+## More Languages
 
-The OS uses **UTF-8** as the native encoding. UTF-8 encodes all Unicode code points:
-- U+0000 to U+007F: single byte (ASCII compatible).
-- U+0080 to U+07FF: 2 bytes.
-- U+0800 to U+FFFF: 3 bytes.
-- U+10000 to U+10FFFF: 4 bytes.
-
-`mbstowcs(dest, src, n)`: convert multibyte string (UTF-8) to wide characters (`wchar_t`, 32-bit Unicode code points).
-`wcstombs(dest, src, n)`: convert wide characters to multibyte (UTF-8).
-
-## `wchar_t` vs `char32_t`
-
-The `wchar_t` type is 32 bits (one Unicode code point per element). `char32_t` (from `<uchar.h>`) is the same size and is the preferred type for modern code. Locale-aware functions operate on `wchar_t` strings:
-- `wcslen`, `wcscpy`, `wcscat`, `wcscmp`, `wcsncmp`
-- `iswupper`, `iswlower`, `towupper`, `towlower`
-
-## Locale Files
-
-Locale data is stored as binary files in `/usr/share/locale/`:
-```
-/usr/share/locale/
-  en_US.UTF-8/
-    LC_CTYPE
-    LC_COLLATE
-    LC_TIME
-    ...
-  de_DE.UTF-8/
-    LC_TIME
-    ...
-```
-
-These binary files are loaded by `setlocale()` and mapped into the process address space.
-
-## Environment Variables
-
-| Variable | Effect |
-|---|---|
-| `LANG` | Default locale for all categories |
-| `LC_ALL` | Override for all categories (highest priority) |
-| `LC_CTYPE` | Override for character classification |
-| `LC_MESSAGES` | Language for error messages |
-| `LC_TIME` | Date/time format |
-| `LC_NUMERIC` | Number format |
+Other locales would need files with their names of days and months, formats, and order of strings, and programs need their messages in each language. Nothing of that exists. `locale_t`, `newlocale` and `uselocale` are there for programs that want to be sure to have the C locale.
 
 ## Related Documents
 
-- [libc.md](libc.md)
-- [overview.md](overview.md)
+- [C Library](libc.md)

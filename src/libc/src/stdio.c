@@ -1,184 +1,175 @@
 /*
- * stdio.c — buffered streams.
+ * stdio.c - buffered streams: reading, writing, and the printf() family for them.
  *
- * One struct per open stream, one buffer per stream, and two independent
- * cursors into it: a read cursor that tracks how much of the buffer is valid
- * and a write cursor that tracks how much is waiting to go out. The two never
- * share a byte, which is why the same buffer serves both directions and why
- * switching a stream between reading and writing does not need a mode check.
- *
- * The write policy is per stream. stderr is unbuffered so a crash cannot eat
- * the last line; stdout is line-buffered when it refers to a terminal and
- * fully buffered otherwise, which is the distinction that actually matters
- * interactively. Everything else opened by fopen is fully buffered, and
- * fopen("...", "a") additionally re-issues lseek before each write because
- * the kernel's append flag and a userspace O_APPEND offset race is not worth
- * a shared file-position lock.
+ * Opening them is in stdio_open.c, those in memory in stdio_memory.c.
  */
-#include <stdio.h>
-#include "stdio_impl.h"
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
-#include <stdlib.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/types.h>
-#include <sys/syscall.h>
+#include "stdio_impl.h"
 
-/* Raw syscall wrappers (syscall.c). */
-extern int sys_write(int fd, const void *buf, size_t count);
-extern int sys_read(int fd, void *buf, size_t count);
-extern int sys_open(const char *path, int flags, mode_t mode);
-extern int sys_close(int fd);
-extern off_t sys_lseek(int fd, off_t offset, int whence);
+extern size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n), void *ctx,
+                             const char *fmt, va_list ap);
 
-/*
- * The formatting engine, shared with printf.c. It knows how to walk a format
- * string and nothing at all about buffers, so the FILE layer and the
- * snprintf family are the same walk with two different sinks.
- */
-extern size_t __libc_vformat(void (*sink)(void *ctx, const char *data, size_t n),
-                 void *ctx, const char *fmt, va_list ap);
+/* The standard streams exist before malloc() can be used. */
+static unsigned char buffers[3][BUFSIZ];
 
-/*
- * A stream is the header plus its buffer in one allocation. fclose frees the
- * single block, and the three standard streams are static objects so they
- * exist before any allocator is usable.
- *
- * Known limit: the single buffer is shared, and put_byte() appends at wpos
- * without first retiring whatever getc() has read but not yet consumed. A
- * program that interleaves reads and writes on one stream can therefore have
- * unread input overwritten. Nothing in this tree does that -- stdin, stdout and
- * stderr are separate streams, and fopen never hands back a stream both ways --
- * so the fix (compact the buffer on the first write after a read) is left for
- * the program that needs it rather than guessed at here.
- */
-#define STD_BUFFER 1024
-
-/*
- * The standard streams are static objects rather than heap allocations: they
- * have to exist and be usable before malloc is, and crt1 runs before anything
- * else. Their buffers are static storage for the same reason.
- */
-static unsigned char stdin_buf[STD_BUFFER];
-static unsigned char stdout_buf[STD_BUFFER];
-static unsigned char stderr_buf[STD_BUFFER];
-
-static struct _IO_FILE stdin_file = {
-    .fd = STDIN_FILENO, .flags = FREAD, .mode = _IOFBF, .ungot = -1,
-    .buf = stdin_buf, .bufsize = STD_BUFFER,
-};
-static struct _IO_FILE stdout_file = {
-    .fd = STDOUT_FILENO, .flags = FWRITE, .mode = _IOLBF, .ungot = -1,
-    .buf = stdout_buf, .bufsize = STD_BUFFER,
-};
-static struct _IO_FILE stderr_file = {
-    .fd = STDERR_FILENO, .flags = FWRITE, .mode = _IONBF, .ungot = -1,
-    .buf = stderr_buf, .bufsize = STD_BUFFER,
-};
+#define STANDARD(number, access, how)                                            \
+    {                                                                            \
+        .fd = number, .flags = access, .mode = how, .ungot = -1,                 \
+        .buf = buffers[number], .bufsize = BUFSIZ,                               \
+    }
+static struct _IO_FILE stdin_file = STANDARD(STDIN_FILENO, FREAD, _IOFBF);
+static struct _IO_FILE stdout_file = STANDARD(STDOUT_FILENO, FWRITE, STDIO_UNDECIDED);
+static struct _IO_FILE stderr_file = STANDARD(STDERR_FILENO, FWRITE, _IONBF);
 
 FILE *stdin = &stdin_file;
-/*
- * stdout is line-buffered rather than fully buffered because on this kernel fd
- * 1 is always the console, and a prompt that sits in a buffer is a prompt the
- * user never sees.
- */
 FILE *stdout = &stdout_file;
 FILE *stderr = &stderr_file;
 
-/* ------------------------------------------------------------------ output -- */
+/* ---------------------------------------------------------- below the buffer --- */
 
-/*
- * Push bytes at the fd, retrying a short write from the new offset rather than
- * treating it as an error: a pipe with a small buffer legitimately accepts less
- * than was offered.
- *
- * A writer that returns 0 with a non-zero count is an error, not an
- * end-of-stream: it means the write made no progress and, if the caller treats
- * 0 as success, will never make any. This used to `break` out of the loop and
- * return 0, so fflush() cleared wpos, reported success, and the caller believed
- * the bytes were on the console.
- */
-static int write_all(int fd, const unsigned char *data, size_t n)
+/* All of it, as a pipe can take less than it was offered. */
+static int write_all(FILE *stream, const unsigned char *data, size_t n)
 {
-    size_t done = 0;
+    while (n) {
+        ssize_t done = stream->fd >= 0 ? write(stream->fd, data, n)
+                     : stream->io.write
+                         ? stream->io.write(stream->cookie, (const char *)data, n)
+                         : (ssize_t)n;
 
-    while (done < n) {
-        int ret = sys_write(fd, data + done, n - done);
-
-        if (ret < 0) {
-            if (__errno == EINTR)
-                continue;
+        if (done < 0 && errno == EINTR)
+            continue;
+        if (done <= 0) {
+            stream->err = 1;
             return -1;
         }
-        if (ret == 0)
-            return -1;
-        done += (size_t)ret;
+        data += done;
+        n -= (size_t)done;
     }
     return 0;
 }
+
+/* Returns how much it was, and 0 at the end and if it fails. */
+static size_t read_some(FILE *stream, void *to, size_t size)
+{
+    ssize_t n;
+
+    do
+        n = stream->fd >= 0 ? read(stream->fd, to, size)
+          : stream->io.read ? stream->io.read(stream->cookie, to, size) : 0;
+    while (n < 0 && errno == EINTR);
+    if (n < 0)
+        stream->err = 1;
+    else if (!n)
+        stream->eof = 1;
+    return n > 0 ? (size_t)n : 0;
+}
+
+off_t __stdio_seek(FILE *stream, off_t offset, int whence)
+{
+    if (stream->fd >= 0)
+        return lseek(stream->fd, offset, whence);
+    if (!stream->io.seek) {
+        errno = ESPIPE;
+        return -1;
+    }
+    return stream->io.seek(stream->cookie, &offset, whence) < 0 ? -1 : offset;
+}
+
+/* ------------------------------------------------------------------ output --- */
 
 int fflush(FILE *stream)
 {
+    size_t n;
+
     if (!stream) {
-        int ret = fflush(stdout) | fflush(stderr);
+        int rc = fflush(stdout) | fflush(stderr);
 
         for (FILE *f = __stdio_open_files; f; f = f->next)
-            ret |= fflush(f);
-        return ret;
+            rc |= fflush(f);
+        return rc;
     }
-
-    if (stream->flags & FAPPEND)
-        sys_lseek(stream->fd, 0, SEEK_END);
-
-    if (stream->wpos) {
-        if (write_all(stream->fd, stream->buf, stream->wpos)) {
-            stream->err = 1;
-            /*
-             * Drop what could not be written so a later fflush does
-             * not resend the same prefix forever; a stream that
-             * failed mid-flush has already lost data and the error
-             * flag is where the caller learns about it.
-             */
-            stream->wpos = 0;
-            return EOF;
-        }
-        stream->wpos = 0;
-    }
-    return 0;
+    /* What cannot be written is dropped, or each later call would fail because of it. */
+    n = stream->wpos;
+    stream->wpos = 0;
+    return n && write_all(stream, stream->buf, n) < 0 ? EOF : 0;
 }
 
-static int put_byte(FILE *stream, int c)
+bool __stdio_start_writing(FILE *stream)
 {
-    unsigned char ch = (unsigned char)c;
-
-    if (stream->mode == _IONBF) {
-        if (write_all(stream->fd, &ch, 1)) {
-            stream->err = 1;
-            return EOF;
-        }
-        return (int)ch;
+    if (!(stream->flags & FWRITE)) {
+        errno = EBADF;
+        stream->err = 1;
+        return false;
     }
+    if (stream->mode == STDIO_UNDECIDED) {
+        int saved = errno;
 
-    stream->buf[stream->wpos++] = ch;
-    /* A line-buffered stream cannot let a partial line sit in memory: the
-     * next thing that happens may be a crash, and then the prompt the user
-     * is still looking at is gone. */
-    if (stream->wpos == stream->bufsize ||
-        (stream->mode == _IOLBF && ch == '\n')) {
-        if (fflush(stream))
-            return EOF;
+        stream->mode = isatty(stream->fd) ? _IOLBF : _IOFBF;
+        errno = saved;
     }
-    return (int)ch;
+    if (stream->rpos < stream->rend || stream->ungot >= 0)
+        return fseeko(stream, 0, SEEK_CUR) == 0;
+    return true;
+}
+
+/* Returns false if it could not be written. */
+static bool put(FILE *stream, const void *data, size_t n)
+{
+    const unsigned char *from = data;
+
+    if (!n)
+        return true;
+    if (!__stdio_start_writing(stream))
+        return false;
+    if (stream->mode == _IONBF)
+        return write_all(stream, from, n) == 0;
+    while (n) {
+        size_t part = stream->bufsize - stream->wpos;
+
+        /* What fills the buffer more than once does not need it. */
+        if (!stream->wpos && n >= stream->bufsize && stream->mode == _IOFBF)
+            return write_all(stream, from, n) == 0;
+        part = part < n ? part : n;
+        memcpy(stream->buf + stream->wpos, from, part);
+        stream->wpos += part;
+        if ((stream->wpos == stream->bufsize ||
+             (stream->mode == _IOLBF && memchr(from, '\n', part))) && fflush(stream))
+            return false;
+        from += part;
+        n -= part;
+    }
+    return true;
+}
+
+size_t fwrite(const void *data, size_t size, size_t count, FILE *stream)
+{
+    size_t total;
+
+    if (__builtin_mul_overflow(size, count, &total)) {
+        errno = EOVERFLOW;
+        return 0;
+    }
+    return total && put(stream, data, total) ? count : 0;
 }
 
 int fputc(int c, FILE *stream)
 {
-    return put_byte(stream, (unsigned char)c);
+    unsigned char byte = (unsigned char)c;
+
+    /* Nearly all of them only go to the buffer. */
+    if (stream->mode == _IOFBF && stream->wpos && stream->wpos + 1 < stream->bufsize) {
+        stream->buf[stream->wpos++] = byte;
+        return byte;
+    }
+    return put(stream, &byte, 1) ? byte : EOF;
 }
 
-/* putc and getc are functions rather than macros so that no caller has to
- * evaluate a FILE expression twice or worry about it being a side effect. */
 int putc(int c, FILE *stream)
 {
     return fputc(c, stream);
@@ -191,242 +182,117 @@ int putchar(int c)
 
 int fputs(const char *s, FILE *stream)
 {
-    while (*s) {
-        if (put_byte(stream, (unsigned char)*s++) == EOF)
-            return EOF;
-    }
-    return 0;
+    return put(stream, s, strlen(s)) ? 0 : EOF;
 }
 
 int puts(const char *s)
 {
-    if (fputs(s, stdout) == EOF)
-        return EOF;
-    return putchar('\n') == EOF ? EOF : 0;
+    return fputs(s, stdout) == EOF || putchar('\n') == EOF ? EOF : 0;
 }
 
-size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
-{
-    const unsigned char *p = ptr;
-    size_t total;
-    size_t done = 0;
-    size_t i;
+/* ------------------------------------------------------------------- input --- */
 
-    if (size == 0 || nmemb == 0)
-        return 0;
-    /* Checked because the product is what the loop below counts to: a
-     * wrapped total would return "everything wrote" having written a
-     * fraction of a byte per element. */
-    if (nmemb > SIZE_MAX / size) {
-        __errno = EOVERFLOW;
-        return 0;
-    }
-    total = size * nmemb;
-
-    /* An unbuffered stream never has a write region, so it goes the long
-     * way round through put_byte(). This is the stderr path hello relies
-     * on to see its line even when stdout still has bytes queued. */
-    if (stream->mode == _IONBF) {
-        for (i = 0; i < total; i++) {
-            if (put_byte(stream, p[i]) == EOF)
-                return i / size;
-        }
-        return nmemb;
-    }
-
-    while (done < total) {
-        size_t room = stream->bufsize - stream->wpos;
-        size_t chunk = total - done;
-
-        if (room == 0) {
-            if (fflush(stream))
-                return done / size;
-            room = stream->bufsize;
-        }
-        if (chunk > room)
-            chunk = room;
-        /* Bulk copy into the write region. put_byte() appends the same
-         * bytes one at a time to the same place; doing it in one memcpy
-         * is what makes a 93 KB initrd dump or a large snprintf cheap. */
-        memcpy(stream->buf + stream->wpos, p + done, chunk);
-        stream->wpos += chunk;
-        done += chunk;
-        if (stream->wpos == stream->bufsize ||
-            (stream->mode == _IOLBF &&
-             memchr(p + done - chunk, '\n', chunk) != NULL))
-            if (fflush(stream))
-                return done / size;
-    }
-    return nmemb;
-}
-
-/*
- * Buffering mode and buffer size. setvbuf() only takes effect before the
- * stream's first I/O, which is the last point at which the buffer model can be
- * chosen: after that the stream may hold a partially filled buffer that
- * changing the buffer underneath would strand. POSIX requires the call to have
- * no effect in that case, so it reports failure and leaves the stream alone.
- */
-int setvbuf(FILE *stream, char *buf, int mode, size_t size)
-{
-    if (!stream)
-        return -1;
-    if (mode != _IOFBF && mode != _IOLBF && mode != _IONBF) {
-        __errno = EINVAL;
-        return -1;
-    }
-    if (stream->wpos || stream->rpos < stream->rend)
-        return -1;
-    if (mode == _IONBF) {
-        /* put_byte() writes straight to the fd in this mode, so the
-         * buffer is not merely unused: leaving the pointer in place
-         * would keep the static 1 KiB of stdout alive for nothing. */
-        stream->mode = _IONBF;
-        stream->buf = NULL;
-        stream->bufsize = 0;
-        return 0;
-    }
-    if (buf && size) {
-        /* A caller-supplied buffer replaces the stream's own. It is
-         * borrowed, never freed: fclose only frees streams that came
-         * from fopen, and only their own trailing buffer. */
-        stream->buf = (unsigned char *)buf;
-        stream->bufsize = size;
-    }
-    stream->mode = mode;
-    return 0;
-}
-
-void setbuf(FILE *stream, char *buf)
-{
-    /* The historical contract: a non-NULL buf means fully buffered with
-     * BUFSIZ bytes, NULL means unbuffered. */
-    if (buf)
-        setvbuf(stream, buf, _IOFBF, BUFSIZ);
-    else
-        setvbuf(stream, NULL, _IONBF, 0);
-}
-
-/* ------------------------------------------------------------------- input -- */
-
-/*
- * Make at least one byte available in the read buffer. Returns 0 on success
- * and -1 at end of file or on error, with stream->eof/stream->err telling the
- * two apart.
- */
 int __stdio_fill(FILE *stream)
 {
-    int ret;
-
     if (stream->rpos < stream->rend)
         return 0;
-    stream->rpos = 0;
-    stream->rend = 0;
-    for (;;) {
-        ret = sys_read(stream->fd, stream->buf, stream->bufsize);
-        if (ret >= 0)
-            break;
-        if (__errno != EINTR) {
-            stream->err = 1;
-            return -1;
-        }
-    }
-    if (ret == 0) {
-        stream->eof = 1;
+    if (!(stream->flags & FREAD)) {
+        errno = EBADF;
+        stream->err = 1;
         return -1;
     }
-    stream->rend = (size_t)ret;
-    return 0;
+    if (stream->wpos && fflush(stream))
+        return -1;
+    /* Somebody who is to answer has to see the question. */
+    if (stream == stdin && stdout->mode == _IOLBF)
+        fflush(stdout);
+    if (!stream->bufsize || stream->mode == _IONBF) {
+        stream->buf = &stream->single;
+        stream->bufsize = 1;
+    }
+    stream->rpos = 0;
+    stream->rend = read_some(stream, stream->buf, stream->bufsize);
+    return stream->rend ? 0 : -1;
 }
 
-int getc(FILE *stream)
+int fgetc(FILE *stream)
 {
-    /* The pushback slot is checked first: it is the one byte that was
-     * legitimately read from the stream but not yet consumed. */
     if (stream->ungot >= 0) {
         int c = stream->ungot;
 
         stream->ungot = -1;
         return c;
     }
-    if (__stdio_fill(stream))
-        return EOF;
-    return (int)stream->buf[stream->rpos++];
+    return __stdio_fill(stream) ? EOF : stream->buf[stream->rpos++];
+}
+
+int getc(FILE *stream)
+{
+    return fgetc(stream);
 }
 
 int getchar(void)
 {
-    return getc(stdin);
+    return fgetc(stdin);
 }
 
-size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
-{
-    unsigned char *p = ptr;
-    size_t want;
-    size_t got = 0;
-
-    if (size == 0 || nmemb == 0)
-        return 0;
-    if (nmemb > SIZE_MAX / size) {
-        __errno = EOVERFLOW;
-        return 0;
-    }
-    want = size * nmemb;
-    while (got < want) {
-        size_t n = want - got;
-
-        if (stream->ungot >= 0) {
-            p[got++] = (unsigned char)getc(stream);
-            continue;
-        }
-        if (__stdio_fill(stream))
-            break;
-        if (n > stream->rend - stream->rpos)
-            n = stream->rend - stream->rpos;
-        memcpy(p + got, stream->buf + stream->rpos, n);
-        stream->rpos += n;
-        got += n;
-    }
-    return got / size;
-}
-
+/* One byte, which is all that POSIX promises. */
 int ungetc(int c, FILE *stream)
 {
-    /*
-     * One byte of pushback, which is what the struct has room for and all
-     * POSIX requires. getc() checks the slot first. A pushback after EOF
-     * clears the EOF indicator, as ungetc(3) specifies: the byte is what
-     * the caller just read, so the stream is not at end of file any more.
-     */
-    if (c == EOF)
-        return EOF;
-    if (stream->ungot >= 0)
+    if (c == EOF || stream->ungot >= 0)
         return EOF;
     stream->ungot = (unsigned char)c;
     stream->eof = 0;
     return (unsigned char)c;
 }
 
+size_t fread(void *data, size_t size, size_t count, FILE *stream)
+{
+    unsigned char *to = data;
+    size_t total, got = 0;
+
+    if (__builtin_mul_overflow(size, count, &total)) {
+        errno = EOVERFLOW;
+        return 0;
+    }
+    if (!total)
+        return 0;
+    if (stream->ungot >= 0)
+        to[got++] = (unsigned char)fgetc(stream);
+    while (got < total) {
+        size_t n = stream->rend - stream->rpos;
+
+        if (!n && total - got >= stream->bufsize && (stream->flags & FREAD) && !stream->wpos) {
+            n = read_some(stream, to + got, total - got);
+            if (!n)
+                break;
+            got += n;
+            continue;
+        }
+        if (!n && __stdio_fill(stream))
+            break;
+        n = stream->rend - stream->rpos;
+        n = n < total - got ? n : total - got;
+        memcpy(to + got, stream->buf + stream->rpos, n);
+        stream->rpos += n;
+        got += n;
+    }
+    return got / size;
+}
+
 char *fgets(char *s, int size, FILE *stream)
 {
-    int i = 0;
+    int n = 0, c = 0;
 
-    if (size <= 0)
+    while (n < size - 1 && c != '\n' && (c = fgetc(stream)) != EOF)
+        s[n++] = (char)c;
+    if (size <= 0 || (!n && size > 1))
         return NULL;
-    while (i < size - 1) {
-        int c = getc(stream);
-
-        if (c == EOF)
-            break;
-        s[i++] = (char)c;
-        if (c == '\n')
-            break;
-    }
-    if (i == 0)
-        return NULL;
-    s[i] = '\0';
+    s[n] = '\0';
     return s;
 }
+
+/* ------------------------------------------------------------------- state --- */
 
 int ferror(FILE *stream)
 {
@@ -440,37 +306,79 @@ int feof(FILE *stream)
 
 void clearerr(FILE *stream)
 {
-    stream->err = 0;
-    stream->eof = 0;
+    stream->err = stream->eof = 0;
 }
 
-/* --------------------------------------------------------------- printf family */
-
-static void file_sink(void *ctx, const char *data, size_t n)
+/* Only before the stream was used, as POSIX says. A buffer of the caller stays theirs. */
+int setvbuf(FILE *stream, char *buf, int mode, size_t size)
 {
-    FILE *stream = ctx;
-    size_t i;
-
-    for (i = 0; i < n; i++) {
-        if (put_byte(stream, (unsigned char)data[i]) == EOF)
-            return;
+    if ((mode != _IOFBF && mode != _IOLBF && mode != _IONBF) || stream->wpos ||
+        stream->rpos < stream->rend) {
+        errno = EINVAL;
+        return -1;
     }
+    if (mode != _IONBF && buf && size) {
+        stream->buf = (unsigned char *)buf;
+        stream->bufsize = size;
+    }
+    stream->mode = mode;
+    return 0;
+}
+
+void setbuf(FILE *stream, char *buf)
+{
+    setvbuf(stream, buf, buf ? _IOFBF : _IONBF, BUFSIZ);
+}
+
+void setlinebuf(FILE *stream)
+{
+    setvbuf(stream, NULL, _IOLBF, 0);
+}
+
+/* ------------------------------------------------------------------ printf --- */
+
+static void to_stream(void *stream, const char *data, size_t n)
+{
+    put(stream, data, n);
 }
 
 int vfprintf(FILE *stream, const char *format, va_list ap)
 {
-    return (int)__libc_vformat(file_sink, stream, format, ap);
+    unsigned char buf[512];
+    int error = stream->err;
+    bool unbuffered = stream->mode == _IONBF && __stdio_start_writing(stream);
+    size_t n, size = stream->bufsize;
+    unsigned char *own = stream->buf;
+
+    /* Each message should still be one piece. */
+    if (unbuffered) {
+        stream->mode = _IOFBF;
+        stream->buf = buf;
+        stream->bufsize = sizeof(buf);
+    }
+    stream->err = 0;
+    n = __libc_vformat(to_stream, stream, format, ap);
+    if (unbuffered) {
+        fflush(stream);
+        stream->mode = _IONBF;
+        stream->buf = own;
+        stream->bufsize = size;
+    }
+    if (stream->err || n > INT_MAX)
+        return -1;
+    stream->err = error;
+    return (int)n;
 }
 
 int fprintf(FILE *stream, const char *format, ...)
 {
     va_list ap;
-    int ret;
+    int n;
 
     va_start(ap, format);
-    ret = vfprintf(stream, format, ap);
+    n = vfprintf(stream, format, ap);
     va_end(ap);
-    return ret;
+    return n;
 }
 
 int vprintf(const char *format, va_list ap)
@@ -481,31 +389,36 @@ int vprintf(const char *format, va_list ap)
 int printf(const char *format, ...)
 {
     va_list ap;
-    int ret;
+    int n;
 
     va_start(ap, format);
-    ret = vfprintf(stdout, format, ap);
+    n = vfprintf(stdout, format, ap);
     va_end(ap);
-    return ret;
+    return n;
 }
 
-int perror(const char *s)
+int vdprintf(int fd, const char *format, va_list ap)
 {
-    /*
-     * stderr is unbuffered, so the line cannot be lost in a buffer that a
-     * crash would take with it, and building the text through fprintf
-     * keeps the number formatting in one place.
-     *
-     * errno == 0 is not a reason to print nothing. glibc prints
-     * "Success", which is the answer to the question that was asked; a
-     * silent perror leaves the caller with no output and no clue that the
-     * errno it was about to report was never set in the first place.
-     */
-    int err = __errno;
+    struct _IO_FILE stream = { .fd = fd, .flags = FWRITE, .mode = _IONBF, .ungot = -1 };
 
+    return vfprintf(&stream, format, ap);
+}
+
+int dprintf(int fd, const char *format, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, format);
+    n = vdprintf(fd, format, ap);
+    va_end(ap);
+    return n;
+}
+
+void perror(const char *s)
+{
     if (s && *s)
-        fprintf(stderr, "%s: %s\n", s, strerror(err));
+        fprintf(stderr, "%s: %s\n", s, strerror(errno));
     else
-        fprintf(stderr, "%s\n", strerror(err));
-    return 0;
+        fprintf(stderr, "%s\n", strerror(errno));
 }

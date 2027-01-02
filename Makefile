@@ -317,6 +317,10 @@ $(INIT_ELF): $(INIT_MAIN_SRC) $(LIBC_OBJ) $(BUILD)/libc.a src/include/version.h 
 	$(HOST_OBJCOPY) $(STRIP_DEBUG) $@
 	@$(MAKE) --no-print-directory verify-isa PROFILE=user FILE=$@
 
+# For programs from elsewhere, which tools/fr-cc builds.
+.PHONY: libc
+libc: $(BUILD)/libc.a
+
 $(BUILD)/libc.a: $(LIBC_OBJ)
 	@mkdir -p $(dir $@)
 	@rm -f $@
@@ -540,6 +544,11 @@ shell-cases: $(DISK) $(FS_IMAGE)
 	@python3 tests/shell_cases.py
 	@FS_IMAGE=$(BUILD)/fs-cases.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/shell_cases.py --guest || [ $$? -eq 77 ]
 
+# The C library, compared with the one of this machine.
+.PHONY: libc-cases
+libc-cases:
+	@python3 tests/libc_cases.py
+
 # The small programs, compared with those of GNU in the same way.
 .PHONY: tool-cases
 tool-cases: $(DISK) $(FS_IMAGE)
@@ -652,6 +661,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_users.c \
 		 tests/runtime/kernel/test_usage.c \
 		 tests/runtime/kernel/test_tls.c \
+		 tests/runtime/kernel/test_libc.c \
 		 tests/runtime/kernel/test_mount.c \
 		 tests/runtime/kernel/test_timers.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
@@ -755,7 +765,7 @@ docs-check:
 	@python3 tests/docs_check.py
 
 .PHONY: check
-check: release-test docs-check verify-isa-test boot-smoke shell-smoke shell-cases tool-cases host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions accounts sound-smoke panic-smoke test-harnesses test-runtime
+check: release-test docs-check verify-isa-test boot-smoke shell-smoke shell-cases libc-cases tool-cases host-share mount-disks machine-smoke display-smoke input-smoke usb-disks partitions accounts sound-smoke panic-smoke test-harnesses test-runtime
 	@if [ -f $(BUILD)/.boot-smoke-skipped ]; then \
 	   rm -f $(BUILD)/.boot-smoke-skipped; \
 	   echo "check: the boot smoke test was SKIPPED -- the kernel boot path was NOT exercised"; \
@@ -869,6 +879,7 @@ help:
 	@echo "make boot-smoke boot the image and assert the kernel reached init"
 	@echo "make shell-smoke type at the shell prompt and check job control"
 	@echo "make shell-cases compare the shell with bash, on this machine and in the guest"
+	@echo "make libc-cases  compare the C library with the one of this machine"
 	@echo "make tool-cases  compare the small programs with those of GNU, in the same way"
 	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
