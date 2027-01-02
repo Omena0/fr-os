@@ -143,6 +143,8 @@ you claim a kernel change works, run it and read the output.
   (`tests/libc/*.c`, 10 s, no build; `--seed N --rounds 10` for more). A new function goes there.
 - `make tool-cases` compares the coreutils with those of GNU on `tests/tool_cases.txt`. Programs read
   their options with `args.h` (`docs/src/userspace/programs.md`), and not by hand.
+- `make ports-test` builds bash, dash and Lua with the present libc and runs `ports/*/test` in the guest
+  (1 min, needs the network once). Not in `make check`; CI has a job for it.
 - There is no separate lint or typecheck target. Compiler flags include
   `-Wall -Wextra -Werror=implicit-function-declaration -Werror=return-type`,
   so the build is the typecheck.

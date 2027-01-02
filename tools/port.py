@@ -3,6 +3,7 @@
 
     tools/port.py list
     tools/port.py build NAME...     and install them in filesystem/
+    tools/port.py compile NAME...   without that, as tests/ports.py needs it
     tools/port.py remove NAME...    from filesystem/
 
 A port is a directory ports/NAME/ with a file `port`, which has lines `key = value`, a script
@@ -96,32 +97,44 @@ class Port:
                 sys.stderr.write("".join(file.readlines()[-30:]))
             raise Error("%s: %s failed. All of its output is in %s" % (self.name, command[0], log))
 
+    @property
+    def stage(self):
+        """The directory with what the port installs, as it was built."""
+        return os.path.join(self.work, "stage")
+
     def build(self):
         for name in self.needs.split():
             Port(name).build()
+        self.compile_sources()
+        self.install()
+
+    def compile(self):
+        for name in self.needs.split():
+            Port(name).compile()
+        self.compile_sources()
+
+    def compile_sources(self):
         self.download()
         os.makedirs(self.work, exist_ok=True)
         open(os.path.join(self.work, "log"), "w", encoding="utf-8").close()
         source = self.unpack()
-        stage = os.path.join(self.work, "stage")
-        shutil.rmtree(stage, ignore_errors=True)
-        os.makedirs(stage)
+        shutil.rmtree(self.stage, ignore_errors=True)
+        os.makedirs(self.stage)
         print("port: building %s %s" % (self.name, self.version), flush=True)
         # Libraries and headers for other ports are in `sysroot`.
         self.run(["sh", "-eu", os.path.join(self.directory, "build")], source,
                  CC=os.path.join(ROOT, "tools", "fr-cc"), AR="ar", RANLIB="ranlib",
                  JOBS=str(os.cpu_count()), HOST="x86_64-elf",
-                 BUILD="x86_64-pc-linux-gnu", DESTDIR=stage, VERSION=self.version,
+                 BUILD="x86_64-pc-linux-gnu", DESTDIR=self.stage, VERSION=self.version,
                  PORT=self.directory, SYSROOT=os.path.join(WORK, "sysroot"))
-        self.install(stage)
 
-    def install(self, stage):
+    def install(self):
         self.remove()
         files = []
-        for directory, _, names in os.walk(stage):
+        for directory, _, names in os.walk(self.stage):
             for name in names:
                 path = os.path.join(directory, name)
-                files.append(os.path.relpath(path, stage))
+                files.append(os.path.relpath(path, self.stage))
                 target = os.path.join(ROOT, "filesystem", files[-1])
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.copy2(path, target, follow_symlinks=False)
@@ -150,7 +163,7 @@ def show_list():
 
 def main():
     parser = argparse.ArgumentParser(description="Build programs from elsewhere for Fr OS.")
-    parser.add_argument("action", choices=("list", "build", "remove"))
+    parser.add_argument("action", choices=("list", "build", "compile", "remove"))
     parser.add_argument("names", nargs="*", metavar="NAME")
     options = parser.parse_args()
     try:

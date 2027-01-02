@@ -1,0 +1,12 @@
+Lua 5.4	3	3.5	9.007199254741e+15	1e+100	3.1415926535898	0.125	2
+ 3.14|42   |ff|"a\
+b"
+hell0 w0rld	key	value
+1	505	1008
+1	4	9
+true	/tmp/test.lua:9: attempt to perform arithmetic on a nil value
+841470	9223372036854775807	ab-ab-ab
+from a command
+
+946728000	2
+luac: stdin:2: unexpected symbol near <eof>

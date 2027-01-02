@@ -1,0 +1,17 @@
+# Runs in Fr OS with sh. What it prints has to be what `expected` has.
+cat >/tmp/test.lua <<'END'
+print(_VERSION, 7 // 2, 7 / 2, 2^53, 1e100, math.pi, 0x1p-3, -7 % 3)
+print(("%5.2f|%-5d|%x|%q"):format(3.14159, 42, 255, "a\nb"))
+print(("hello world"):gsub("o", "0"), ("key = value"):match("(%w+) = (%w+)"))
+local t = {}
+for i = 1, 1000 do t[i] = (i * 7919) % 1009 end
+table.sort(t); print(t[1], t[500], t[1000])
+local co = coroutine.wrap(function() for i = 1, 3 do coroutine.yield(i * i) end end)
+print(co(), co(), co())
+print(pcall(error, { code = 5 }) == false, select(2, pcall(function() return nil + 1 end)))
+print(math.floor(math.sin(1) * 1e6), math.maxinteger, string.rep("ab", 3, "-"))
+local f = assert(io.popen("echo from a command")); print(f:read("a")); f:close()
+print(os.time { year = 2000, month = 1, day = 1, hour = 12 }, utf8.len("äö"))
+END
+lua /tmp/test.lua
+echo 'return 1 +' | luac -p - 2>&1 | head -n 1

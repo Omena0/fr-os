@@ -1,0 +1,21 @@
+# Runs in Fr OS with sh. What it prints has to be what `expected` has.
+bash --norc -c '
+a=(one two "three four"); echo ${#a[@]} "${a[2]}" ${a[0]^^}
+declare -A m; m[x]=1; m[y]=2; for k in "${!m[@]}"; do echo $k=${m[$k]}; done | sort
+[[ abc123 =~ ([a-z]+)([0-9]+) ]] && echo ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}
+cat <(echo from a process) <(echo and another)
+echo to one > >(tr a-z A-Z); wait $!
+coproc cat; echo hi >&${COPROC[1]}; read x <&${COPROC[0]}; echo co $x
+printf "%(%Y)T %5.2f %q\n" 0 3.14159 "a b"
+echo $((2**40)) {1..5} {a,b}{1,2}
+set -o pipefail; false | true; echo $?
+mapfile -t l < <(seq 3); echo ${l[1]}
+shopt -s extglob; v=foobar; echo ${v/@(foo|x)/-}
+trap "echo got a signal" USR1; kill -USR1 $$
+read -t 0.1 < <(sleep 1); [ $? -gt 128 ] && echo timeout
+trap "echo bye" EXIT; exit 3'
+echo status $?
+# Signals of children that end while the shell calculates.
+bash --norc -c 'n=0; for ((i = 0; i < 300; i++)); do : & n=$((n + i)); x=$(echo $n); done; wait; echo $x'
+# A terminal of its own is not needed for line editing to start.
+echo 'echo interactive $((6 * 7))' | bash --norc -i 2>/dev/null | tail -n 1

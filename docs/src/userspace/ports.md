@@ -37,12 +37,15 @@ A port is a directory in `ports/` with
 - `port`, which has lines `key = value`: `version`, `about`, `url`, `sha256`, and `needs` if there are other ports that have to be built first. `$version` in the address is replaced.
 - `build`, a shell script that runs in the directory of the sources, and ends at the first command that fails. It installs the files in `$DESTDIR`, as `$DESTDIR/bin/NAME` and so on.
 - `*.patch`, changes to the sources, in the order of their names.
+- `test`, a script that runs in Fr OS, and `expected`, what it prints. Make `expected` with the same version of the program on Linux, and with `TZ=UTC`, not with its output in Fr OS.
 
 The script can use `$CC`, `$AR`, `$RANLIB`, `$JOBS`, `$BUILD` and `$HOST` for `configure`, `$VERSION`, `$PORT` for the directory of the port, and `$SYSROOT`, where a library can leave its headers and archives for other ports.
 
 Downloads are kept in `build/ports/downloads/`, and are only used if their SHA-256 is right. Each build starts with new sources, so that programs are never linked with an old C library. Its output is in `build/ports/NAME/log`.
 
 If something does not compile, it is usually because the C library lacks a function. Add it there, and a test in `tests/libc/`, before you patch the program.
+
+`make ports-test` builds all ports with the present C library, without installing them, and runs these tests. Run it after larger changes in the C library or in the handling of processes and signals.
 
 ## Related Documents
 

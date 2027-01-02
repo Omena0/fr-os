@@ -581,6 +581,14 @@ $(BUILD)/fs-stress: tests/fs_stress.c $(INIT_ELF) $(BUILD)/libc.a
 fs-stress: $(DISK) $(FS_BIN) $(BUILD)/fs-stress
 	@python3 tests/fs_stress.py $(FS_STRESS_ARGS)
 
+# Build the programs in ports/ with the C library as it is now, and run their tests. Not in
+# `make check`, because it downloads their sources the first time.
+.PHONY: ports-test
+ports-test: $(DISK) $(FS_IMAGE) $(BUILD)/libc.a
+	@python3 tools/port.py compile $(notdir $(patsubst %/test,%,$(wildcard ports/*/test)))
+	@cp --sparse=always $(FS_IMAGE) $(BUILD)/fs-ports.img
+	@FS_IMAGE=$(BUILD)/fs-ports.img BOOT_SMOKE_ALLOW_TCG=1 python3 tests/ports.py || [ $$? -eq 77 ]
+
 # Play a tone on each sound card, and measure what comes out.
 .PHONY: sound-smoke
 sound-smoke: $(DISK) $(FS_IMAGE)
@@ -882,6 +890,7 @@ help:
 	@echo "make shell-cases compare the shell with bash, on this machine and in the guest"
 	@echo "make libc-cases  compare the C library with the one of this machine"
 	@echo "make tool-cases  compare the small programs with those of GNU, in the same way"
+	@echo "make ports-test  build the programs in ports/ and run their tests"
 	@echo "make host-share  share directories with the guest and use them on both sides"
 	@echo "make mount-disks mount, change and unmount more disks, and check them"
 	@echo "make machine-smoke boot machines with other hardware"
