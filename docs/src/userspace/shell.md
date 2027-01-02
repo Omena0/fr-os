@@ -23,11 +23,11 @@ A `-` ahead of its name, or `-l`, makes it a login shell: it runs `/etc/profile`
 | Substitution | `$(command)`, `` `command` ``, `$((1 + 2))` with the operators of C and `**` |
 | Words | `"..."`, `'...'`, `$'\n'`, `~`, `~user`, `{a,b}`, `{1..9}`, `*` `?` `[a-z]` |
 
-Builtins: `.` `:` `[` `alias` `bg` `break` `cd` `command` `continue` `echo` `eval` `exec` `exit` `export` `false` `fg` `functions` `getopts` `history` `jobs` `kill` `local` `printf` `pwd` `read` `readonly` `return` `set` `shift` `source` `test` `trap` `true` `type` `umask` `unalias` `unset` `wait`.
+Builtins: `.` `:` `[` `alias` `bg` `break` `cd` `command` `continue` `echo` `eval` `exec` `exit` `export` `false` `fg` `functions` `getopts` `history` `jobs` `kill` `local` `printf` `pwd` `read` `readonly` `return` `set` `shift` `source` `test` `trap` `true` `times` `type` `ulimit` `umask` `unalias` `unset` `wait`.
 
 Options for `set`: `-a` `-C` `-e` `-f` `-n` `-u` `-v` `-x` and `-o pipefail`.
 
-Missing: arrays, `=~`, `<(command)`, `select`, `fc`, `hash`, and the builtins `ulimit` and `times`, for which the kernel has to do something first.
+Missing: arrays, `=~`, `<(command)`, `select`, `fc`, and `hash`.
 
 ## Typing
 

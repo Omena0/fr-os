@@ -134,7 +134,6 @@ Needed for bigger software, but a lot works without it.
   - [ ] `=~`
   - [ ] `<(command)` (needs named pipes, or `/dev/fd`)
   - [ ] `select`, `fc`
-  - [ ] `ulimit`
   - [ ] `time` as a word of the shell, for pipelines
 
 - [ ] **Init system** ([docs](docs/src/userspace/init-system.md))

@@ -1010,6 +1010,7 @@ static const struct builtin list[] = {
     { "trap", builtin_trap, true },
     { "true", run_true, false },
     { "type", run_type, false },
+    { "ulimit", builtin_ulimit, false },
     { "umask", run_umask, false },
     { "unalias", run_unalias, false },
     { "unset", run_unset, true },

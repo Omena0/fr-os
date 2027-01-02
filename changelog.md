@@ -8,7 +8,7 @@
 - A new `malloc`: blocks have no header, each thread has free blocks of its own, memory goes back to the kernel, and freeing a block twice is found. It is about three times as fast.
 - `/proc/PID/comm` can be written, to give a thread of the same process a name.
 - `wait` no longer reports threads, only processes.
-- The limits of `setrlimit` count: for memory, the stack, the size of files, CPU time, processes, locked memory and queued signals. They belong to the process, and not to each thread. New are `prlimit` and `/proc/PID/limits`.
+- The limits of `setrlimit` count: for memory, the stack, the size of files, CPU time, processes, locked memory and queued signals. They belong to the process, and not to each thread. New are `prlimit`, `/proc/PID/limits`, and `ulimit` in the shell.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A

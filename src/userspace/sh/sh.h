@@ -231,6 +231,10 @@ int signal_number(const char *name);        /* or -1 */
 const char *signal_name(int number);        /* without SIG, or NULL */
 int builtin_trap(int argc, char **argv);
 
+/* --------------------------------------------------------------- limits.c -- */
+
+int builtin_ulimit(int argc, char **argv);
+
 /* ------------------------------------------------------------- builtins.c -- */
 
 struct builtin {

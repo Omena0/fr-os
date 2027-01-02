@@ -243,4 +243,14 @@ echo a; exit 9; echo b
 
 umask 022; umask; umask -S; (umask 077; umask); umask; umask g+w,o-rx; umask -S; umask u=rwx,go=; umask
 
+ulimit -n 50; ulimit -n; ulimit -Sn 40; ulimit -n; ulimit -Hn; ulimit -n hard; ulimit -n; (ulimit -n 30; ulimit -n); ulimit -n
+
+ulimit -S -s 2000; ulimit -s; ulimit -Ss 1000 -n 60; ulimit -s -n; ulimit -sn; sh -c 'ulimit -s'; ulimit -p
+
+ulimit -c 0 -t 1000; ulimit -H -c; ulimit -St; ulimit -S -t soft; ulimit -t
+
+ulimit -n x 2>/dev/null; echo $?; ulimit -n 50 60 2>/dev/null; echo $?; ulimit -y 2>/dev/null; echo $?; ulimit -Sn 30; ulimit -Hn 20 2>/dev/null; echo $?
+
+ulimit 1; ulimit; (trap '' XFSZ; printf %2000s x >limit-file 2>/dev/null; echo $?; wc -c <limit-file); rm -f limit-file
+
 umask 027; echo x >umask-file; [ -r umask-file ] && ls -l umask-file | { read mode rest; echo $mode; }; rm -f umask-file; umask 999 2>/dev/null || echo bad; umask z 2>/dev/null || echo bad
