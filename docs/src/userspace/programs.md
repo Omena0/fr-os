@@ -7,8 +7,8 @@ They follow POSIX, with the options of GNU that people use. Options can be combi
 | For | Programs |
 |---|---|
 | Files | `ls` `cp` `mv` `ln` `rm` `mkdir` `rmdir` `mkfifo` `mknod` `touch` `chmod` `chown` `chgrp` `readlink` `realpath` `mktemp` `cmp` `find` `stat` `du` |
-| Text | `cat` `head` `tail` `grep` `sed` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `basename` `dirname` `sha256sum` |
-| Running others | `env` `nohup` `timeout` `time` `xargs` `kill` `sleep` `which` |
+| Text | `cat` `od` `head` `tail` `grep` `sed` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `basename` `dirname` `sha256sum` |
+| Running others | `expr` `env` `nohup` `timeout` `time` `xargs` `kill` `sleep` `which` |
 | The system | `ps` `df` `free` `mount` `umount` `sync` `date` `uptime` `uname` `tty` `stty` `lscpu` `lsusb` `lsmod` `insmod` `rmmod` `modinfo` `poweroff` |
 
 Accounts have [programs of their own](accounts.md).
@@ -43,7 +43,7 @@ int main(int argc, char **argv)
 }
 ```
 
-`args_parse` sets the variables, and leaves only the operands in `argv`. It also prints `--help`, checks how many operands there are, and ends the program if something is wrong. Besides flags and numbers there are `ARG_STRING`, `ARG_CHOICE`, where the last one of several options counts, and `ARG_CALL`, for an option that can come several times. For a program that runs another one, such as `xargs`, `.command` leaves the options of that one alone.
+`args_parse` sets the variables, and leaves only the operands in `argv`. It also prints `--help`, checks how many operands there are, and ends the program if something is wrong. Besides flags and numbers there are `ARG_STRING`, `ARG_CHOICE`, where the last one of several options counts, and `ARG_CALL`, for an option that can come several times. `ARG_SHORT` is an option without an argument that is short for one of those. For a program that runs another one, such as `xargs`, `.command` leaves the options of that one alone.
 
 `cu_finish` writes what was printed, and makes a full disk an error.
 

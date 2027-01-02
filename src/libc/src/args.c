@@ -109,6 +109,9 @@ static void apply(const struct arg_program *program, const struct arg_option *op
     case ARG_KIND_CALL:
         option->call(argument);
         break;
+    case ARG_KIND_SHORT:
+        option->call(option->argument);
+        break;
     case ARG_KIND_END:
         break;
     }

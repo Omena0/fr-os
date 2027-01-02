@@ -34,6 +34,7 @@ enum arg_kind {
     ARG_KIND_STRING,            /* const char * */
     ARG_KIND_NUMBER,            /* long, not negative. It can end with K, M, G or T */
     ARG_KIND_CALL,              /* a function gets the argument, each time there is one */
+    ARG_KIND_SHORT,             /* short for a call with a fixed argument */
 };
 
 struct arg_option {
@@ -43,7 +44,7 @@ struct arg_option {
     void *value;
     int choice;
     void (*call)(const char *argument);
-    const char *argument;       /* what --help calls it */
+    const char *argument;       /* what --help calls it, or what it is for ARG_KIND_SHORT */
     const char *help;
 };
 
@@ -57,6 +58,8 @@ struct arg_option {
     { ARG_KIND_NUMBER, letter, name, 1 ? (value) : (long *)0, 0, 0, argument, help }
 #define ARG_CALL(letter, name, call, argument, help) \
     { ARG_KIND_CALL, letter, name, 0, 0, call, argument, help }
+#define ARG_SHORT(letter, name, call, argument, help) \
+    { ARG_KIND_SHORT, letter, name, 0, 0, call, argument, help }
 #define ARG_END { ARG_KIND_END, 0, 0, 0, 0, 0, 0, 0 }
 
 struct arg_program {

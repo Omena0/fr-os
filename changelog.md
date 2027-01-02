@@ -72,7 +72,7 @@
 - The C library has floating-point numbers in `printf`, `scanf` and `strtod`, and `math.h`. All digits are right.
 - The C library has wide characters, `setlocale` and `nl_langinfo`, streams in memory (`fmemopen`, `open_memstream`, `fopencookie`), `inttypes.h`, `strings.h`, `err.h` and many more functions that programs from elsewhere use.
 - Output to a file or a pipe is written when the buffer is full, and not after each line, which is faster. Streams that are opened for reading and writing do both.
-- Programs from elsewhere: `tools/port.py build dash lua` downloads, compiles and installs them, and `tools/fr-cc` compiles others.
+- Programs from elsewhere: `tools/port.py build bash dash lua` downloads, compiles and installs them, and `tools/fr-cc` compiles others.
 - `strftime` knows all letters, flags and widths, and `strptime`, `timegm`, `getpwnam_r`, `getlogin` and others are new. Threads can use the same stream.
 - Fixed signal handlers of programs that do not clear all of `struct sigaction`, which crashed when they returned.
 - Times in the log of the kernel are in seconds.
@@ -82,6 +82,7 @@
 - Added pipes with a name (`mkfifo`) and device nodes (`mknod`), on ext4, in memory and in `/host`, and programs for both. `cp -r` copies them.
 - Added `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. A pipe can be opened through them.
 - `setrlimit` with `RLIMIT_NOFILE` limits how many files a process has open.
+- Added `od` and `expr`, `cat -v`, `-e` and `-t`, and `/etc/termcap`, which describes the console to programs that ask for it.
 
 ## 0D
 

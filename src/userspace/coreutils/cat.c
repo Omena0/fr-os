@@ -8,7 +8,15 @@
 #include <string.h>
 #include <unistd.h>
 
-static bool number, number_text, squeeze, show_ends, show_tabs, show_all, unused;
+static bool number, number_text, squeeze, show_ends, show_tabs, show_others, unused;
+
+/* Options that stand for several others: their letters. */
+static void turn_on(const char *letters)
+{
+    show_others = true;
+    show_ends |= strchr(letters, 'E') != NULL;
+    show_tabs |= strchr(letters, 'T') != NULL;
+}
 
 static const struct arg_option options[] = {
     ARG_FLAG('n', "number", &number, "number the lines"),
@@ -16,7 +24,11 @@ static const struct arg_option options[] = {
     ARG_FLAG('s', "squeeze-blank", &squeeze, "only one of several empty lines"),
     ARG_FLAG('E', "show-ends", &show_ends, "a $ at the end of each line"),
     ARG_FLAG('T', "show-tabs", &show_tabs, "tabs as ^I"),
-    ARG_FLAG('A', "show-all", &show_all, "both of these, and what cannot be printed"),
+    ARG_FLAG('v', "show-nonprinting", &show_others, "other control characters as ^X, and M-x "
+             "for what is not ASCII"),
+    ARG_SHORT('A', "show-all", turn_on, "ET", "the same as -vET"),
+    ARG_SHORT('e', NULL, turn_on, "E", "the same as -vE"),
+    ARG_SHORT('t', NULL, turn_on, "T", "the same as -vT"),
     ARG_FLAG('u', NULL, &unused, "do not wait for more, which it never does"),
     ARG_END
 };
@@ -33,11 +45,11 @@ static void show(unsigned char c)
         putchar(c);
         return;
     }
-    if (show_all && c >= 128) {
+    if (show_others && c >= 128) {
         fputs("M-", stdout);
         c -= 128;
     }
-    if ((c < 32 || c == 127) && (show_all || c == '\t'))
+    if ((c < 32 || c == 127) && (show_others || c == '\t'))
         printf("^%c", c ^ 64);
     else
         putchar(c);
@@ -83,9 +95,7 @@ int main(int argc, char **argv)
 {
     int count = args_parse(&program, argc, &argv), status = 0;
 
-    show_ends |= show_all;
-    show_tabs |= show_all;
-    if (number || number_text || squeeze || show_ends || show_tabs)
+    if (number || number_text || squeeze || show_ends || show_tabs || show_others)
         return cu_each_file("cat", count, argv, print);
     if (!count)
         return copy("-");

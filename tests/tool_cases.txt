@@ -121,3 +121,15 @@ printf 'a\nb' >f; sed 'w g' f >/dev/null; cat g; echo; sed '$a end' f; echo; sed
 umask 022; mkfifo p q; ls -l p | cut -c1-10; ls -F; echo hi >p & cat p; mkfifo p; echo $?; mkfifo -m 600 r; ls -l r | cut -c1-10; mkdir d; mv q d; cp -r d e; ls -l e | grep -c ^p; find . -type p | sort; [ -p p ]; echo $?; mknod n p; ls -F n; mknod n x; echo $?; mknod n p 1 2; echo $?; rm p; ls
 
 mkfifo a b; (cat a; echo end) >out & (sort <b >a) & printf '3\n1\n2\n' >b; wait; cat out; echo x | cat /dev/stdin; echo y | cat - /dev/fd/0; echo z >/dev/stdout | cat; seq 3 | head -n 1 /dev/stdin
+
+printf 'a\tb\001\177\344\n\n' >f; cat -v f; cat -e f; cat -t f; cat -vn f
+
+expr 1 + 2 \* 3; expr 7 / 2; expr -7 % 3; expr \( 1 + 2 \) \* 3; expr 5 - 8; expr 1 - 1; echo $?; expr '' ; echo $?; expr abc \< abd; expr 10 \< 9; expr 10 \> 9; expr a = a; expr a != a; echo $?; expr 1 \| 0; expr 0 \| '' ; echo $?; expr 3 \& 0; expr 3 \& 4; expr 0 \& \( 1 / 0 \) ; expr 1 \| \( 1 / 0 \)
+
+expr abcdef : 'abc'; expr abcdef : 'b'; expr abcdef : '.*\(d.\)'; expr abcdef : 'x\(d.\)'; echo $?; expr /usr/lib/x.c : '.*/\(.*\)\.c'; expr length hello; expr substr hello 2 3; expr substr hello 9 3; expr index hello lx; expr match hello 'h.*l'; expr + length : 'l\(.*\)'; expr length + length
+
+expr 1 /  0; echo $?; expr a + 1; echo $?; expr 1 +; echo $?; expr \( 1; echo $?; expr 1 2; echo $?; expr 9223372036854775807 - 1; expr 2 \* -3; expr -- -5 + 2; expr 1 + 1 = 2; expr 1 \< 2 = 1; expr 00 ; echo $?; expr abc : '^ab'
+
+printf 'hello\nw\0\377\001 orld and more than one line of text\n' >f; od f; od -c f; od -a f; od -b f; od -x f; od -An -tx1 f; od -tx1z -td2 -c f; od -Ax -tu4 f; od -Ad -tx8 -to4 f; od -j 3 -N 7 -c f; od -w8 -tx1 f; od -tdCxSuLz f; od f f | tail -n 2; od -N0 f; od -An -c </dev/null
+
+head -c 100 /dev/zero >f; od f; od -v -tx1 f; printf '\0\0\0\0\0\0\200\77\0\0\0\0\0\0\360\77\0\0\0\0\0\0\0\200\0\0\300\177\333\017\111\100' >g; od -f g; od -tf8 g; od -tfFfDz g; od -c nothing; echo $?; od -N 3 -tx4 f; od -j 200 f; echo $?
