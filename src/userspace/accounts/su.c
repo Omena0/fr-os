@@ -1,44 +1,48 @@
 /*
- * su.c - become another user: su [-l] [-c command] [-s shell] [-] [user [argument...]]
+ * su.c - become another user.
  *
- *   -   (or -l) as with a login: another environment, and in the directory of the user
- *   -c  run this command, and not a shell to type at
- *   -s  another shell than that of the user
- *
- * Without a user it is root. Everybody but root has to know the password.
+ * Everybody but root has to know the password.
  */
 #include "account.h"
-#include <getopt.h>
+#include <args.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+static const char *command, *shell;
+static bool login;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('l', "login", &login,
+             "as with a login, which - is too: another environment, in the home directory"),
+    ARG_STRING('c', "command", &command, "COMMAND", "run this, and not a shell to type at"),
+    ARG_STRING('s', "shell", &shell, "FILE", "another shell than that of the user"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "su", .operands = "[-] [user [argument...]]",
+    .summary = "Become another user, or root without one. The arguments are for the shell.",
+    .options = options, .command = true,
+};
+
 int main(int argc, char **argv)
 {
-    const char *command = NULL, *shell = NULL, *name = "root";
-    bool login = false;
+    int count = args_parse(&program, argc, &argv);
+    const char *name = "root";
     struct passwd *user;
     char **arguments;
-    int opt;
 
-    while ((opt = getopt(argc, argv, "+lc:s:")) != -1) {
-        switch (opt) {
-        case 'l': login = true; break;
-        case 'c': command = optarg; break;
-        case 's': shell = optarg; break;
-        default:
-            fprintf(stderr, "usage: su [-l] [-c command] [-s shell] [-] "
-                            "[user [argument...]]\n");
-            return 2;
-        }
-    }
-    if (optind < argc && !strcmp(argv[optind], "-")) {
+    if (count && !strcmp(argv[0], "-")) {
         login = true;
-        optind++;
+        argv++;
+        count--;
     }
-    if (optind < argc)
-        name = argv[optind++];
+    if (count) {
+        name = *argv++;
+        count--;
+    }
     if (geteuid() != 0) {
         fprintf(stderr, "su: needs the set-user-ID bit, and to belong to root\n");
         return 1;
@@ -63,15 +67,15 @@ int main(int argc, char **argv)
         chdir("/");
     }
 
-    /* -c and the command, then the arguments, which are at the end of argv already. */
-    arguments = argv + optind;
+    /* -c and the command, then the arguments, which are what is left of argv. */
+    arguments = argv;
     if (command) {
-        arguments = calloc((size_t)(argc - optind) + 3, sizeof(*arguments));
+        arguments = calloc((size_t)count + 3, sizeof(*arguments));
         if (!arguments)
             return 1;
         arguments[0] = "-c";
         arguments[1] = (char *)command;
-        memcpy(arguments + 2, argv + optind, (size_t)(argc - optind) * sizeof(*arguments));
+        memcpy(arguments + 2, argv, (size_t)count * sizeof(*arguments));
     }
     if (!shell)
         shell = user->pw_shell;

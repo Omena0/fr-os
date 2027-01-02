@@ -1,13 +1,11 @@
 /*
  * showkey.c - show what the keyboard sends, and where the mouse is.
  *
- * usage: showkey [-m]
- *
- * Each line has what came at once, as C would write it. With -m, there are also lines for
- * the mouse: its place in pixels, the buttons, and how far the wheel has turned. ^D ends it.
+ * Each line has what came at once, as C would write it, or the place of the mouse in pixels,
+ * its buttons, and how far the wheel has turned.
  */
 #include <ctype.h>
-#include <getopt.h>
+#include <args.h>
 #include <kbd.h>
 #include <mouse.h>
 #include <stdbool.h>
@@ -41,21 +39,26 @@ static void show_mouse(const struct mouse_state *m)
            m->buttons & 2 ? 'R' : '-', (int16_t)m->wheel);
 }
 
+static bool mouse;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('m', "mouse", &mouse, "and what the mouse does"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "showkey",
+    .summary = "Show what the keyboard sends, until ^D.",
+    .options = options, .max = -1,
+};
+
 int main(int argc, char **argv)
 {
-    bool mouse = false;
     struct mouse_state now, before;
     struct termios saved;
     unsigned char keys[64];
-    int option;
 
-    while ((option = getopt(argc, argv, "m")) != -1) {
-        if (option != 'm') {
-            fprintf(stderr, "usage: showkey [-m]\n");
-            return 2;
-        }
-        mouse = true;
-    }
+    args_parse(&program, argc, &argv);
     if (kbd_poll_mode(&saved) < 0) {
         perror("showkey");
         return 1;

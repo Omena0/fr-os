@@ -1,18 +1,9 @@
 /*
- * mount.c - mount a filesystem: mount [-t type] [-o options] source directory
- *
- *   -t  the kind of filesystem; without it those for disks are tried
- *   -o  ro, rw, nosuid, nodev, noexec, sync, noatime, nodiratime, relatime, strictatime,
- *       bind, rbind, move, remount, and options for the filesystem itself
- *   -r  the same as -o ro
- *   -B, -M  the same as -o bind and -o move
- *
- * With -o remount, the source can be left out. Without arguments, mount lists what is
- * mounted.
+ * mount.c - mount a filesystem, or list what is mounted.
  */
 #include "util.h"
 #include <errno.h>
-#include <getopt.h>
+#include <args.h>
 #include <mntent.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +12,7 @@
 static const struct {
     const char *name;
     unsigned long set, clear;
-} options[] = {
+} mount_options[] = {
     { "ro", MS_RDONLY, 0 },           { "rw", 0, MS_RDONLY },
     { "nosuid", MS_NOSUID, 0 },       { "suid", 0, MS_NOSUID },
     { "nodev", MS_NODEV, 0 },         { "dev", 0, MS_NODEV },
@@ -39,38 +30,36 @@ static const char *const disk_types[] = { "ext4", "frfs" };
 
 static unsigned long flags;
 static char data[1024];
+static bool read_only, bind, move;
+static const char *type;
 
-static int add_data(const char *option)
+static void add_data(const char *option)
 {
     size_t used = strlen(data);
 
     if (used + strlen(option) + 2 > sizeof(data)) {
         fprintf(stderr, "mount: too many options\n");
-        return -1;
+        exit(1);
     }
-    if (used)
-        strcat(data, ",");
-    strcat(data, option);
-    return 0;
+    snprintf(data + used, sizeof(data) - used, "%s%s", used ? "," : "", option);
 }
 
-static int parse_options(char *list)
+static void parse_options(const char *text)
 {
-    char *save, *option = strtok_r(list, ",", &save);
+    char *list = cu_copy_string(text), *rest = list, *option;
 
-    for (; option; option = strtok_r(NULL, ",", &save)) {
+    while ((option = strsep(&rest, ",")) != NULL) {
         size_t i = 0;
 
-        while (i < sizeof(options) / sizeof(*options) && strcmp(options[i].name, option))
+        while (i < sizeof(mount_options) / sizeof(*mount_options) &&
+               strcmp(mount_options[i].name, option))
             i++;
-        if (i == sizeof(options) / sizeof(*options)) {
-            if (add_data(option) < 0)
-                return -1;
-            continue;
-        }
-        flags = (flags | options[i].set) & ~options[i].clear;
+        if (i < sizeof(mount_options) / sizeof(*mount_options))
+            flags = (flags | mount_options[i].set) & ~mount_options[i].clear;
+        else if (*option)
+            add_data(option);
     }
-    return 0;
+    free(list);
 }
 
 /* Without a type, try those that are on disks. A disk with something else is EINVAL. */
@@ -102,35 +91,34 @@ static int list_mounts(const char *type)
     return 0;
 }
 
+static const struct arg_option options[] = {
+    ARG_STRING('t', "types", &type, "TYPE", "the kind. Without it, those for disks are tried"),
+    ARG_CALL('o', "options", parse_options, "LIST",
+             "ro, rw, nosuid, nodev, noexec, sync, noatime, bind, move, remount, ..."),
+    ARG_FLAG('r', "read-only", &read_only, "the same as -o ro"),
+    ARG_FLAG('B', "bind", &bind, "the source is a directory, which is then at both places"),
+    ARG_FLAG('M', "move", &move, "the source is a mount, which goes to another place"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "mount", .operands = "[source directory]",
+    .summary = "Mount a filesystem, or without operands list what is mounted.",
+    .options = options, .max = 2, .failure = 1,
+};
+
 int main(int argc, char **argv)
 {
-    const char *type = NULL, *source, *target;
-    int c, rc;
+    int count = args_parse(&program, argc, &argv), rc;
+    const char *source, *target;
 
-    while ((c = getopt(argc, argv, "t:o:rBM")) != -1) {
-        switch (c) {
-        case 't': type = optarg; break;
-        case 'r': flags |= MS_RDONLY; break;
-        case 'B': flags |= MS_BIND; break;
-        case 'M': flags |= MS_MOVE; break;
-        case 'o':
-            if (parse_options(optarg) < 0)
-                return 1;
-            break;
-        default:
-            return 1;
-        }
-    }
-    argc -= optind;
-    argv += optind;
-    if (!argc && !flags)
+    flags |= (read_only ? MS_RDONLY : 0) | (bind ? MS_BIND : 0) | (move ? MS_MOVE : 0);
+    if (!count && !flags)
         return list_mounts(type);
-    if (argc != 2 && !(argc == 1 && (flags & MS_REMOUNT))) {
-        fprintf(stderr, "usage: mount [-rBM] [-t type] [-o options] source directory\n");
-        return 1;
-    }
-    source = argc == 2 ? argv[0] : "";
-    target = argv[argc - 1];
+    if (count != 2 && !(count == 1 && (flags & MS_REMOUNT)))
+        args_fail(&program, "it needs a source and a directory");
+    source = count == 2 ? argv[0] : "";
+    target = argv[count - 1];
     if (type || (flags & (MS_BIND | MS_MOVE | MS_REMOUNT)))
         rc = mount(source, target, type, flags, data);
     else

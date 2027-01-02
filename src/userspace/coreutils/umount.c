@@ -1,30 +1,31 @@
 /*
- * umount.c - unmount filesystems: umount [-l] directory...
- *
- *   -l  take it out of the tree now, and end it when nobody uses it any more
+ * umount.c - take filesystems out of the tree.
  */
 #include "util.h"
-#include <getopt.h>
+#include <args.h>
 #include <sys/mount.h>
+
+static bool lazy;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('l', "lazy", &lazy, "take it out now, and end it when nobody uses it"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "umount", .operands = "directory...",
+    .summary = "Unmount filesystems.",
+    .options = options, .min = 1, .failure = 1,
+};
 
 int main(int argc, char **argv)
 {
-    int flags = 0, rc = 0, c;
+    int count = args_parse(&program, argc, &argv), status = 0;
 
-    while ((c = getopt(argc, argv, "l")) != -1) {
-        if (c != 'l')
-            return 1;
-        flags |= MNT_DETACH;
-    }
-    if (optind == argc) {
-        fprintf(stderr, "usage: umount [-l] directory...\n");
-        return 1;
-    }
-    for (int i = optind; i < argc; i++) {
-        if (umount2(argv[i], flags) < 0) {
+    for (int i = 0; i < count; i++)
+        if (umount2(argv[i], lazy ? MNT_DETACH : 0) < 0) {
             cu_perror("umount", argv[i]);
-            rc = 1;
+            status = 1;
         }
-    }
-    return rc;
+    return status;
 }

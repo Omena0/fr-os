@@ -2,15 +2,23 @@
  * lsmod.c - list the modules in the kernel.
  */
 #include "util.h"
+#include <args.h>
 #include <string.h>
 
-int main(void)
+static const struct arg_program program = {
+    .name = "lsmod",
+    .summary = "List the modules in the kernel.",
+    .max = -1, .failure = 1,
+};
+
+int main(int argc, char **argv)
 {
     FILE *f = fopen("/proc/modules", "r");
     char line[512], name[64], users[256];
     unsigned long long size;
     unsigned uses;
 
+    args_parse(&program, argc, &argv);
     if (!f) {
         cu_perror("lsmod", "/proc/modules");
         return 1;

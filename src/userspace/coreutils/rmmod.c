@@ -1,21 +1,24 @@
 /*
- * rmmod.c - remove modules from the kernel: rmmod name...
+ * rmmod.c - remove modules from the kernel.
  */
 #include "util.h"
+#include <args.h>
 #include <sys/module.h>
+
+static const struct arg_program program = {
+    .name = "rmmod", .operands = "name...",
+    .summary = "Remove modules from the kernel.",
+    .min = 1, .failure = 1,
+};
 
 int main(int argc, char **argv)
 {
-    int rc = 0;
+    int count = args_parse(&program, argc, &argv), status = 0;
 
-    if (argc < 2) {
-        fprintf(stderr, "usage: rmmod name...\n");
-        return 1;
-    }
-    for (int i = 1; i < argc; i++)
+    for (int i = 0; i < count; i++)
         if (delete_module(argv[i], 0) < 0) {
             cu_perror("rmmod", argv[i]);
-            rc = 1;
+            status = 1;
         }
-    return rc;
+    return status;
 }

@@ -1,7 +1,8 @@
 /*
- * modinfo.c - what is in the file of a module: modinfo name|file.ko
+ * modinfo.c - what is in the file of a module.
  */
 #include "util.h"
+#include <args.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -53,17 +54,20 @@ static int print_info(int fd)
     return -1;
 }
 
+static const struct arg_program program = {
+    .name = "modinfo", .operands = "name|file.ko",
+    .summary = "Print what is in the file of a module.",
+    .min = 1, .max = 1, .failure = 1,
+};
+
 int main(int argc, char **argv)
 {
     char path[256];
     int fd, rc;
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: modinfo name|file.ko\n");
-        return 1;
-    }
-    snprintf(path, sizeof(path), strchr(argv[1], '/') || strstr(argv[1], ".ko")
-             ? "%s" : "/lib/modules/%s.ko", argv[1]);
+    args_parse(&program, argc, &argv);
+    snprintf(path, sizeof(path), strchr(argv[0], '/') || strstr(argv[0], ".ko")
+             ? "%s" : "/lib/modules/%s.ko", argv[0]);
     fd = open(path, O_RDONLY);
     if (fd < 0) {
         cu_perror("modinfo", path);

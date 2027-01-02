@@ -1,13 +1,7 @@
 /*
- * id.c - who somebody is: id [-G | -g | -u] [-n] [-r] [user]
- *
- *   -u  only the number of the user
- *   -g  only that of the group
- *   -G  those of all groups
- *   -n  names, and not numbers
- *   -r  the real ones, and not the effective ones
+ * id.c - who somebody is.
  */
-#include <getopt.h>
+#include <args.h>
 #include <grp.h>
 #include <limits.h>
 #include <pwd.h>
@@ -50,36 +44,41 @@ static void print_one(unsigned id, const char *name, char after)
         status = 1;
 }
 
+static bool real;
+static int what;
+
+static const struct arg_option options[] = {
+    ARG_CHOICE('u', "user", &what, 'u', "only the number of the user"),
+    ARG_CHOICE('g', "group", &what, 'g', "only that of the group"),
+    ARG_CHOICE('G', "groups", &what, 'G', "those of all groups"),
+    ARG_FLAG('n', "name", &names, "names, and not numbers"),
+    ARG_FLAG('r', "real", &real, "the real ones, and not the effective ones"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "id", .operands = "[user]",
+    .summary = "Print who a user is, or who runs this.",
+    .options = options, .max = 1,
+};
+
 int main(int argc, char **argv)
 {
-    bool real = false;
+    int given = args_parse(&program, argc, &argv), count;
     uid_t uid = getuid(), euid = geteuid();
     gid_t gid = getgid(), egid = getegid(), groups[NGROUPS_MAX + 1];
-    int count, opt, what = 0;
 
-    while ((opt = getopt(argc, argv, "Ggnru")) != -1) {
-        switch (opt) {
-        case 'n': names = true; break;
-        case 'r': real = true; break;
-        case 'G':
-        case 'g':
-        case 'u': what = opt; break;
-        default:
-            fprintf(stderr, "usage: id [-G | -g | -u] [-n] [-r] [user]\n");
-            return 2;
-        }
-    }
-    if (optind < argc) {
-        const struct passwd *p = getpwnam(argv[optind]);
+    if (given) {
+        const struct passwd *p = getpwnam(argv[0]);
 
         if (!p) {
-            fprintf(stderr, "id: %s: there is no such user\n", argv[optind]);
+            fprintf(stderr, "id: %s: there is no such user\n", argv[0]);
             return 1;
         }
         uid = euid = p->pw_uid;
         gid = egid = p->pw_gid;
         count = NGROUPS_MAX + 1;
-        getgrouplist(argv[optind], gid, groups, &count);
+        getgrouplist(argv[0], gid, groups, &count);
     } else {
         gid_t others[NGROUPS_MAX];
         int n = getgroups(NGROUPS_MAX, others);

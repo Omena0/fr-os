@@ -1,18 +1,26 @@
 /*
- * ps.c - list the processes: ps [-f] [-T]
- *
- *   -f  the whole command line, and not only the name
- *   -T  each thread
+ * ps.c - list the processes.
  */
 #include "util.h"
 #include <ctype.h>
 #include <dirent.h>
-#include <getopt.h>
-#include <stdbool.h>
+#include <args.h>
 #include <stdlib.h>
 #include <string.h>
 
 static bool whole_line, threads;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('f', "full", &whole_line, "the whole command line, and not only the name"),
+    ARG_FLAG('T', "threads", &threads, "each thread"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "ps",
+    .summary = "List the processes.",
+    .options = options, .max = -1, .failure = 1,
+};
 
 /* Read a small file. Returns its length, or -1 if the process is gone. */
 static long read_file(const char *dir, const char *name, char *buf, size_t size)
@@ -107,18 +115,8 @@ static void print_threads(const char *dir)
 
 int main(int argc, char **argv)
 {
-    int c;
-
-    while ((c = getopt(argc, argv, "fT")) != -1) {
-        switch (c) {
-        case 'f': whole_line = true; break;
-        case 'T': threads = true; break;
-        default:
-            fprintf(stderr, "usage: ps [-f] [-T]\n");
-            return 1;
-        }
-    }
+    args_parse(&program, argc, &argv);
     printf("%5s %5s S %7s %9s %s\n", "PID", "PPID", "KiB", "TIME", "COMMAND");
     for_each_number("/proc", threads ? print_threads : print_task);
-    return 0;
+    return cu_finish("ps", 0, 1);
 }

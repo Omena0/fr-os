@@ -95,3 +95,25 @@ echo 12345 >f; chmod 640 f; touch -d @1000 f; stat -c '%n %s %a %A %F %Y %h' f; 
 mkdir -p a/b; seq 10000 >a/b/f; seq 100 >a/g; ln a/g a/h; du -ab a | cut -f2 | sort; du -s a | cut -f2; du a | cut -f2; du -d0 a | cut -f2; du -b a/b/f; du -b a/g a/h; du -cb a/g | tail -n 1; du nothing; echo $?
 
 mkdir -p p/q/r; rmdir p/q; echo $?; rmdir -p p/q/r; ls; which sh >/dev/null; echo $?; which nothing-here; echo $?; touch f; sync f; echo $?
+
+seq 5 >f; sed 2d f; sed -n 2p f; sed -n '2,4p' f; sed '$d' f; sed -n '$=' f; sed '2!d' f; sed 2q f; sed 2Q f; sed '/3/,$d' f; sed -n '/2/,/4/p' f; sed '1~2d' f; sed -n '2,+1p' f; sed -n '0~2p' f; sed '2q7' f; echo $?; sed -n '4,2p' f; sed '2,3!d' f
+
+echo 'hello world' >f; sed 's/o/0/' f; sed 's/o/0/g' f; sed 's/o/0/2' f; sed 's/l/L/2g' f; sed -n 's/hello/bye/p' f; sed 's/HELLO/x/I' f; sed 's/\(hello\) \(world\)/\2 \1/' f; sed -E 's/(h)(e)/\2\1/' f; sed 's/world/[&]/' f; sed 's|o|/|g' f; sed 's/x*/-/g' f; sed 's/\bw/W/' f; sed 's/$/!/; s/^/> /' f; sed 's/o\b/0/g;s/[^a-z]/_/' f
+
+echo 'hello big world' | sed 's/big/\U&/; s/world/\u&/; s/h\(el\)lo/\U\1\E-x/'; echo abc | sed 's/b/\n/'; echo abc | sed 's/b*/X/g'; echo baaac | sed 's/a*/x/g'; echo äöå | sed 's/ö/o/; s/./X/g'; echo a.b.c | sed 's/\./-/g'; echo 'a/b' | sed 's/\//:/'; echo aXb | sed 'y/abX/xyz/'; echo 'a b' | sed 's/[[:space:]]/_/; s/[]b]/c/'
+
+seq 3 >f; sed '2a after' f; sed '2i\before' f; sed '2c changed' f; sed '2,3c both' f; sed '2a\
+one\
+two' f; sed -e 1d -e 's/3/x/' f; sed '$!N;s/\n/ /' f; sed 'N;P;D' f; sed -n 'h;n;G;p' f; sed G f; sed -n '1!G;h;$p' f; sed = f | sed 'N;s/\n/:/'; sed 'n;d' f; sed '1{h;d};$G' f; sed x f
+
+printf 'a\\\nb\\\nc\n' | sed -e :a -e '/\\$/N; s/\\\n//; ta'; printf '1234567\n' | sed -e :a -e 's/\(.*[0-9]\)\([0-9]\{3\}\)/\1,\2/;ta'; echo aaa | sed ':x s/a/b/;tx'; seq 3 | sed '2b;s/$/!/'; echo x | sed 's/y/z/;T;s/$/no/'; seq 6 | sed -n '/2/{n;p;n;p}'; printf 'a\tb\001\n' | sed -n l; printf 'a' | sed 's/a/b/'; echo; printf 'a\nb' | sed p
+
+seq 3 >f; seq 3 >g; sed -i 's/2/two/' f; cat f; sed -n '$p' f g; sed -s -n '$p' f g; sed -i 1d f g; cat f g; echo 'some text' >h; sed '1r h' g; sed 'w out' g >/dev/null; cat out; sed -n 's/3/three/w out2' g; cat out2; printf 's/3/x/\n# comment\n' >s; sed -f s g; sed p nothing; echo $?; ls; sed k f; echo $?; sed '' g; sed --expression=p -n g
+
+seq 10 | sed '/3/,/5/{/4/d}'; seq 10 | sed -n '/1/,/1/p'; seq 5 | sed '0,/1/d'; seq 5 | sed '1,/1/d'; seq 5 | sed '/2/,3s/^/x/'; seq 5 | sed '//d' 2>/dev/null; echo $?; echo aXbX | sed '/X/s//-/g'; echo 'a,b;c' | sed 's/[,;]/ /g'; seq 12 | sed -n '/^1/{s/1/one/;p}'
+
+printf abc | sha256sum; printf '' | sha256sum; seq 100000 >f; sha256sum f; sha256sum <f; printf %055d 1 | sha256sum; printf %056d 1 | sha256sum; printf %064d 1 | sha256sum; sha256sum f >s; sha256sum -c s; echo x >>f; sha256sum -c s 2>/dev/null; echo $?; sha256sum --status -c s; echo $?; nohup echo hi </dev/null 2>/dev/null; nohup nothing </dev/null 2>/dev/null; echo $?
+
+chown 2>/dev/null; echo $?; touch f; chmod u+x,go= f; stat -c %a f; chmod -R a+rX . ; stat -c %a f; chmod 9 f 2>/dev/null; echo $?; chmod g=u,o-r f; stat -c %a f; chmod -x f; stat -c %a f; mkdir d; chmod 2755 d; stat -c %a d; chmod 755 d; stat -c %a d; chmod +t d; stat -c %A d
+
+printf 'a\nb' >f; sed 'w g' f >/dev/null; cat g; echo; sed '$a end' f; echo; sed -n '$p;$=' f; sed i\\x f; echo; sed G f; sed '$!d' f f; echo; sed -i s/b/c/ f; cat f

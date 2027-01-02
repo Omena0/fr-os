@@ -22,19 +22,10 @@ In this order, except that the programs can be improved at any time.
   - [x] Options from a table, with `args.h`
   - [x] Comparison with GNU, in `make tool-cases`
   - [x] Programs for files and text
-  - [ ] `args.h` in the rest
-    - [ ] `df`, `free`, `ps`
-    - [ ] `mount`, `umount`
-    - [ ] `insmod`, `rmmod`, `lsmod`, `modinfo`
-    - [ ] Those in `accounts/`
   - [ ] New ones
-    - [ ] `sed`
     - [ ] `less`
     - [ ] `diff`
-    - [ ] `stty`
     - [ ] `dmesg`
-    - [ ] `nohup`
-    - [ ] `sha256sum`
   - [ ] Processor time in `time` (needs "CPU time" in P2)
 
 - [ ] **Benchmarks** ([docs](docs/src/architecture/performance-mandate.md))

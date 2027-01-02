@@ -1,14 +1,11 @@
 /*
- * login.c - start a session for a user: login [-p] [-f user | user]
- *
- *   -p  keep the environment
- *   -f  this user, without asking for a password
+ * login.c - start a session for a user.
  *
  * Init runs it on the console. The shell takes its place, so init sees the session end.
  */
 #include "account.h"
 #include <errno.h>
-#include <getopt.h>
+#include <args.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,28 +77,31 @@ static void go_home(struct passwd *user)
     chdir("/");
 }
 
+static bool keep_environment, trusted;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('p', NULL, &keep_environment, "keep the environment"),
+    ARG_FLAG('f', NULL, &trusted, "do not ask for the password"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "login", .operands = "[user]",
+    .summary = "Start a session for a user.",
+    .options = options, .max = 1,
+};
+
 int main(int argc, char **argv)
 {
-    bool keep_environment = false, trusted = false;
     struct passwd *user;
-    int opt;
+    int count = args_parse(&program, argc, &argv);
 
-    while ((opt = getopt(argc, argv, "pf")) != -1) {
-        if (opt == 'p') {
-            keep_environment = true;
-        } else if (opt == 'f') {
-            trusted = true;
-        } else {
-            fprintf(stderr, "usage: login [-p] [-f user | user]\n");
-            return 2;
-        }
-    }
     if (geteuid() != 0) {
         fprintf(stderr, "login: only root can start a session. Try su\n");
         return 1;
     }
     handle_signals(SIG_IGN);
-    user = trusted && optind < argc ? account_find(argv[optind]) : authenticate(argv[optind]);
+    user = trusted && count ? account_find(argv[0]) : authenticate(argv[0]);
     if (!user) {
         if (trusted)
             fprintf(stderr, "login: there is no such user\n");

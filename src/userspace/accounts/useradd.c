@@ -1,21 +1,12 @@
 /*
- * useradd.c - add a user: useradd [-M] [-c text] [-d directory] [-g group] [-G group,...]
- *                                 [-s shell] [-u number] name
+ * useradd.c - add a user.
  *
- *   -c  the full name, or what else there is to say
- *   -d  the home directory, which otherwise is /home/NAME
- *   -g  the group; otherwise a new one with the same name
- *   -G  more groups
- *   -M  do not make the home directory
- *   -s  the shell
- *   -u  the number; otherwise the next one that is free
- *
- * Nobody can log in as the user until there is a password, see passwd.
+ * The number is the next one that is free, and the group a new one with the same name.
  */
 #include "account.h"
 #include <ctype.h>
 #include <errno.h>
-#include <getopt.h>
+#include <args.h>
 #include <grp.h>
 #include <limits.h>
 #include <stdio.h>
@@ -43,14 +34,6 @@ static bool is_name(const char *s)
 static bool is_free(unsigned id)
 {
     return !getpwuid(id) && !getgrgid(id);
-}
-
-static bool parse_number(const char *s, unsigned *n)
-{
-    char *end;
-
-    *n = (unsigned)strtoul(s, &end, 10);
-    return *s && !*end;
 }
 
 /* Add the user to the line of each group that is in the list. */
@@ -103,37 +86,40 @@ static const char *missing_group(const char *groups)
     return NULL;
 }
 
+static const char *comment = "", *home, *group, *groups = "", *shell = "/bin/sh";
+static long number = -1;
+static bool no_home;
+
+static const struct arg_option options[] = {
+    ARG_STRING('c', "comment", &comment, "TEXT", "the full name, or what else there is to say"),
+    ARG_STRING('d', "home-dir", &home, "DIR", "the home directory, and not /home/NAME"),
+    ARG_STRING('g', "gid", &group, "GROUP", "this group, and not a new one"),
+    ARG_STRING('G', "groups", &groups, "GROUP,...", "more groups"),
+    ARG_FLAG('M', "no-create-home", &no_home, "do not make the home directory"),
+    ARG_STRING('s', "shell", &shell, "FILE", "the shell"),
+    ARG_NUMBER('u', "uid", &number, "N", "the number"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "useradd", .operands = "name",
+    .summary = "Add a user, with a group and a home directory.",
+    .options = options, .min = 1, .max = 1,
+};
+
 int main(int argc, char **argv)
 {
-    const char *comment = "", *home = NULL, *group = NULL, *groups = "", *shell = "/bin/sh";
     const char *name, *missing;
     char line[1024], group_line[128], path[PATH_MAX];
-    unsigned uid = FIRST_USER_ID, gid;
-    bool make_home = true, has_uid = false;
-    int opt;
+    unsigned uid, gid;
+    bool has_uid;
 
-    while ((opt = getopt(argc, argv, "Mc:d:g:G:s:u:")) != -1) {
-        switch (opt) {
-        case 'M': make_home = false; break;
-        case 'c': comment = optarg; break;
-        case 'd': home = optarg; break;
-        case 'g': group = optarg; break;
-        case 'G': groups = optarg; break;
-        case 's': shell = optarg; break;
-        case 'u':
-            if (!parse_number(optarg, &uid))
-                return fail(optarg, "is not a number");
-            has_uid = true;
-            break;
-        default: optind = argc;
-        }
-    }
-    if (optind + 1 != argc) {
-        fprintf(stderr, "usage: useradd [-M] [-c text] [-d directory] [-g group] "
-                        "[-G group,...] [-s shell] [-u number] name\n");
-        return 2;
-    }
-    name = argv[optind];
+    args_parse(&program, argc, &argv);
+    has_uid = number >= 0;
+    if (number >= UINT_MAX)
+        args_fail(&program, "%ld is too large", number);
+    uid = has_uid ? (unsigned)number : FIRST_USER_ID;
+    name = argv[0];
     if (!is_name(name))
         return fail(name, "a name has small letters, digits, _ and -, and starts with a letter");
     if (getpwnam(name))
@@ -170,7 +156,7 @@ int main(int argc, char **argv)
         !account_set_hash(name, "!") || !account_edit(PASSWD_FILE, 0644, NULL, NULL, line))
         return fail(name, strerror(errno));
 
-    if (make_home) {
+    if (!no_home) {
         if (mkdir(home, 0700) < 0 && errno != EEXIST)
             return fail(home, strerror(errno));
         if (chown(home, uid, gid) < 0)

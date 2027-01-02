@@ -1,14 +1,12 @@
 /*
- * userdel.c - remove a user: userdel [-r] name
- *
- *   -r  also the home directory with everything in it
+ * userdel.c - remove a user.
  *
  * The group with the name of the user goes too, if nobody else is in it.
  */
 #include "account.h"
 #include <errno.h>
 #include <ftw.h>
-#include <getopt.h>
+#include <args.h>
 #include <grp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,26 +62,29 @@ static int remove_file(const char *path, const struct stat *st, int type, struct
     return 0;
 }
 
+static bool remove_home;
+
+static const struct arg_option options[] = {
+    ARG_FLAG('r', "remove", &remove_home, "also the home directory, with everything in it"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "userdel", .operands = "name",
+    .summary = "Remove a user.",
+    .options = options, .min = 1, .max = 1,
+};
+
 int main(int argc, char **argv)
 {
-    bool remove_home = false;
     struct removal r = { 0 };
     const struct passwd *other;
     struct passwd *user;
-    int opt;
 
-    while ((opt = getopt(argc, argv, "r")) != -1) {
-        remove_home = opt == 'r';
-        if (opt != 'r')
-            optind = argc;
-    }
-    if (optind + 1 != argc) {
-        fprintf(stderr, "usage: userdel [-r] name\n");
-        return 2;
-    }
-    user = account_find(argv[optind]);
+    args_parse(&program, argc, &argv);
+    user = account_find(argv[0]);
     if (!user) {
-        fprintf(stderr, "userdel: %s: there is no such user\n", argv[optind]);
+        fprintf(stderr, "userdel: %s: there is no such user\n", argv[0]);
         return 1;
     }
     if (user->pw_uid == 0) {

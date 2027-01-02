@@ -62,14 +62,14 @@ int main(int argc, char **argv)
         i++;
     if (argc - i < 2) {
         fprintf(stderr, "usage: chmod [-Rv] mode file...\n");
-        return 2;
+        return 1;
     }
     wanted = argv[i++];
     mask = umask(0);
     umask(mask);
     if (!cu_parse_mode(wanted, 0, false, mask, &unused)) {
         fprintf(stderr, "chmod: %s: this is not a mode\n", wanted);
-        return 2;
+        return 1;
     }
     for (; i < argc; i++) {
         struct stat st;

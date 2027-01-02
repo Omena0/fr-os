@@ -28,8 +28,8 @@ SOURCE = os.path.join(boot.ROOT, "src")
 CASE_TIMEOUT = 20
 
 # Those that only need what other systems have as well.
-TOOLS = """basename cat cmp cp cut date dirname du env find grep head kill ln ls mkdir mktemp mv readlink realpath rm
-rmdir seq sleep sort stat sync tail tee timeout touch tr tty uname uniq wc which xargs""".split()
+TOOLS = """basename cat chmod chown cmp cp cut date dirname du env find grep head kill ln ls mkdir mktemp mv readlink realpath rm
+rmdir nohup sed seq sha256sum sleep sort stat sync tail tee timeout touch tr tty uname uniq wc which xargs""".split()
 TOOL_LIBRARIES = ("files", "util", "mode", "owner", "when")
 
 # Keyboard repeat is the only thing in the shell that no other system has.

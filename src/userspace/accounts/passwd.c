@@ -1,15 +1,11 @@
 /*
- * passwd.c - change a password: passwd [-d | -l | -u] [user]
- *
- *   -d  take it away, so that everybody can log in as this user
- *   -l  lock it, so that nobody can
- *   -u  unlock it
+ * passwd.c - change a password.
  *
  * Only root can use the options, or change that of somebody else.
  */
 #include "account.h"
 #include <crypt.h>
-#include <getopt.h>
+#include <args.h>
 #include <shadow.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,36 +56,46 @@ static const char *changed_lock(const char *name, bool lock)
     return hash;
 }
 
+enum { CHANGE, DELETE, LOCK, UNLOCK };
+
+static int action = CHANGE;
+
+static const struct arg_option options[] = {
+    ARG_CHOICE('d', "delete", &action, DELETE, "take it away, so that everybody can log in"),
+    ARG_CHOICE('l', "lock", &action, LOCK, "lock it, so that nobody can"),
+    ARG_CHOICE('u', "unlock", &action, UNLOCK, "unlock it"),
+    ARG_END
+};
+
+static const struct arg_program program = {
+    .name = "passwd", .operands = "[user]",
+    .summary = "Change the password of a user, or your own.",
+    .options = options, .max = 1,
+};
+
 int main(int argc, char **argv)
 {
     const struct passwd *me = getpwuid(getuid());
     char *own = me ? strdup(me->pw_name) : NULL;
     const char *name, *hash;
     struct passwd *user;
-    int opt, action = 0;
+    int count = args_parse(&program, argc, &argv);
 
-    while ((opt = getopt(argc, argv, "dlu")) != -1) {
-        if (opt == '?') {
-            fprintf(stderr, "usage: passwd [-d | -l | -u] [user]\n");
-            return 2;
-        }
-        action = opt;
-    }
-    name = optind < argc ? argv[optind] : own;
+    name = count ? argv[0] : own;
     user = name ? account_find(name) : NULL;
     if (!user) {
         fprintf(stderr, "passwd: there is no such user\n");
         return 1;
     }
-    if (getuid() != 0 && (action || user->pw_uid != getuid())) {
+    if (getuid() != 0 && (action != CHANGE || user->pw_uid != getuid())) {
         fprintf(stderr, "passwd: only root can do that\n");
         return 1;
     }
 
-    if (action == 'd') {
+    if (action == DELETE) {
         hash = "";
-    } else if (action) {
-        hash = changed_lock(name, action == 'l');
+    } else if (action != CHANGE) {
+        hash = changed_lock(name, action == LOCK);
     } else {
         printf("The password of %s\n", name);
         fflush(stdout);

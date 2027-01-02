@@ -1,30 +1,31 @@
 /*
- * insmod.c - load a module into the kernel: insmod name|file.ko [parameter=value]...
- *
- * A name without a slash or .ko is a module of /lib/modules. What it needs is loaded too.
+ * insmod.c - load a module into the kernel.
  */
 #include "util.h"
-#include <errno.h>
+#include <args.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/module.h>
 #include <unistd.h>
+
+static const struct arg_program program = {
+    .name = "insmod", .operands = "name|file.ko [parameter=value...]",
+    .summary = "Load a module, and those that it needs. A name is one of /lib/modules.",
+    .min = 1, .failure = 1,
+};
 
 int main(int argc, char **argv)
 {
     char path[256], params[1024] = "";
     size_t length;
     int fd, rc;
+    int count = args_parse(&program, argc, &argv);
 
-    if (argc < 2) {
-        fprintf(stderr, "usage: insmod name|file.ko [parameter=value]...\n");
-        return 1;
-    }
-    length = strlen(argv[1]);
+    length = strlen(argv[0]);
     snprintf(path, sizeof(path),
-             strchr(argv[1], '/') || (length > 3 && !strcmp(argv[1] + length - 3, ".ko"))
-                 ? "%s" : "/lib/modules/%s.ko", argv[1]);
-    for (int i = 2; i < argc; i++) {
+             strchr(argv[0], '/') || (length > 3 && !strcmp(argv[0] + length - 3, ".ko"))
+                 ? "%s" : "/lib/modules/%s.ko", argv[0]);
+    for (int i = 1; i < count; i++) {
         size_t used = strlen(params);
         char *equals = strchr(argv[i], '=');
 
@@ -46,7 +47,7 @@ int main(int argc, char **argv)
     }
     rc = finit_module(fd, params, 0);
     if (rc < 0)
-        cu_perror("insmod", argv[1]);
+        cu_perror("insmod", argv[0]);
     close(fd);
     return rc < 0;
 }

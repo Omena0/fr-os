@@ -7,9 +7,9 @@ They follow POSIX, with the options of GNU that people use. Options can be combi
 | For | Programs |
 |---|---|
 | Files | `ls` `cp` `mv` `ln` `rm` `mkdir` `rmdir` `touch` `chmod` `chown` `chgrp` `readlink` `realpath` `mktemp` `cmp` `find` `stat` `du` |
-| Text | `cat` `head` `tail` `grep` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `basename` `dirname` |
-| Running others | `env` `timeout` `time` `xargs` `kill` `sleep` `which` |
-| The system | `ps` `df` `free` `mount` `umount` `sync` `date` `uptime` `uname` `tty` `lscpu` `lsusb` `lsmod` `insmod` `rmmod` `modinfo` `poweroff` |
+| Text | `cat` `head` `tail` `grep` `sed` `sort` `uniq` `cut` `tr` `wc` `tee` `seq` `basename` `dirname` `sha256sum` |
+| Running others | `env` `nohup` `timeout` `time` `xargs` `kill` `sleep` `which` |
+| The system | `ps` `df` `free` `mount` `umount` `sync` `date` `uptime` `uname` `tty` `stty` `lscpu` `lsusb` `lsmod` `insmod` `rmmod` `modinfo` `poweroff` |
 
 Accounts have [programs of their own](accounts.md).
 
