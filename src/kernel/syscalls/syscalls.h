@@ -56,8 +56,6 @@ long sc_umask(struct syscall_regs *r);
 
 /* tls.c */
 long sc_arch_prctl(struct syscall_regs *r);
-long sc_get_tls_base(struct syscall_regs *r);
-long sc_get_tls_size(struct syscall_regs *r);
 
 /* mount.c */
 long sc_mount(struct syscall_regs *r);

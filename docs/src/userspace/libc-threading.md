@@ -75,21 +75,16 @@ Wait for a thread to terminate:
 
 ## Thread-Local Storage (TLS)
 
-Each thread has a TLS block allocated when the thread is created. The `FS` segment register base (`FSBASE`) points to the TLS block. The kernel sets `FSBASE` on each context switch.
+The values that the `__thread` variables of each thread start with are in the `PT_TLS` segment of the program. The library finds it through the program headers (`AT_PHDR`), and gives each thread a copy that is followed by a pointer to itself:
 
-Access pattern:
-```c
-// Accessing a thread-local variable (compiler generates):
-mov rax, QWORD PTR fs:[thread_var@TPOFF]
+```
+| the variables | thread pointer |
+                ^ FS base
 ```
 
-`errno` is a thread-local variable in `libc`:
-```c
-// In libc:
-__thread int __errno_location_val;
-int *__errno_location(void) { return &__errno_location_val; }
-#define errno (*__errno_location())
-```
+The compiler knows how far below the thread pointer a variable is, so it can use it with one instruction, such as `mov %fs:-8, %eax`. For its address it reads the thread pointer from `%fs:0`.
+
+The first thread sets its FS base with `arch_prctl(ARCH_SET_FS)` before anything else (`src/libc/src/tls.c`), and for other threads the kernel does it, as an argument of `thread_create` says. It keeps the FS base for each thread, and knows nothing else about thread-local storage.
 
 ## Thread Cancellation
 

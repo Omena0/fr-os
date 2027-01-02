@@ -63,4 +63,16 @@ typedef struct {
     Elf64_Xword sh_entsize;
 } Elf64_Shdr;
 
+/* A segment: what of the file goes where in memory. */
+typedef struct {
+    uint32_t p_type;
+    uint32_t p_flags;
+    uint64_t p_offset, p_vaddr, p_paddr;
+    uint64_t p_filesz, p_memsz;
+    uint64_t p_align;
+} Elf64_Phdr;
+
+#define PT_LOAD 1
+#define PT_TLS  7
+
 #endif /* _ELF_H */

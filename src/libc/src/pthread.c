@@ -8,9 +8,9 @@
 #include <sys/mman.h>
 #include <uapi/syscall.h>
 #include <unistd.h>
+#include "thread_impl.h"
 
 #define DEFAULT_STACK_SIZE (1024u * 1024u)
-#define TLS_ALIGNMENT      64u
 
 struct thread_control {
     volatile uint32_t tid;
@@ -27,10 +27,8 @@ struct thread_control {
 static __thread struct thread_control *current_thread;
 
 extern void sys_exit(int status) __attribute__((noreturn));
-extern long __syscall0(long number);
 extern long __syscall6(long number, long a1, long a2, long a3, long a4,
                        long a5, long a6);
-extern long sys_arch_prctl(unsigned long code, unsigned long address);
 
 static int futex_wait_word(volatile uint32_t *word, uint32_t expected)
 {
@@ -82,9 +80,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     struct thread_control *control;
     size_t stack_size = attr ? attr->stack_size : DEFAULT_STACK_SIZE;
     size_t page_size = (size_t)getpagesize();
-    size_t tls_size;
-    uintptr_t parent_tp = 0;
-    uintptr_t child_tp = 0;
+    uintptr_t child_tp;
     long ret;
 
     if (!thread || !start_routine || stack_size < PTHREAD_STACK_MIN || !page_size)
@@ -106,43 +102,22 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
         return errno ? errno : ENOMEM;
     }
 
-    ret = __syscall0(SYS_get_tls_size);
-    if (ret < 0) {
+    control->tls_region_size = __tls_size();
+    control->tls_region = mmap(NULL, control->tls_region_size, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (control->tls_region == MAP_FAILED) {
         munmap(control->stack, control->stack_size);
         free(control);
-        return (int)-ret;
+        return errno ? errno : ENOMEM;
     }
-    tls_size = (size_t)ret;
-    if (tls_size) {
-        long tp_ret = sys_arch_prctl(ARCH_GET_FS, (unsigned long)&parent_tp);
-
-        if (tp_ret < 0 || !parent_tp || tls_size > SIZE_MAX - TLS_ALIGNMENT) {
-            munmap(control->stack, control->stack_size);
-            free(control);
-            return tp_ret < 0 ? (int)-tp_ret : EINVAL;
-        }
-        control->tls_region_size = tls_size + TLS_ALIGNMENT;
-        control->tls_region = mmap(NULL, control->tls_region_size,
-                                   PROT_READ | PROT_WRITE,
-                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (control->tls_region == MAP_FAILED) {
-            munmap(control->stack, control->stack_size);
-            free(control);
-            return errno ? errno : ENOMEM;
-        }
-        child_tp = ((uintptr_t)control->tls_region + tls_size + TLS_ALIGNMENT - 1)
-                   & ~(uintptr_t)(TLS_ALIGNMENT - 1);
-        memcpy((void *)(child_tp - tls_size),
-               (const void *)(parent_tp - tls_size), tls_size);
-    }
+    child_tp = (uintptr_t)__tls_place(control->tls_region);
 
     uintptr_t stack_top = (uintptr_t)control->stack + stack_size;
     ret = __syscall6(SYS_thread_create, (long)thread_trampoline,
                      (long)control, (long)stack_top, (long)child_tp,
                      (long)&control->tid, (long)&control->tid);
     if (ret < 0) {
-        if (control->tls_region)
-            munmap(control->tls_region, control->tls_region_size);
+        munmap(control->tls_region, control->tls_region_size);
         munmap(control->stack, control->stack_size);
         free(control);
         return (int)-ret;
@@ -182,8 +157,7 @@ int pthread_join(pthread_t thread, void **result)
             return errno;
     if (result)
         *result = control->result;
-    if (control->tls_region)
-        munmap(control->tls_region, control->tls_region_size);
+    munmap(control->tls_region, control->tls_region_size);
     munmap(control->stack, control->stack_size);
     free(control);
     return 0;

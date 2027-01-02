@@ -4,6 +4,7 @@
 #ifndef SYS_MMAN_H
 #define SYS_MMAN_H
 
+#include <sys/types.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/mman.h>

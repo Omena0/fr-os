@@ -85,32 +85,3 @@ long sc_arch_prctl(struct syscall_regs *r)
         return -EINVAL;
     }
 }
-
-/*
- * The thread pointer this process's image was loaded with, or 0 if the image
- * has no PT_TLS.
- *
- * A query rather than an accessor for a struct field because the answer belongs
- * to the address space, and the address space is what the ELF loader was
- * handed: exec builds a new mm and a task can outlive several of them, so
- * anything cached on the task would be describing an image that is no longer
- * mapped. See the SYS_get_tls_base comment in uapi/syscall.h for the
- * arithmetic libc does with the answer.
- */
-long sc_get_tls_base(struct syscall_regs *r)
-{
-    struct address_space *mm = syscall_user_mm();
-
-    UNUSED(r);
-    if (!mm)
-        return -ENOSYS;
-    return (long)mm->tls_ptr;
-}
-
-long sc_get_tls_size(struct syscall_regs *r)
-{
-    struct address_space *mm = syscall_user_mm();
-
-    UNUSED(r);
-    return mm ? (long)mm->tls_size : -ESRCH;
-}

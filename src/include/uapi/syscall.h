@@ -80,7 +80,7 @@
 #define SYS_rt_sigreturn 24u
 #define SYS_set_tid_address 26u
 #define SYS_thread_create  27u
-#define SYS_get_tls_size   28u
+/* 28 was get_tls_size. */
 #define SYS_get_init_cmd   29u
 #define SYS_tkill          30u
 #define SYS_sigaltstack    31u
@@ -91,7 +91,7 @@
 #define SYS_mprotect     34u
 #define SYS_brk          35u
 #define SYS_madvise      36u
-#define SYS_get_tls_base 37u
+/* 37 was get_tls_base. */
 #define SYS_mremap       38u
 #define SYS_mlock        39u
 #define SYS_munlock      40u
@@ -380,45 +380,6 @@ struct iovec {
 #define ARCH_SET_FS  0x1002
 #define ARCH_GET_FS  0x1003
 #define ARCH_GET_GS  0x1004
-
-/*
- * SYS_get_tls_base() — the thread pointer this process's image was loaded
- * with, or 0 if the image has no PT_TLS.
- *
- * It exists because of how a static image is brought up here. On Linux the
- * initial thread pointer is computed by whatever sets the process up: the
- * dynamic linker for a shared object, and for a static binary the startup code
- * itself, which finds PT_TLS in its own program headers. This kernel has no
- * dynamic linker, and the program headers a process would read are in the
- * address space the kernel is in the middle of constructing — so the answer is
- * asked for rather than derived.
- *
- * The value is NOT simply "one past the last byte of the block". It is
- *
- *     tp = ALIGN_UP(p_vaddr + p_memsz, p_align)
- *
- * and the alignment is load-bearing. Local-exec TLS is addressed at negative
- * displacements from FS, so a thread pointer that is even a few bytes off
- * resolves every `__thread` access to the wrong address -- usually *inside* the
- * same mapped page, so it corrupts data instead of faulting.
- *
- * This was measured on build/init.elf rather than taken from the
- * specification, and the measurement is what makes it a rule: with
- * p_vaddr = 0x409ff0, p_memsz = 0xc and p_align = 8, the unaligned end is
- * 0x409ffc and the aligned thread pointer is 0x40a000. 0x40a000 is the only
- * value that puts both `cmp %rax,%fs:-16` (__libc_tls_sentinel) and
- * `movl $0xc,%fs:-8` (__errno) inside the block; 0x409ffc puts them at
- * 0x409fec and 0x409ff4, which are both wrong. elf.c carries the derivation
- * and tests/tls_harness.sh re-checks it against whatever the build produced.
- *
- * A process that calls this and gets 0 has no thread-local storage, and any
- * `__thread` access in it is a null-pointer dereference. libc's startup turns
- * that into a diagnostic and refuses to run rather than faulting.
- *
- * This is a query, not a setter: the value belongs to the image, the same way
- * e_entry does, and a process that wants a different thread pointer for a
- * later thread says so with arch_prctl(ARCH_SET_FS).
- */
 
 /* ------------------------------------------------------------- structures -- */
 

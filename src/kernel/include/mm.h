@@ -61,11 +61,6 @@ struct address_space {
     struct file *exe;           /* the program, or NULL if it was not in a file */
     virt_addr_t mmap_base;      /* mmap uses addresses from here */
     virt_addr_t mmap_next;      /* and looks for a place from here on first */
-
-    /* The thread pointer of the first thread, and the size of its block of thread-local
-     * storage, which ends there. 0 if the program has none. */
-    virt_addr_t tls_ptr;
-    virt_addr_t tls_size;
 };
 
 struct address_space *mm_create(void);

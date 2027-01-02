@@ -258,13 +258,6 @@ syscall_entry:
      * afterwards, not before", and it was not. Every syscall returned the low
      * half of the GS base to user space. It went unnoticed because the
      * commonest syscall is write(), and libc mostly does not check its return.
-     *
-     * How it surfaced: crt1 calls get_tls_base() and uses the answer as the
-     * thread pointer for arch_prctl(ARCH_SET_FS). It got 0x8017a340 --
-     * &percpu_data with the top 32 bits missing -- and arch_prctl correctly
-     * refused it with -EPERM, so libc said "no thread pointer, refusing to
-     * start". A TLS failure caused by a destroyed return value, two syscalls
-     * removed from the cause.
      */
     cmpl    $0, SC_RET_TO_USER(%rbp)
     je    .Lsyscall_lost

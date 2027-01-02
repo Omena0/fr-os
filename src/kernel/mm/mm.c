@@ -296,8 +296,6 @@ struct address_space *mm_fork(struct address_space *from)
     to->exe = from->exe;
     if (to->exe)
         file_get(to->exe);
-    to->tls_ptr = from->tls_ptr;
-    to->tls_size = from->tls_size;
     to->mmap_base = from->mmap_base;
     to->mmap_next = from->mmap_next;
     spinlock_unlock_irqrestore(&from->lock, flags);

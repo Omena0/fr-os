@@ -199,15 +199,6 @@ static int build_stack(struct address_space *mm, const struct exec_strings *s,
 
 /* ---------------------------------------------------------------- image ----- */
 
-/* The thread pointer of the image goes into a register of the processor, where a bad one
- * would be a fault in the kernel. libc needs one if there is a block for it. */
-static bool thread_pointer_ok(const struct address_space *mm)
-{
-    if (!mm->tls_size)
-        return !mm->tls_ptr;
-    return mm->tls_ptr >= mm->tls_size && mm->tls_ptr < USER_ADDRESS_MAX;
-}
-
 static int build_image(struct address_space *mm, const void *image, size_t size,
                        const struct exec_strings *s, struct elf_info *info,
                        const struct cred *cred, u64 *sp)
@@ -222,8 +213,6 @@ static int build_image(struct address_space *mm, const void *image, size_t size,
     if (stack < 0)
         return (int)stack;
     mm->stack_top = USER_STACK_TOP;
-    if (!thread_pointer_ok(mm))
-        return -ENOEXEC;
     return build_stack(mm, s, info, cred, sp);
 }
 
@@ -257,7 +246,7 @@ static int load(struct task *t, const void *image, size_t size, const char *name
     t->user_rip = info.entry;
     t->user_rsp = sp;
     t->user_rflags = USER_RFLAGS;
-    t->fs_base = mm->tls_ptr;
+    t->fs_base = 0;
     strlcpy(t->comm, slash ? slash + 1 : name, sizeof(t->comm));
     klog(KLOG_INFO, "\"%s\" starts at %#lx", name, (unsigned long)info.entry);
     return 0;

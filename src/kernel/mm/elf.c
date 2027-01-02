@@ -90,151 +90,6 @@ static uint32_t phdr_prot(u32 p_flags)
     return prot | VM_USER;
 }
 
-/* ---------------------------------------------------------------- TLS ------- */
-
-/*
- * Thread-local storage, which is the one program header type whose contents
- * are not executed and are not even reachable through an ordinary load: a
- * PT_TLS segment names a block that the *linker* placed and the *compiler*
- * addressed relative to a thread pointer, and the instruction stream never
- * names an address in it. Nothing else in this file would ever touch those
- * bytes, so a loader that skips PT_TLS still produces a process that runs --
- * until the first `__thread` access, which is a load from whatever the thread
- * pointer happens to be. With no way to set that pointer, that is address zero.
- *
- * Two things have to be right, and the second is the one that is easy to get
- * backwards.
- *
- *   1. The block is mapped, including the .tbss tail that no PT_LOAD covers.
- *      For a static image the block usually straddles the end of the last
- *      loadable segment, so a PT_TLS-sized hole in the address space is not a
- *      hole the fault handler can be relied on to fill either, because there
- *      may be no VMA describing it.
- *
- *   2. The thread pointer is not "the end of the block". It is
- *
- *          tp = ALIGN_UP(p_vaddr + p_memsz, p_align)
- *
- *      and the difference is not cosmetic. Local-exec TLS is addressed at
- *      *negative* displacements from FS: the linker assigns each thread-local
- *      symbol an offset counted down from the thread pointer, which is why the
- *      variable that sits lowest in the block has the *largest* negative
- *      displacement. This was measured, not assumed -- see the derivation
- *      below and tests/tls_harness.c, which re-derives it from whatever the
- *      current build produced.
- *
- * Derivation from build/init.elf, which is what libc actually links today:
- *
- *   readelf -lW build/init.elf
- *     TLS  0x008ff0 0x409ff0 0x409ff0 0x000008 0x00000c  R  0x8
- *   readelf -SW build/init.elf
- *     .tdata  0x409ff0  size 8      __libc_tls_sentinel, TLS offset 0
- *     .tbss   0x409ff8  size 4      __errno,             TLS offset 8
- *   objdump -d build/init.elf
- *     401f99: cmp %rax,%fs:0xfffffffffffffff0        -> __libc_tls_sentinel
- *     402457: mov $0xfffffffffffffff8,%rax
- *             movl $0xc,%fs:(%rax)                   -> __errno
- *
- * p_memsz is 0xc, so p_vaddr + p_memsz = 0x409ffc, which is 4 mod 8. Aligning
- * that up to p_align = 8 gives 0x40a000, and that is the only value that puts
- * *both* accesses inside the block:
- *
- *   0x40a000 - 16 = 0x409ff0  = __libc_tls_sentinel
- *   0x40a000 -  8 = 0x409ff8  = __errno
- *
- * Using the unaligned end, 0x409ffc, is what this function did until it was
- * measured. It is off by four and it fails in the worst possible way -- no
- * fault, because every byte it addresses is inside an already-present, writable
- * page:
- *
- *   0x409ffc - 16 = 0x409fec  inside .tdata's page, but not __libc_tls_sentinel
- *   0x409ffc -  8 = 0x409ff4  the *upper four bytes of* __libc_tls_sentinel
- *
- * so libc's first errno write corrupts the sentinel, and the sentinel's own
- * read-back check then fails and refuses to start. A TLS implementation that
- * fails loudly is at least diagnosable; this one failed silently and looked
- * like a linker problem.
- *
- * The rule was then checked against nine synthetic shapes (memsz 1, 4, 5, 8,
- * 0xb, 0x10, 0x20, 0x48 with p_align up to 0x40) and against a second shape
- * with init.elf's exact layout, all of which agree. tests/tls_harness.sh
- * rebuilds that check on demand.
- */
-
-/* Bytes of .tbss zeroed per pass; large enough that the per-call cost of a
- * big block is the loop, not the call. */
-#define TLS_ZERO_CHUNK 256
-
-static int elf_load_tls(struct address_space *mm, const u8 *base, u64 offset,
-            u64 vaddr, u64 filesz, u64 memsz, u64 align,
-            u64 covered_end)
-{
-    static const u8 zeros[TLS_ZERO_CHUNK];
-    uint32_t prot = VM_READ | VM_WRITE | VM_USER;
-    u64 start, end, tp;
-    int r;
-
-    (void)vaddr;
-
-    /*
-     * The TLS block is copied into a page of its own, above the loaded image,
-     * rather than left at its ELF address. In a static image the linker
-     * overlays .tbss on the following .data (the TLS-NOBITS overlay), so the
-     * template's last bytes share an address with ordinary data. Pointing the
-     * thread pointer at the template therefore makes thread-relative writes
-     * land in .data: __errno at tp-8 was quietly overwriting `stderr`, which
-     * is what made fprintf(stderr, ...) fault with rdi equal to errno.
-     *
-     * The copy is what the ABI expects anyway: the template is read-only
-     * initial data, and each thread needs its own writable block.
-     */
-    start = ALIGN_UP(covered_end, PAGE_SIZE);
-    end = ALIGN_UP(start + memsz, PAGE_SIZE);
-    if (end <= start)
-        return -EINVAL;
-
-    r = map_area(mm, start, end, prot);
-    if (r < 0)
-        return r;
-
-    /* .tdata: the initialised part, copied from the file. */
-    if (filesz) {
-        r = mm_fill(mm, (virt_addr_t)start, base + offset,
-                      (size_t)filesz, prot);
-        if (r < 0)
-            return r;
-    }
-
-    /* .tbss: any bytes after the initialised part start as zero. */
-    for (u64 at = start + filesz; at < start + memsz;) {
-        size_t chunk = (size_t)MIN((u64)sizeof(zeros), start + memsz - at);
-
-        r = mm_fill(mm, (virt_addr_t)at, zeros, chunk, prot);
-        if (r < 0)
-            return r;
-        at += chunk;
-    }
-
-    /*
-     * Variant II: the thread pointer is at the end of the block, aligned up
-     * as the segment declares, and symbols are addressed at negative offsets
-     * from it.
-     */
-    tp = ALIGN_UP(start + memsz, align ? (unsigned long)align : 1UL);
-    if (tp < start + memsz)
-        tp = start + memsz;
-
-    mm->tls_ptr = tp;
-    mm->tls_size = memsz;
-
-    klog(KLOG_INFO,
-        "loaded TLS block [%#lx,%#lx) %lu bytes initialised, tp %#lx (p_align %#lx)",
-        start, start + memsz, (unsigned long)filesz,
-        (unsigned long)mm->tls_ptr, (unsigned long)align);
-    return 0;
-}
-
-
 int elf_load(struct address_space *mm, const void *image, size_t size,
          uint64_t load_bias, struct elf_info *out)
 {
@@ -246,13 +101,6 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
     u64 max_vaddr = 0;
     u64 phdr_vaddr = 0;
     u32 phdr_count = 0;
-    /* The image's PT_TLS, if it has one. Zeroed here rather than at the
-     * point of use so that "no PT_TLS" and "PT_TLS of size zero" cannot
-     * be confused: an image with no thread-local storage has no thread
-     * pointer, and mm->tls_ptr == 0 says exactly that. */
-    u64 tls_offset = 0, tls_vaddr = 0, tls_filesz = 0, tls_memsz = 0;
-    u64 tls_align = 1;
-    bool tls_seen = false;
     int r;
 
     if (!mm || !image || !out)
@@ -281,55 +129,6 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
 
         if (ph->p_type == PT_INTERP)
             return -ENOEXEC;
-
-        if (ph->p_type == PT_TLS) {
-            /*
-         * One block per process. A second PT_TLS would mean two candidate
-         * thread pointers and no rule for choosing between them; silently
-         * taking the first puts the program's thread-local variables where
-         * the linker never put them.
-         */
-            if (tls_seen)
-                return -ENOEXEC;
-            if (!in_bounds(ph->p_offset, ph->p_filesz, size))
-                return -ENOEXEC;
-            if (ph->p_memsz < ph->p_filesz)
-                return -ENOEXEC;
-            if (load_bias + ph->p_vaddr < load_bias)
-                return -ENOEXEC;
-/*
-     * The block, *and* the thread pointer, must be in the user half.
-     * The thread pointer can sit up to p_align-1 past the last byte of
-     * the block (see elf_load_tls), so the bound that matters is
-     * p_vaddr + p_memsz + align. The kernel window is the available
-     * bound here; mm_fill() enforces the stricter user half
-     * below when copying bytes, so a block landing between the two is
-     * rejected by the write rather than mapped.
-     */
-    if (load_bias + ph->p_vaddr + ph->p_memsz +
-        (ph->p_align ? ph->p_align : 1) - 1 >=
-        VMM_KERNEL_BASE)
-                return -ENOEXEC;
-            /*
-             * p_align of zero is not a power of two and ALIGN_UP
-             * would divide by it. The specification lets a linker
-             * emit 0 to mean "no alignment claimed"; treating that
-             * as byte alignment is the same answer the block's real
-             * alignment would give for a block of bytes and chars,
-             * and it is the only interpretation that cannot produce
-             * a thread pointer the image was not linked against.
-             */
-            if (ph->p_align &&
-                (ph->p_align & (ph->p_align - 1)))
-                return -ENOEXEC;
-            tls_offset = ph->p_offset;
-            tls_vaddr = load_bias + ph->p_vaddr;
-            tls_filesz = ph->p_filesz;
-            tls_memsz = ph->p_memsz;
-            tls_align = ph->p_align ? ph->p_align : 1;
-            tls_seen = true;
-            continue;
-        }
 
         if (ph->p_type != PT_LOAD)
             continue;
@@ -460,32 +259,6 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
     if (!phdr_vaddr)
         return -ENOEXEC;
 
-    /*
-     * The TLS block goes in after every PT_LOAD, because the only thing
-     * this needs to know about them is how far they reach: the block
-     * usually starts inside the last segment's last page, and a VMA that
-     * overlapped it would be refused.
-     *
-     * max_vaddr moves with it, and past the *thread pointer* rather than
-     * past the last byte of the block. The heap starts at the end of the
-     * image, and for a static image the TLS block is the last thing in the
-     * address space; the thread pointer can sit up to p_align-1 bytes past
-     * the block's last byte (see elf_load_tls), and a brk() that started
-     * inside that gap would fault rather than fail the VMA insert cleanly.
-     */
-    if (tls_memsz) {
-        r = elf_load_tls(mm, base, tls_offset, tls_vaddr, tls_filesz,
-                 tls_memsz, tls_align, covered_end);
-        if (r < 0)
-            return r;
-
-        out->tls_ptr = mm->tls_ptr;
-        out->tls_size = mm->tls_size;
-
-        if (ALIGN_UP(mm->tls_ptr, PAGE_SIZE) > max_vaddr)
-            max_vaddr = ALIGN_UP(mm->tls_ptr, PAGE_SIZE);
-    }
-
     out->phdr_vaddr = phdr_vaddr;
     out->phdr_count = phdr_count ? phdr_count : eh->e_phnum;
     out->min_vaddr = min_vaddr;
@@ -537,12 +310,6 @@ int elf_load(struct address_space *mm, const void *image, size_t size,
         mm->mmap_next = mm->mmap_base;
     }
 
-    /* The TLS block is data, and for a static image it is the data with the
-     * highest address, so it belongs in the extents /proc and any policy
-     * that reads them will otherwise be told the program's memory ends
-     * before its thread-locals do. */
-    if (mm->tls_ptr > mm->end_data)
-        mm->end_data = mm->tls_ptr;
 
     klog(KLOG_INFO, "loaded ELF entry %#lx phdr %#lx count %u [%#lx,%#lx)",
         out->entry, out->phdr_vaddr, out->phdr_count, min_vaddr, max_vaddr);

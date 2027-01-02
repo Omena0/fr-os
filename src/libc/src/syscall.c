@@ -861,21 +861,6 @@ long sys_arch_prctl(unsigned long code, unsigned long addr)
     return __syscall2(SYS_arch_prctl, (long)code, (long)addr);
 }
 
-/*
- * The thread pointer this image was loaded with, 0 if it has none.
- *
- * A query rather than an accessor because the value belongs to the address
- * space and a process that execs gets a new address space, so nothing in libc
- * may cache it across an exec; and a syscall rather than another auxiliary
- * vector entry because that vector is built by the kernel's exec path, which
- * is not libc's to change, and because this tree has no dynamic linker to hand
- * the number over on the way in.
- */
-long sys_get_tls_base(void)
-{
-    return __syscall0(SYS_get_tls_base);
-}
-
 ssize_t sys_get_init_cmd(char *buf, size_t len)
 {
     return (ssize_t)check0(__syscall2(SYS_get_init_cmd, (long)buf, (long)len));

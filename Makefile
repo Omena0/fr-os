@@ -625,9 +625,7 @@ gfx-sound-smoke: $(DISK) $(FS_BIN)
 	@python3 tests/gfx_sound_smoke.py $(DISK) $(FS_DIR)
 
 .PHONY: test-harnesses
-test-harnesses: $(INIT_ELF) $(HELLO_ELF)
-	@echo "== TLS harness =="
-	@sh tests/tls_harness.sh build/init.elf build/hello.elf
+test-harnesses:
 	@echo "== Context switch harness =="
 	@sh tests/run_context_harness.sh
 	@echo "== Sound codecs =="
@@ -653,6 +651,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_prctl.c \
 		 tests/runtime/kernel/test_users.c \
 		 tests/runtime/kernel/test_usage.c \
+		 tests/runtime/kernel/test_tls.c \
 		 tests/runtime/kernel/test_mount.c \
 		 tests/runtime/kernel/test_timers.c \
 		 tests/runtime/kernel/test_mux_syscalls.c \
