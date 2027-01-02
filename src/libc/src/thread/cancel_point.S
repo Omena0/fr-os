@@ -9,7 +9,7 @@
  * system call has not done anything yet, and the handler continues at __cancel_point_cancel.
  * A system call that the signal interrupted and that starts again is there too.
  */
-#define ECANCELED  125
+#define THREAD_CANCELLED 4096
 #define SYS_EXIT   2
 #define SYS_MUNMAP 33      /* create.c checks these */
 
@@ -32,7 +32,7 @@ __cancel_point_begin:
 __cancel_point_end:
     ret
 __cancel_point_cancel:
-    movq $-ECANCELED, %rax
+    movq $-THREAD_CANCELLED, %rax
     ret
     .size __cancel_point, . - __cancel_point
 

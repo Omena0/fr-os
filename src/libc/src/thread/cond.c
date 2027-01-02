@@ -22,7 +22,7 @@ static int wait_until(pthread_cond_t *condition, pthread_mutex_t *mutex, clockid
     err = __futex_wait_cancel(&condition->sequence, sequence, clock, until);
     /* The handlers for a cancelled thread expect that it has the mutex. */
     lock_err = pthread_mutex_lock(mutex);
-    if (err == ECANCELED)
+    if (err == THREAD_CANCELLED)
         __cancel();
     if (lock_err)
         return lock_err;

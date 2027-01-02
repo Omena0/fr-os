@@ -86,10 +86,10 @@ static int wait_until(sem_t *sem, clockid_t clock, const struct timespec *until)
     __atomic_add_fetch(&sem->state, ONE_WAITER, __ATOMIC_SEQ_CST);
     while (!take(sem, ONE_WAITER)) {
         err = __futex_wait_cancel(value_word(sem), 0, clock, until);
-        if (err != ECANCELED && err != ETIMEDOUT && err != EINTR)
+        if (err != THREAD_CANCELLED && err != ETIMEDOUT && err != EINTR)
             continue;
         __atomic_sub_fetch(&sem->state, ONE_WAITER, __ATOMIC_SEQ_CST);
-        if (err == ECANCELED)
+        if (err == THREAD_CANCELLED)
             __cancel();
         return fail(err);
     }

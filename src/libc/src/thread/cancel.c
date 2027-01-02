@@ -33,14 +33,14 @@ long __syscall_point_raw(long number, long a, long b, long c, long d, long e, lo
         return __syscall6(number, a, b, c, d, e, f);
     rc = __cancel_point(&t->cancelled, number, a, b, c, d, e, f);
     /* Some calls do not start again after a signal, and have done nothing then. */
-    return rc == -EINTR && t->cancelled ? -ECANCELED : rc;
+    return rc == -EINTR && t->cancelled ? -THREAD_CANCELLED : rc;
 }
 
 long __syscall_point(long number, long a, long b, long c, long d, long e, long f)
 {
     long rc = __syscall_point_raw(number, a, b, c, d, e, f);
 
-    if (rc == -ECANCELED)
+    if (rc == -THREAD_CANCELLED)
         __cancel();
     return rc;
 }

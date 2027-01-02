@@ -18,7 +18,8 @@
 
 extern void sys_exit(int status) __attribute__((noreturn));
 extern void __unmap_and_exit(void *memory, size_t size) __attribute__((noreturn));
-_Static_assert(SYS_exit == 2 && SYS_munmap == 33, "cancel_point.S has these numbers");
+_Static_assert(SYS_exit == 2 && SYS_munmap == 33 && THREAD_CANCELLED == 4096,
+               "cancel_point.S has these numbers");
 
 __thread struct thread *__this_thread;
 static struct thread first;
@@ -196,7 +197,7 @@ static int join(pthread_t thread, void **result, const struct timespec *until)
     while ((tid = __atomic_load_n(&t->tid, __ATOMIC_ACQUIRE)) != 0) {
         int err = __futex_wait_cancel(&t->tid, tid, CLOCK_REALTIME, until);
 
-        if (err == ECANCELED)
+        if (err == THREAD_CANCELLED)
             __cancel();
         if (err == ETIMEDOUT)
             return err;

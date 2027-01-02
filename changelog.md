@@ -13,6 +13,7 @@
 - `setitimer` has timers for CPU time, `ITIMER_VIRTUAL` and `ITIMER_PROF`. `getrusage` and `/proc/PID/status` (`VmHWM`) tell the most memory that a process had.
 - `timer_create` can call a function in a new thread (`SIGEV_THREAD`), or signal one thread (`SIGEV_THREAD_ID`).
 - Fixed: `pthread_kill` in a signal handler could wait for ever, and a handler could run on the stack of a thread that was ending.
+- Fixed: in a program with threads, `read` and other calls that failed with `ECANCELED` ended the thread.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A

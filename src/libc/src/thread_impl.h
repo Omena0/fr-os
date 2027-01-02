@@ -52,9 +52,11 @@ static inline struct lock *__lock_take_if_needed(struct lock *lock)
 
 /*
  * A system call that can wait for long, and in which a thread can be cancelled
- * (pthread_cancel). The raw one returns -ECANCELED for that, and the other does not return.
- * They are in thread/cancel.c.
+ * (pthread_cancel). The raw one returns -THREAD_CANCELLED for that, and the other does not
+ * return. They are in thread/cancel.c.
  */
+/* More than any error number, as system calls can also fail with ECANCELED. */
+#define THREAD_CANCELLED 4096
 long __syscall_point(long number, long a, long b, long c, long d, long e, long f);
 long __syscall_point_raw(long number, long a, long b, long c, long d, long e, long f);
 

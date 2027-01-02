@@ -78,8 +78,8 @@ static inline void signal_mask(int how, const sigset_t *set, sigset_t *old)
  * 0 or an error number, and 0 does not say that anything has changed. */
 int __futex_wait(volatile uint32_t *word, uint32_t expected, clockid_t clock,
                  const struct timespec *until);
-/* The same as a point where the thread can be cancelled. Then it returns ECANCELED, and the
- * caller calls __cancel() when everything is in order. */
+/* The same as a point where the thread can be cancelled. Then it returns THREAD_CANCELLED,
+ * and the caller calls __cancel() when everything is in order. */
 int __futex_wait_cancel(volatile uint32_t *word, uint32_t expected, clockid_t clock,
                         const struct timespec *until);
 void __futex_wake(volatile uint32_t *word, int count);
