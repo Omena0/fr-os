@@ -70,8 +70,6 @@ EXPORT_SYMBOL(waiter_init);
 
 void waiter_notify(struct task *task)
 {
-    /* The task may wait with a time limit or without one. */
-    sched_interrupt_sleep(task);
     sched_wake_nopreempt(task);
 }
 
@@ -109,7 +107,7 @@ void waiter_sleep(struct waiter *w, u64 deadline)
             irq_restore(flags);
             return;
         }
-        sched_prepare_sleep_current(deadline - now);
+        sched_prepare_sleep_current(deadline);
     }
 
     /* Whoever sets one of these wakes the task afterwards. That does nothing to

@@ -12,7 +12,7 @@ How a program waits for descriptors, and how the kernel wakes it.
 
 `ppoll`, `pselect` and `epoll_pwait` install a signal mask for the time of the wait. A signal that only the new mask lets in ends the call with `EINTR`, and its handler runs before the old mask is back. So a program can block a signal, check a flag, and wait, without missing a signal in between.
 
-A time limit is rounded up to the timer tick of 10 ms. A call never returns before its time is up.
+A call never returns before its time is up, and a few microseconds after it if the processor is free.
 
 ## Timers and Signals as Events
 
@@ -20,7 +20,7 @@ A time limit is rounded up to the timer tick of 10 ms. A call never returns befo
 - `signalfd` gives a descriptor that is readable while one of its signals is pending. A read takes the signals. Block them first with `sigprocmask`, or they are delivered the usual way. A descriptor that is shared with a child shows each process its own signals.
 - `sigwait`, `sigwaitinfo` and `sigtimedwait` take a pending signal without a descriptor.
 
-Timers (`src/kernel/include/timer.h`) are looked at on the 10 ms tick. A shorter interval is allowed: the timer counts how often it should have expired.
+Timers (`src/kernel/include/timer.h`) interrupt the processor at the time they are for. With the old 8254 timer, and while the kernel cannot be interrupted, they wait for the [tick](../kernel/interrupt-handling.md#the-tick) of 10 ms. A timer with an interval interrupts at most every 50 µs, and counts how often it should have expired.
 
 ## Wait Queues
 

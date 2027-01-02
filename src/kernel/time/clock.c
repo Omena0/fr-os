@@ -196,6 +196,16 @@ u64 ktime_mono_ns(void)
 }
 EXPORT_SYMBOL(ktime_mono_ns);
 
+/* Rounded up, so that ktime_mono_ns() is not less than `ns` then. */
+u64 ktime_mono_to_tsc(u64 ns)
+{
+    u64 khz = cpu_features.tsc_khz;
+
+    if (ns > NSEC_PER_SEC * NSEC_PER_SEC)
+        return ~0ull;
+    return tsc_base + ns / 1000000 * khz + (ns % 1000000 * khz + 999999) / 1000000;
+}
+
 u64 ktime_realtime_ns(void)
 {
     u64 mono = ktime_mono_ns();

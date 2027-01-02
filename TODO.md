@@ -30,8 +30,7 @@ Needed for bigger software, but a lot works without it.
   - [ ] `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`
 
 - [ ] **Time**
-  - [x] Clocks and timers, in steps of 10 ms
-  - [ ] High-resolution timers
+  - [x] Clocks and high-resolution timers
   - [ ] CPU time of each thread and process
     - [x] `getrusage`, `times`, and the clocks for it
     - [ ] The most memory that a process had (`ru_maxrss`)

@@ -28,6 +28,9 @@ void ktime_init(void);
 /* Nanoseconds since ktime_init(). */
 u64 ktime_mono_ns(void);
 
+/* The value that the TSC has at that time. */
+u64 ktime_mono_to_tsc(u64 ns);
+
 /* A faster clock for measuring. Only the differences mean something. */
 u64 ktime_cycles(void);
 u64 ktime_cycles_to_ns(u64 cycles);

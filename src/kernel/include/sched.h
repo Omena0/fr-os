@@ -35,7 +35,7 @@
 /* Number of feedback levels. Level 0 is the highest priority. */
 #define MLFQ_LEVELS 8
 
-/* PIT scheduler tick rate. One scheduler tick is 10 ms. */
+/* The rate of sched_tick(). One tick is 10 ms. */
 #define SCHED_HZ 100
 
 /*
@@ -239,24 +239,22 @@ struct sched_deadline_attr {
 int sched_set_policy(struct task *t, u32 policy, u32 rt_priority,
              const struct sched_deadline_attr *dl);
 
-/* Sleep for `ns`, using the scheduler's timer list. */
+/* Sleep for at least `ns`. */
 int sched_sleep_ns(u64 ns);
 
 /*
- * A wait for an event with a time limit, in three steps. Under the lock that
+ * A wait for an event until a time of ktime_mono_ns(), in three steps. Under the lock that
  * guards the event, publish the waiter and call sched_prepare_sleep_current();
  * then drop the lock and call schedule(); then call
  * sched_finish_sleep_current(), which removes the timer if something other than
  * the timer woke the task. sched_prepare_block_current() is the version without
  * a time limit and needs no finish step.
- *
- * The waker calls sched_interrupt_sleep() and then sched_wake().
  */
-void sched_prepare_sleep_current(u64 ns);
+void sched_prepare_sleep_current(u64 until);
 void sched_finish_sleep_current(void);
 
-/* Wake a task only when it is on a timed sleep, without preempting the caller. */
-void sched_interrupt_sleep(struct task *t);
+/* For task_alloc(): what sleep_timer does. */
+void sched_sleep_expired(struct timer *timer);
 
 /* The CPU this task currently sits on, for /proc and getcpu(2). */
 u32 sched_task_cpu(struct task *t);

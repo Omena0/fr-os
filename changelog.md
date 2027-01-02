@@ -9,6 +9,7 @@
 - `/proc/PID/comm` can be written, to give a thread of the same process a name.
 - `wait` no longer reports threads, only processes.
 - The limits of `setrlimit` count: for memory, the stack, the size of files, CPU time, processes, locked memory and queued signals. They belong to the process, and not to each thread. New are `prlimit`, `/proc/PID/limits`, and `ulimit` in the shell.
+- Sleeps, time limits and timers end a few microseconds after their time, and not up to 10 ms.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A

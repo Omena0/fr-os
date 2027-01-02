@@ -22,6 +22,7 @@
 #include <uapi/errno.h>
 #include <sched.h>
 #include <signals.h>
+#include <timer.h>
 #include <types.h>
 #include <vmm.h>
 
@@ -55,8 +56,8 @@ static struct {
 /* From interrupt_entry.S, one for each vector. */
 extern void (*const interrupt_stubs[IDT_ENTRIES])(void);
 
-/* By CPU: the timer wants the scheduler to run. Only interrupts touch it. */
-static volatile u32 need_resched[MAX_CPUS];
+/* IDT_RUN_TIMERS and IDT_TICK, by CPU. Only interrupts touch it. */
+static u32 requested[MAX_CPUS];
 
 /* ------------------------------------------------- IDT construction ------- */
 
@@ -188,45 +189,29 @@ static void exception_handler(struct interrupt_frame *f)
 
 /* ------------------------------------------------- dispatch --------------- */
 
-void idt_request_reschedule(void)
+void idt_request(u32 work)
 {
-    need_resched[this_cpu_id() & (MAX_CPUS - 1)] = 1;
+    __atomic_fetch_or(&requested[this_cpu_id()], work, __ATOMIC_RELAXED);
 }
 
-static void reschedule(void)
+/*
+ * What an interrupt of the clock asked for. Only at the outermost level: one that comes inside
+ * of another handler, or while preemption is off, has interrupted work that is not finished. The
+ * request stays then, for the next interrupt. Until there is a run queue, ticks count nothing.
+ */
+static void do_requested(void)
 {
-    /*
-     * Reschedule only at the outermost level: a timer that fires inside a
-     * handler has interrupted work that is not finished.
-     *
-     * The run-queue check is not a workaround, it is the contract sched.h
-     * states for itself: "One run queue per CPU, allocated by that CPU in
-     * sched_init(). Indexed by this_cpu_id(); NULL before sched_init() has
-     * run on that CPU." sched_tick() dereferences it on its second
-     * statement (`rq->clock = now`), so calling it before then is a NULL
-     * dereference — and a timer turns "the scheduler was not started yet"
-     * from a silent non-event into a #PF on the first tick, 10 ms into the
-     * boot, on whatever code happened to be running.
-     *
-     * sched_init() runs before the first user task is created, so by the
-     * time a tick can arrive this branch reaches the scheduler. A tick that
-     * lands before sched_init() (during early boot) still only counts, which
-     * is why the run-queue check above is load-bearing rather than defensive.
-     *
-     * The request is cleared whether or not the tick runs. Leaving it set
-     * would be a latch with no reader, and a latch whose only effect is to
-     * surprise whoever reads it next.
-     */
-    struct percpu_data *cpu_data = this_cpu();
     unsigned cpu = this_cpu_id();
+    u32 work;
 
-    if (__atomic_load_n(&cpu_data->preempt_count, __ATOMIC_ACQUIRE) != 0 ||
-        !need_resched[cpu & (MAX_CPUS - 1)])
+    if (__atomic_load_n(&this_cpu()->preempt_count, __ATOMIC_ACQUIRE) != 0)
         return;
-
-    need_resched[cpu & (MAX_CPUS - 1)] = 0;
-
-    if (sched_runqueues[cpu])
+    work = __atomic_exchange_n(&requested[cpu], 0, __ATOMIC_RELAXED);
+    if (!work || !sched_runqueues[cpu])
+        return;
+    if (work & IDT_RUN_TIMERS)
+        timer_run();
+    if (work & IDT_TICK)
         sched_tick();
 }
 
@@ -253,8 +238,8 @@ static void dispatch(struct interrupt_frame *f)
 
     __atomic_sub_fetch(&cpu_data->preempt_count, 1, __ATOMIC_RELEASE);
 
-    /* A tick runs the timers, and they send signals, which the program gets at once. */
-    reschedule();
+    /* Timers send signals, which the program gets at once. */
+    do_requested();
 
     /*
      * Signals are delivered only when the interrupted code was ring 3. A kernel

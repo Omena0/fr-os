@@ -41,6 +41,8 @@ The addresses of the APICs are those that every PC has. Without the tables of AC
 
 `time/tick.c` interrupts 100 times a second, for the scheduler and the timers. It uses the timer of the local APIC, which is set again each time: with a deadline in the time of the TSC if the processor knows those, and otherwise with a counter. `arch/pit.c` has the old 8254 timer for machines without an APIC.
 
+A timer (`timer.h`) that expires before the next tick gets an interrupt of its own: `tick_set_event()` sets the time of the first one, and the clock interrupts at that or at the tick, whichever comes first. The 8254 has only ticks.
+
 `make machine-smoke` boots machines with each of these and counts the ticks.
 
 ## Interrupt Entry and Exit
@@ -102,8 +104,8 @@ The static assertions in `interrupt.h` pin these offsets at compile time against
 1. Increment the preemption depth of the processor.
 2. Call `exception_handler()`, or `irq_handle()`, which calls the functions for the vector and then tells the controller that it is over.
 3. Decrement the preemption depth.
-4. Deliver signals, if the interrupt came from a program.
-5. If this is the outermost interrupt and the tick asked for it, call the scheduler. It may switch to another task, which is why the controller is told before.
+4. If this is the outermost interrupt, do what the clock asked for with `idt_request()`: run the timers, and call the scheduler. Both may switch to another task, which is why the controller is told before.
+5. Deliver signals, if the interrupt came from a program.
 
 **Exit**: the stub loads all registers from the `struct interrupt_frame` and ends with `iretq`. So whoever changes the frame changes what the interrupted code goes on with, which is how a program gets into the handler of a signal.
 

@@ -148,12 +148,6 @@ static bool global_has_runnable(u32 cpu)
     return found;
 }
 
-/* Per-CPU sleep lists, ordered by wake_tick. Short by design: a kernel this
- * size has tens of sleepers, not thousands, and a sorted insertion keeps the
- * expiry walk O(expired) instead of O(all). */
-static spinlock_t sleep_lock[MAX_CPUS];
-static struct list_head sleep_queue[MAX_CPUS];
-
 /* Ticks since boot, per CPU. Kept per-CPU rather than read from a single
  * counter so two CPUs never write the same cache line on the tick path. */
 static u64 cpu_ticks[MAX_CPUS];
@@ -1169,31 +1163,6 @@ void sched_preempt_if_outranked(void)
         schedule();
 }
 
-void sched_interrupt_sleep(struct task *t)
-{
-    u32 cpu;
-    bool woke = false;
-    u64 flags;
-
-    if (!t)
-        return;
-    cpu = t->sleep_cpu;
-    if (cpu >= MAX_CPUS)
-        return;
-
-    flags = spinlock_irqsave(&sleep_lock[cpu]);
-    if (t->sleeping) {
-        list_del(&t->sleep_node);
-        list_init(&t->sleep_node);
-        t->sleeping = false;
-        woke = true;
-    }
-    spinlock_unlock_irqrestore(&sleep_lock[cpu], flags);
-
-    if (woke)
-        sched_wake_task(t, false);
-}
-
 u32 sched_task_cpu(struct task *t)
 {
     if (!t)
@@ -1441,31 +1410,6 @@ static void sched_aging_pass(struct runqueue *rq, u64 now)
     spinlock_unlock_irqrestore(&rq->lock, flags);
 }
 
-/* Hand every expired sleeper on this CPU back to the run queue. */
-static void sched_wake_sleepers(struct runqueue *rq, u64 now)
-{
-    for (;;) {
-        struct task *t = NULL;
-        u64 flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
-
-        if (!list_empty(&sleep_queue[this_cpu_id()])) {
-            struct task *cand = sched_first_entry(&sleep_queue[this_cpu_id()], struct task, sleep_node);
-
-            if (cand->wake_tick <= now) {
-                list_del(&cand->sleep_node);
-                list_init(&cand->sleep_node);
-                cand->sleeping = false;
-                t = cand;
-            }
-        }
-        spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
-
-        if (!t)
-            return;
-        sched_wake(t);
-    }
-}
-
 /*
  * The timer tick. Runs on the CPU whose LAPIC fired, with interrupts off
  * (the interrupt entry already did that) and with the run queue lock taken
@@ -1482,12 +1426,8 @@ void sched_tick(void)
     if (this_cpu_id() == 0)
         load_tick(now);
 
-    if (!t) {
-        /* No current task: the CPU is between init and sched_start(). */
-        sched_wake_sleepers(rq, now);
-        timer_tick();
-        return;
-    }
+    if (!t)
+        return;     /* the CPU is between init and sched_start() */
 
     /*
      * Charge the tick before deciding anything. The budget is the only
@@ -1544,8 +1484,6 @@ void sched_tick(void)
         }
     }
 
-    sched_wake_sleepers(rq, now);
-    timer_tick();
     limits_tick(t);
 
     if ((now % SCHED_AGING_INTERVAL) == 0)
@@ -1557,98 +1495,46 @@ void sched_tick(void)
 
 /* ------------------------------------------------------------- sleeping ----- */
 
-/* Queue `t`, the current task, on this CPU's timer list and block it. The
- * caller holds this CPU's sleep_lock. */
-static void sched_queue_sleep_locked(struct task *t, u64 ns)
+void sched_sleep_expired(struct timer *timer)
 {
-    /* wake_tick is in ticks of 10 ms. Round up to a whole tick. */
-    u64 wake = now_ticks() + MAX((ns + 9999999ULL) / 10000000ULL, 1ULL);
-    struct list_head *queue = &sleep_queue[this_cpu_id()];
-    struct list_head *pos = queue->next;
-
-    /*
-     * Set wake_tick BEFORE linking the node and releasing the lock.
-     * This prevents a lost-wakeup race where the tick handler removes
-     * the task from the sleep list before wake_tick is visible.
-     */
-    t->wake_tick = wake;
-    t->sleeping = true;
-    t->sleep_cpu = this_cpu_id();
-
-    /*
-     * Insertion keeps the list sorted by wake_tick so the expiry walk
-     * stops at the first sleeper that is not due, which makes waking O(due)
-     * rather than O(sleepers).
-     */
-    while (pos != queue &&
-           list_entry(pos, struct task, sleep_node)->wake_tick <= wake)
-        pos = pos->next;
-    __list_add(&t->sleep_node, pos->prev, pos);
-
-    /*
-     * Block and leave the run queue while the sleep lock is still held. A
-     * timer tick between linking the node and sched_block_current() would
-     * otherwise find the task due, remove it from the sleep list, call
-     * sched_wake() on a task that is still runnable-on-rq (a no-op), and then
-     * the task would block with no timer left to wake it. That lost wakeup
-     * hung a child sleeping in a loop while its parent waited for it.
-     *
-     * Lock order is sleep_lock then rq->lock; the wake path takes them in the
-     * same order (sleep_lock, release, rq->lock), so this cannot invert.
-     */
-    t->state = TASK_BLOCKED;
-    sched_remove(t);
+    sched_wake_nopreempt(list_entry(timer, struct task, sleep_timer));
 }
 
-void sched_prepare_sleep_current(u64 ns)
+/* The timer starts when the task is blocked already. The other way round, it could expire in
+ * between, and nobody would wake the task any more. */
+void sched_prepare_sleep_current(u64 until)
 {
     struct task *t = current_task();
-    u64 flags;
 
     if (!t)
         return;
-    flags = spinlock_irqsave(&sleep_lock[this_cpu_id()]);
-    sched_queue_sleep_locked(t, ns);
-    spinlock_unlock_irqrestore(&sleep_lock[this_cpu_id()], flags);
+    sched_prepare_block_current();
+    timer_start(&t->sleep_timer, until, 0, NULL);
 }
 
 void sched_finish_sleep_current(void)
 {
     struct task *t = current_task();
-    u64 flags;
-    u32 cpu;
 
-    if (!t)
-        return;
-    cpu = t->sleep_cpu;
-    if (cpu >= MAX_CPUS)
-        return;
-    flags = spinlock_irqsave(&sleep_lock[cpu]);
-    if (t->sleeping) {
-        list_del(&t->sleep_node);
-        list_init(&t->sleep_node);
-        t->sleeping = false;
-    }
-    spinlock_unlock_irqrestore(&sleep_lock[cpu], flags);
+    if (t)
+        timer_stop(&t->sleep_timer, NULL);
 }
 
 int sched_sleep_ns(u64 ns)
 {
-    struct task *t = current_task();
-    u64 until = sched_now_ns() + ns;
-    u64 now;
+    u64 until = ktime_deadline(ns), flags;
 
-    if (!t)
+    if (!current_task())
         return 0;
-
     /* A child that exits, among others, wakes a blocked parent without knowing
      * what it is blocked on. Go back to sleep until the time has passed. */
-    do {
-        now = sched_now_ns();
-        sched_prepare_sleep_current(until > now ? until - now : 0);
+    while (ktime_mono_ns() < until) {
+        flags = irq_save();
+        sched_prepare_sleep_current(until);
         schedule();
         sched_finish_sleep_current();
-    } while (sched_now_ns() < until);
+        irq_restore(flags);
+    }
     return 0;
 }
 
@@ -1758,9 +1644,6 @@ void sched_init(void)
     rq->nr_switches = 0;
     rq->deadline_util = 0;
     list_init(&rq->retired);
-
-    list_init(&sleep_queue[cpu]);
-    spinlock_init(&sleep_lock[cpu]);
 
     struct task *idle = idle_task_create();
     rq->idle = idle;

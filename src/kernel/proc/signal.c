@@ -283,9 +283,7 @@ static void signal_wake(struct task *t)
 {
     if (!signal_has_unblocked_action(t))
         return;
-    if (t->sleeping)
-        sched_interrupt_sleep(t);
-    else if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED)
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED)
         sched_wake(t);
 }
 

@@ -12,35 +12,60 @@
 
 KLOG_SUBSYSTEM("tick");
 
-static u64 period, next;        /* of the TSC, with the timer of the APIC */
+/* Values of the TSC, with the timer of the APIC. Without that one, `period` is 0. */
+static u64 period, next_tick;
+static u64 next_event = ~0ULL;
 
 static void tick(void *arg)
 {
     (void)arg;
     console_blink_tick(ktime_mono_ns());
     klog_tick();
-    /* The dispatcher calls sched_tick() when the interrupt is over. */
-    idt_request_reschedule();
+    /* The dispatcher does these when the interrupt is over. */
+    idt_request(IDT_RUN_TIMERS | IDT_TICK);
 }
 
-/* Each time is set from the last one and not from now, or the ticks would drift. */
-static void tick_once(void *arg)
+static void program(void)
+{
+    apic_timer_set(MIN(next_tick, next_event));
+}
+
+static void time_has_come(void *arg)
 {
     u64 now = rdtsc();
 
-    next += period;
-    if (next <= now)
-        next = now + period;    /* the machine was stopped for a while */
-    apic_timer_set(next);
-    tick(arg);
+    if (now >= next_event) {
+        next_event = ~0ULL;
+        idt_request(IDT_RUN_TIMERS);
+    }
+    if (now >= next_tick) {
+        /* Each tick is set from the last one and not from now, or they would drift. */
+        next_tick += period;
+        if (next_tick <= now)
+            next_tick = now + period;       /* the machine was stopped for a while */
+        tick(arg);
+    }
+    program();
+}
+
+void tick_set_event(u64 mono_ns)
+{
+    u64 flags;
+
+    if (!period)
+        return;
+    flags = irq_save();
+    next_event = ktime_mono_to_tsc(mono_ns);
+    program();
+    irq_restore(flags);
 }
 
 void tick_init(void)
 {
-    if (apic_timer_init(tick_once)) {
+    if (apic_timer_init(time_has_come)) {
         period = cpu_features.tsc_khz * 1000 / TICK_HZ;
-        next = rdtsc() + period;
-        apic_timer_set(next);
+        next_tick = rdtsc() + period;
+        program();
     } else if (!pit_init(tick)) {
         panic("there is no timer");
     }

@@ -107,7 +107,9 @@ void interrupt_dispatch(struct interrupt_frame *frame);
 /* Such as "#PF page fault". */
 const char *exception_name(u64 vector);
 
-/* Call sched_tick() when the outermost interrupt is over. */
-void idt_request_reschedule(void);
+/* What to do when the outermost interrupt is over, because it can switch to another task. */
+#define IDT_RUN_TIMERS 1u       /* timer_run() */
+#define IDT_TICK       2u       /* sched_tick() */
+void idt_request(u32 work);
 
 #endif /* INTERRUPT_H */

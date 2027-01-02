@@ -58,6 +58,7 @@
 #include <uapi/sysinfo.h>
 #include <uapi/signal.h>
 #include <sigqueue.h>
+#include <timer.h>
 
 #include <vmm.h>
 
@@ -392,10 +393,7 @@ struct task {
     struct fork_regs user_fork_regs;
 
     /* --- sleeping and waiting --------------------------------------------- */
-    struct list_head sleep_node;  /* on a per-CPU sleep list */
-    bool sleeping;
-    u32 sleep_cpu;                /* owner of sleep_node while sleeping */
-    u64 wake_tick;                /* tick the sleeper becomes runnable */
+    struct timer sleep_timer;     /* runs while the task sleeps with a time limit */
     struct task *waiter;          /* task blocked on this one changing state */
     struct list_head all_node;    /* on the global task list */
     struct list_head retire_node; /* waiting for post-switch final put */

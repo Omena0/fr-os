@@ -2,8 +2,8 @@
  * test_timers.c - timers and taking signals without a handler: clock_nanosleep,
  * timerfd, alarm, setitimer, timer_create, sigtimedwait and signalfd.
  *
- * Timers expire on the 10 ms tick. The tests check that they are never early, and only
- * loosely that they are not late, because the host decides when the guest runs.
+ * The tests check that timers are never early, and only loosely that they are not late,
+ * because the host decides when the guest runs.
  */
 
 #include "test_framework.h"
@@ -112,6 +112,26 @@ static int test_clock_nanosleep(void)
     ts.tv_nsec = -1;
     TEST_ASSERT_EQ(clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL), EINVAL,
                    "a bad time");
+    return TEST_PASS;
+}
+
+/* Shorter than the tick of 10 ms. The best of many shows what the kernel can do, however
+ * busy the host is. */
+static int test_short_sleeps(void)
+{
+    int64_t best = 1000 * MS;
+
+    for (int i = 0; i < 50; i++) {
+        struct timespec ts = to_timespec(MS);
+        int64_t start = now_ns(), took;
+
+        TEST_ASSERT_EQ(nanosleep(&ts, NULL), 0, "sleep");
+        took = now_ns() - start;
+        TEST_ASSERT(took >= MS, "for the whole time");
+        if (took < best)
+            best = took;
+    }
+    TEST_ASSERT(best < 4 * MS, "a sleep of 1 ms does not wait for the tick");
     return TEST_PASS;
 }
 
@@ -409,6 +429,7 @@ static int test_signalfd_child(void)
 
 static struct test_case timer_cases[] = {
     { "clock_nanosleep", test_clock_nanosleep, false },
+    { "short_sleeps", test_short_sleeps, false },
     { "timerfd_once", test_timerfd_once, false },
     { "timerfd_interval", test_timerfd_interval, false },
     { "alarm", test_alarm, false },

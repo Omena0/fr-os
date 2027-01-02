@@ -133,7 +133,7 @@ struct task *task_alloc(const char *name, struct address_space *mm)
                             TASK_KERNEL_STACK_SIZE));
 
     list_init(&t->rq_node);
-    list_init(&t->sleep_node);
+    timer_init(&t->sleep_timer, sched_sleep_expired);
     list_init(&t->sibling);
     list_init(&t->children);
     list_init(&t->all_node);

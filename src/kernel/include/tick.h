@@ -13,6 +13,10 @@
 /* Start it, after irq_init(). */
 void tick_init(void);
 
+/* Run the timers (timer.h) at this time already, and not only on the next tick. This
+ * replaces the time that was set before. With the PIT there are only ticks. */
+void tick_set_event(u64 mono_ns);
+
 /* arch/apic.c: call `fn` when the time has come that was set last. Returns false if there
  * is no such timer. The time is a value of the TSC, and can have passed already. */
 bool apic_timer_init(irq_fn fn);
