@@ -1,0 +1,24 @@
+name: Install packages
+description: apt-get install, and another try when the server stops sending
+
+inputs:
+  packages:
+    description: What to install, besides what every job needs
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: build-essential e2fsprogs python3 qemu-system-x86 ${{ inputs.packages }}
+      # Only the downloads have a time limit: dpkg must not be stopped halfway.
+      run: |
+        for try in 1 2 3; do
+          if sudo timeout -k 5 90 apt-get update &&
+             sudo timeout -k 5 180 apt-get install -y --download-only $PACKAGES; then
+            exec sudo apt-get install -y $PACKAGES
+          fi
+          echo "::warning::the packages did not arrive (try $try)"
+        done
+        exit 1

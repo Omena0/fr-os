@@ -69,9 +69,9 @@ jobs:
           fi
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential e2fsprogs qemu-system-x86 python3 xz-utils
+        uses: ./.github/actions/install
+        with:
+          packages: xz-utils
 
       - name: Build and run checks
         env:

@@ -9,6 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -16,9 +17,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential e2fsprogs fdisk python3 qemu-system-x86
+        uses: ./.github/actions/install
+        with:
+          packages: fdisk
 
       - name: Build and run checks
         env:
@@ -30,14 +31,13 @@ jobs:
   # have to emulate.
   fs-stress:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential e2fsprogs python3 qemu-system-x86
+        uses: ./.github/actions/install
 
       - name: Put ext4 under stress
         run: make -j4 fs-stress FS_STRESS_ARGS="--jobs 4 --operations 1000 --kills 2 --powers 1"
@@ -45,14 +45,13 @@ jobs:
   # Programs from elsewhere, which notice when something in the C library changes.
   ports:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential e2fsprogs python3 qemu-system-x86
+        uses: ./.github/actions/install
 
       - name: Keep the downloads
         uses: actions/cache@v4
