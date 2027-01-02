@@ -28,7 +28,7 @@ path therefore print **Fr Core**, not Fr OS. `KERNEL_VERSION_STRING` is
 ## Versions
 
 A version is a number and a letter: the number is the major version and the
-letter is the minor or patch version. `0A` is the first alpha and `1A` will be
+letter is the minor or patch version. `0A` is the first alpha and `1A` is
 the first full version. Changes are listed in [changelog.md](changelog.md), and
 [releases](https://github.com/Omena0/fr-os/releases) contain ready-made disk
 images. See [Versions and Releases](docs/src/build/releases.md).
@@ -36,11 +36,14 @@ images. See [Versions and Releases](docs/src/build/releases.md).
 ## Running your own executables
 
 1. Build the project with `make -j$(nproc)`
-2. Build your program, target either `fr-os` if supported by your language
-or with flags to disable C stdlib. Link with src/stdlib/include. You can use build/libc.a.
-3. Copy your executable to `filesystem/bin/`
-4. Update `fs.img` with `make` (this needs `e2fsprogs`; `make FS_TYPE=frfs` does not)
-5. Run the OS: `./run.sh`
+2. Compile your program with `tools/fr-cc hello.c -o host/hello`, which is gcc with the headers
+   and the C library of Fr OS
+3. Run the OS with `./run.sh`, and in it `/host/hello`. The directory `host/` is shared, so a new
+   build of the program needs no reboot
+
+To have it in the system, copy it to `filesystem/bin/` and run `make`, which packs the root
+filesystem again (this needs `e2fsprogs`; `make FS_TYPE=frfs` does not). `tools/port.py` builds
+larger programs, such as bash; see [Ports](docs/src/userspace/ports.md).
 
 ### Frscript
 

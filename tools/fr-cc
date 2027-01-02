@@ -10,7 +10,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
 gcc=${FR_GCC:-gcc}
 library=${FR_LIBC:-$root/build/libc.a}
 
-# What the program sees is not Linux. Only SSE is saved when the kernel changes tasks.
+# What the program sees is not Linux. Not every processor has AVX.
 compile="-m64 -nostdinc -isystem $($gcc -m64 -print-file-name=include)
     -isystem $root/src/libc/include -isystem $root/src/include
     -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__fros__=1
