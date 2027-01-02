@@ -49,7 +49,6 @@ struct sig_process {
     bool child_subreaper;       /* takes the orphans among its descendants */
 
     struct cred cred;           /* only with the functions in cred.h */
-    u32 umask;                  /* permissions that new files do not get */
     struct limits limits;       /* see limits.h */
 
     /* See usage.h. */

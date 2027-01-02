@@ -1,6 +1,7 @@
 /*
  * fork.c - new processes and threads, for fork(2), clone(2), clone3(2) and thread_create.
  */
+#include <fs_context.h>
 #include <limits.h>
 #include <pidfd.h>
 #include <process.h>
@@ -137,6 +138,7 @@ static long child_prepare(struct task *child, struct task *me, const struct clon
         return -ENOMEM;
 
     task_inherit(child, me);
+    fs_context_inherit(child, me, (flags & CLONE_FS) != 0);
     child->tgid = (flags & CLONE_THREAD) ? me->tgid : child->pid;
     child->ppid = (flags & CLONE_THREAD) ? me->ppid : me->tgid;
     child->parent = me;

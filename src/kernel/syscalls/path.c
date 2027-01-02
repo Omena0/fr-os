@@ -1,6 +1,7 @@
 /*
  * path.c - files by name, and their metadata.
  */
+#include <fs_context.h>
 #include <types.h>
 #include <cred.h>
 #include <kstring.h>
@@ -75,7 +76,7 @@ static long lookup_at(int dirfd, u64 user, bool follow, struct vfs_path *out)
 /* The permissions of a new file, without those that the process never gives. */
 static u32 new_mode(u32 mode)
 {
-    return mode & 07777 & ~__atomic_load_n(&caller()->process->umask, __ATOMIC_RELAXED);
+    return mode & 07777 & ~__atomic_load_n(&caller()->fs->umask, __ATOMIC_RELAXED);
 }
 
 /* ----------------------------------------------------------------- opening -- */

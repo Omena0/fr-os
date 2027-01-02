@@ -4,6 +4,7 @@
  * The task can end at any time, and then its memory and its descriptors are gone. What
  * belongs to it is taken with a reference, or looked at under task_all_lock.
  */
+#include <fs_context.h>
 #include <devfs.h>
 #include <kprintf.h>
 #include <kstring.h>
@@ -402,7 +403,7 @@ static int cwd_follow(const struct proc_node *node, struct vfs_path *out)
 
     if (!t)
         return -ENOENT;
-    *out = vfs_path_get(&t->cwd);
+    *out = t->fs ? vfs_path_get(&t->fs->cwd) : (struct vfs_path){ 0 };
     task_put(t);
     return out->dentry ? 0 : vfs_lookup(NULL, "/", true, out);
 }

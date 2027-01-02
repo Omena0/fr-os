@@ -134,7 +134,6 @@ void signal_inherit(struct task *child, struct task *parent, bool share_actions,
         process_put(own);
     } else {
         cred_read(parent, &child->process->cred);
-        child->process->umask = parent->process->umask;
         limits_copy(&child->process->limits, &parent->process->limits);
     }
 }

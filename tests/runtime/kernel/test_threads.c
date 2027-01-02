@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <threads.h>
@@ -755,6 +756,38 @@ static int test_signals_and_names(void)
     return TEST_PASS;
 }
 
+static void *go_to_tmp(void *argument)
+{
+    (void)argument;
+    umask(027);
+    return (void *)(long)chdir("/tmp");
+}
+
+static int test_directory(void)
+{
+    char before[256], now[256];
+    mode_t mask = umask(022);
+    pthread_t thread;
+    void *result;
+    int status;
+    pid_t pid;
+
+    TEST_ASSERT(getcwd(before, sizeof(before)) != NULL, "getcwd");
+    pthread_create(&thread, NULL, go_to_tmp, NULL);
+    pthread_join(thread, &result);
+    EQ((long)result, 0, "chdir in a thread");
+    TEST_ASSERT(getcwd(now, sizeof(now)) && !strcmp(now, "/tmp"), "is for all of them");
+    EQ(umask(mask), 027, "and umask too");
+
+    pid = fork();
+    if (pid == 0)
+        _exit(chdir("/") != 0);
+    EQ(waitpid(pid, &status, 0), pid, "wait");
+    TEST_ASSERT(getcwd(now, sizeof(now)) && !strcmp(now, "/tmp"), "a child has its own");
+    EQ(chdir(before), 0, "back");
+    return TEST_PASS;
+}
+
 static volatile sig_atomic_t kills;
 
 static void on_alarm(int sig)
@@ -971,6 +1004,7 @@ static struct test_case cases[] = {
     { "semaphore", test_semaphore, false },
     { "once_and_keys", test_once_and_keys, false },
     { "signals_and_names", test_signals_and_names, false },
+    { "directory", test_directory, false },
     { "kill_in_handler", test_kill_in_handler, false },
     { "fork", test_fork, false },
     { "heap", test_heap, false },

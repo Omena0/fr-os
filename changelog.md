@@ -20,6 +20,7 @@
 - `clone` takes the signal for the end of the child, `CLONE_VFORK` and `CLONE_PIDFD`. As in Linux, a child without `SIGCHLD` needs `__WALL` to be waited for. `vfork` no longer copies the page tables.
 - The libc has `syscall`.
 - Reading or writing something that cannot be, such as an epoll instance, fails with `EINVAL` and not `EBADF`.
+- Fixed: `chdir` in a thread changed the directory only for that thread.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A

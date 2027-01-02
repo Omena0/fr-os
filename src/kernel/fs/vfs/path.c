@@ -1,6 +1,7 @@
 /*
  * path.c - from a path to a dentry and back, and working directories.
  */
+#include <fs_context.h>
 #include <kstring.h>
 #include <process.h>
 #include <sched.h>
@@ -54,8 +55,8 @@ static struct vfs_path path_start(const struct vfs_path *base, const char *path)
 
     if (*path != '/' && base && base->dentry)
         return vfs_path_get(base);
-    if (*path != '/' && t && t->cwd.dentry)
-        return vfs_path_get(&t->cwd);
+    if (*path != '/' && t && t->fs && t->fs->cwd.dentry)
+        return vfs_path_get(&t->fs->cwd);
     return path_root();
 }
 
@@ -283,9 +284,9 @@ int vfs_set_cwd(const struct vfs_path *path)
         return -ENOTDIR;
     if (vfs_permission(path->dentry->d_inode, X_OK) < 0)
         return -EACCES;
-    vfs_lock();                 /* procfs may be looking at it */
-    old = t->cwd;
-    t->cwd = vfs_path_get(path);
+    vfs_lock();
+    old = t->fs->cwd;
+    t->fs->cwd = vfs_path_get(path);
     vfs_path_put(&old);
     vfs_unlock();
     return 0;

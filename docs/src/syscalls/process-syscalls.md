@@ -43,6 +43,7 @@ The full syscall number assignment is in `src/include/uapi/syscall.h`. Numbers a
 |---|---|
 | `CLONE_VM` | The same memory |
 | `CLONE_FILES` | The same table of descriptors |
+| `CLONE_FS` | The same working directory and umask |
 | `CLONE_SIGHAND` | The same signal handlers. Needs `CLONE_VM` |
 | `CLONE_THREAD` | A thread of the same process. Needs both |
 | `CLONE_SETTLS` | Set the thread pointer (`FS`) |

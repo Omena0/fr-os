@@ -12,6 +12,7 @@
  */
 #include <export.h>
 #include <fpu.h>
+#include <fs_context.h>
 #include <stdbool.h>
 #include <io.h>
 #include <types.h>
@@ -88,6 +89,11 @@ struct task *task_alloc(const char *name, struct address_space *mm)
     if (!t)
         return NULL;
     if (signal_alloc(t) < 0) {
+        kfree(t, sizeof(*t));
+        return NULL;
+    }
+    if (fs_context_alloc(t) < 0) {
+        signal_free(t);
         kfree(t, sizeof(*t));
         return NULL;
     }
@@ -204,7 +210,6 @@ void task_inherit(struct task *child, struct task *parent)
     child->mlfq_level = parent->mlfq_level;
     child->exec_budget = parent->exec_budget;
     child->io_boost = 1;
-    child->cwd = vfs_path_get(&parent->cwd);
 }
 
 /*
@@ -436,7 +441,7 @@ static void release_resources(struct task *t)
 
     tty_screen_release();
     fd_table_put(fd_table_swap(t, NULL));
-    vfs_path_put(&t->cwd);
+    fs_context_release(t);
 
     /* The processor must not use the tables of the process any more. */
     mm = task_swap_mm(t, NULL);
@@ -450,7 +455,7 @@ static void task_free(struct task *t)
     /* One that never ran still has these. */
     fd_table_put(t->fdtable);
     mm_put(t->mm);
-    vfs_path_put(&t->cwd);
+    fs_context_release(t);
 
     fpu_free(t->fpu_state);
     if (t->kernel_stack)

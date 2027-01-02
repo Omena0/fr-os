@@ -260,9 +260,7 @@ struct task {
     u32 pgid;
     u32 sid;
     char comm[TASK_COMM_LEN];
-    /* Working directory, or no path for the root. fork and clone inherit it, and
-     * execve keeps it. No lock: only the task itself uses it. */
-    struct vfs_path cwd;
+    struct fs_context *fs;      /* NULL after the end; execve keeps it (fs_context.h) */
 
     /* --- lifecycle ------------------------------------------------------ */
     task_state_t state;

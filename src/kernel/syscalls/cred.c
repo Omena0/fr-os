@@ -1,6 +1,7 @@
 /*
  * cred.c - users, groups, and the permissions of new files.
  */
+#include <fs_context.h>
 #include <types.h>
 #include <cred.h>
 #include <kstring.h>
@@ -194,6 +195,6 @@ long sc_setgroups(struct syscall_regs *r)
 
 long sc_umask(struct syscall_regs *r)
 {
-    return (long)__atomic_exchange_n(&caller()->process->umask, (u32)arg0(r) & 0777,
+    return (long)__atomic_exchange_n(&caller()->fs->umask, (u32)arg0(r) & 0777,
                                      __ATOMIC_RELAXED);
 }
