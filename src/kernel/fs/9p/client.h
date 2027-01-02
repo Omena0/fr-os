@@ -97,6 +97,7 @@ ssize_t p9_readlink(struct p9_client *c, u32 fid, char *buf, size_t len);
 bool p9_next_dirent(const void *buf, size_t len, size_t *at, struct p9_dirent *out);
 
 int p9_mkdir(struct p9_client *c, u32 dir, const char *name, u32 mode);
+int p9_mknod(struct p9_client *c, u32 dir, const char *name, u32 mode, u32 rdev);
 int p9_symlink(struct p9_client *c, u32 dir, const char *name, const char *target);
 int p9_link(struct p9_client *c, u32 dir, const char *name, u32 fid);
 int p9_rename(struct p9_client *c, u32 odir, const char *oname, u32 ndir,

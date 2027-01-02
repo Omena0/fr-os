@@ -117,3 +117,7 @@ printf abc | sha256sum; printf '' | sha256sum; seq 100000 >f; sha256sum f; sha25
 chown 2>/dev/null; echo $?; touch f; chmod u+x,go= f; stat -c %a f; chmod -R a+rX . ; stat -c %a f; chmod 9 f 2>/dev/null; echo $?; chmod g=u,o-r f; stat -c %a f; chmod -x f; stat -c %a f; mkdir d; chmod 2755 d; stat -c %a d; chmod 755 d; stat -c %a d; chmod +t d; stat -c %A d
 
 printf 'a\nb' >f; sed 'w g' f >/dev/null; cat g; echo; sed '$a end' f; echo; sed -n '$p;$=' f; sed i\\x f; echo; sed G f; sed '$!d' f f; echo; sed -i s/b/c/ f; cat f
+
+umask 022; mkfifo p q; ls -l p | cut -c1-10; ls -F; echo hi >p & cat p; mkfifo p; echo $?; mkfifo -m 600 r; ls -l r | cut -c1-10; mkdir d; mv q d; cp -r d e; ls -l e | grep -c ^p; find . -type p | sort; [ -p p ]; echo $?; mknod n p; ls -F n; mknod n x; echo $?; mknod n p 1 2; echo $?; rm p; ls
+
+mkfifo a b; (cat a; echo end) >out & (sort <b >a) & printf '3\n1\n2\n' >b; wait; cat out; echo x | cat /dev/stdin; echo y | cat - /dev/fd/0; echo z >/dev/stdout | cat; seq 3 | head -n 1 /dev/stdin

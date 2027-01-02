@@ -49,6 +49,7 @@
 #define SYSCALL_DOMAIN_IPC        128u    /* 128 - 159 */
 #define SYSCALL_DOMAIN_SOCKET     160u    /* 160 - 199 */
 #define SYSCALL_DOMAIN_SCHED      200u    /* 200 - 231 */
+#define SYSCALL_DOMAIN_FILE_MORE  232u    /* 232 - 255 */
 #define SYSCALL_DOMAIN_SECURITY   256u    /* 256 - 287 */
 
 /* Process management. */
@@ -334,6 +335,9 @@ struct iovec {
 #define SYS_mouse_info      207u
 #define SYS_kbd_typematic   208u
 #define SYS_kbd_state       209u
+
+/* More about files: 64 - 127 are all in use. */
+#define SYS_mknodat     232u
 
 /* Security, and settings of a process. */
 #define SYS_prctl       256u

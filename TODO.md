@@ -130,16 +130,8 @@ Needed for bigger software, but a lot works without it.
     - [ ] `socketpair`, and local sockets
     - [ ] `sendmmsg`, `recvmmsg`
 
-- [ ] **Named pipes and device nodes**
-  - [ ] `mknod`, `mkfifo`
-  - [ ] Opening a pipe by name
-    - [ ] ramfs
-    - [ ] ext4
-    - [ ] 9P
-  - [ ] `cp -r` of special files
-
 - [ ] **Other IPC** ([docs](docs/src/syscalls/ipc-syscalls.md))
-  - [x] Pipes, futexes, `eventfd`, `signalfd`, `timerfd`, `epoll`
+  - [x] Pipes, also with a name, futexes, `eventfd`, `signalfd`, `timerfd`, `epoll`
   - [ ] `inotify`
   - [ ] System V
     - [ ] Message queues

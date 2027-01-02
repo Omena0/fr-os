@@ -7,6 +7,7 @@
 #include <klog.h>
 #include <kstring.h>
 #include <ktime.h>
+#include <uapi/device.h>
 #include <uapi/errno.h>
 #include <vmm.h>
 #include <uapi/mount.h>
@@ -22,6 +23,7 @@ enum p9_type {
     TLOPEN       = 12,
     TLCREATE     = 14,
     TSYMLINK     = 16,
+    TMKNOD       = 18,
     TREADLINK    = 22,
     TGETATTR     = 24,
     TSETATTR     = 26,
@@ -455,6 +457,18 @@ int p9_mkdir(struct p9_client *c, u32 dir, const char *name, u32 mode)
     put32(c, dir);
     put_string(c, name);
     put32(c, mode);
+    put32(c, 0);                        /* the group */
+    return call(c);
+}
+
+int p9_mknod(struct p9_client *c, u32 dir, const char *name, u32 mode, u32 rdev)
+{
+    begin(c, TMKNOD);
+    put32(c, dir);
+    put_string(c, name);
+    put32(c, mode);
+    put32(c, DEV_MAJOR(rdev));
+    put32(c, DEV_MINOR(rdev));
     put32(c, 0);                        /* the group */
     return call(c);
 }

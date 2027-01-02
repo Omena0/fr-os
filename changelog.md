@@ -79,6 +79,8 @@
 - Added `/proc/loadavg`, and the load in `uptime` and `sysinfo`, which also has the number of processes.
 - Columns are right in the shell, `ls` and others when there are wide characters, such as those of East Asia.
 - Fixed programs that went wrong after a signal had interrupted them: a handler changed `rcx`, `r11` and the floating-point registers of what it had interrupted.
+- Added pipes with a name (`mkfifo`) and device nodes (`mknod`), on ext4, in memory and in `/host`, and programs for both. `cp -r` copies them.
+- Added `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. A pipe can be opened through them.
 
 ## 0D
 

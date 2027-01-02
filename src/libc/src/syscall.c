@@ -215,6 +215,11 @@ int sys_mkdir(const char *path, unsigned int mode)
     return (int)check0(__syscall2(SYS_mkdir, (long)path, mode));
 }
 
+int sys_mknodat(int dirfd, const char *path, unsigned int mode, unsigned int dev)
+{
+    return (int)check0(__syscall4(SYS_mknodat, dirfd, (long)path, mode, dev));
+}
+
 int sys_mkdirat(int dirfd, const char *path, unsigned int mode)
 {
     return (int)check0(__syscall3(SYS_mkdirat, dirfd, (long)path, mode));

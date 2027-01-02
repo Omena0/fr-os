@@ -135,6 +135,7 @@ long sc_fchdir(struct syscall_regs *r);
 long sc_getcwd(struct syscall_regs *r);
 long sc_mkdir(struct syscall_regs *r);
 long sc_mkdirat(struct syscall_regs *r);
+long sc_mknodat(struct syscall_regs *r);
 long sc_rmdir(struct syscall_regs *r);
 long sc_unlink(struct syscall_regs *r);
 long sc_unlinkat(struct syscall_regs *r);

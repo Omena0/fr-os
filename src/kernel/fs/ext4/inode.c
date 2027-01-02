@@ -225,10 +225,20 @@ static void inode_load(struct vfs_inode *in, const struct ext4_disk_inode *raw)
     case VFS_IFLNK:
         break;
     default:
-        /* A device has its number here, in one of two formats. Nothing can open it. */
         in->rdev = raw->block[0] ? raw->block[0] : raw->block[1];
-        in->i_fops = NULL;
     }
+}
+
+/* A device has its number in place of where the data is: in the first word if 16 bits are
+ * enough, and otherwise in the second. */
+void ext4_set_rdev(struct vfs_inode *in, u32 rdev)
+{
+    struct ext4_inode *ei = ext4_i(in);
+
+    ei->flags &= ~EXT4_FL_EXTENTS;
+    memset(ei->block, 0, sizeof(ei->block));
+    ei->block[rdev >> 16 ? 1 : 0] = rdev;
+    in->rdev = rdev;
 }
 
 int ext4_iget(struct vfs_super *sb, u32 ino, struct vfs_inode **out)

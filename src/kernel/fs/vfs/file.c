@@ -1,8 +1,10 @@
 /*
  * file.c - open files.
  */
+#include <devfs.h>
 #include <export.h>
 #include <kstring.h>
+#include <pipe.h>
 #include <process.h>
 #include <uapi/errno.h>
 #include "internal.h"
@@ -20,7 +22,14 @@ static void count_writer(const struct vfs_path *path, int change)
     vfs_unlock();
 }
 
-/* Open a device, which gives a file of its own. */
+static bool is_device(const struct vfs_inode *in)
+{
+    u32 type = in->mode & VFS_IFMT;
+
+    return type == VFS_IFCHR || type == VFS_IFBLK;
+}
+
+/* Open a device, which gives a file of its own. Outside of /dev, it is only a number. */
 static int open_device(const struct vfs_path *path, u32 flags, struct file **out)
 {
     struct vfs_inode *in = path->dentry->d_inode;
@@ -29,7 +38,8 @@ static int open_device(const struct vfs_path *path, u32 flags, struct file **out
     if (path->mnt->mnt_flags & MS_NODEV)
         return -EACCES;
     vfs_lock();
-    rc = in->i_ops->open(in, flags, out);
+    rc = in->i_ops->open ? in->i_ops->open(in, flags, out)
+                         : devfs_open_number(in->rdev, in->mode, flags, out);
     vfs_unlock();
     return rc;
 }
@@ -41,9 +51,11 @@ int vfs_open_path(const struct vfs_path *path, u32 flags, struct file **out)
     struct file *f;
     int rc = 0;
 
-    if (in->i_ops->open)
+    if (in->i_ops->open || is_device(in))
         return open_device(path, flags, out);
-    if (!in->i_fops)
+    if ((in->mode & VFS_IFMT) == VFS_IFIFO)
+        return pipe_open(path, flags, out);
+    if (!in->i_fops || (in->mode & VFS_IFMT) == VFS_IFSOCK)
         return -ENXIO;
     vfs_lock();
     if (is_writable(flags))

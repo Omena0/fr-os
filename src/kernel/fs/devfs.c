@@ -94,6 +94,19 @@ static const struct inode_ops devfs_dir_ops = {
     .iput = devfs_iput,
 };
 
+static ssize_t devfs_readlink(struct vfs_inode *in, char *buf, size_t cap)
+{
+    if (cap < in->size + 1)
+        return -ENAMETOOLONG;
+    memcpy(buf, node_of(in)->data, in->size + 1);
+    return (ssize_t)in->size;
+}
+
+static const struct inode_ops devfs_link_ops = {
+    .readlink = devfs_readlink,
+    .iput = devfs_iput,
+};
+
 static const struct inode_ops devfs_device_ops = {
     .open = devfs_open,
     .iput = devfs_iput,
@@ -163,6 +176,20 @@ struct devfs_node *devfs_add_block(const char *name, u32 perm, u32 rdev,
     return device_add(NULL, name, VFS_IFBLK | perm, rdev, open, data);
 }
 
+struct devfs_node *devfs_link(const char *name, const char *target)
+{
+    struct devfs_node *node;
+
+    vfs_lock();
+    node = node_create(devfs_root, name, VFS_IFLNK | 0777, &devfs_link_ops);
+    if (node) {
+        node->data = (void *)target;
+        node->inode->size = strlen(target);
+    }
+    vfs_unlock();
+    return node;
+}
+
 void devfs_remove(struct devfs_node *node)
 {
     if (!node)
@@ -185,22 +212,38 @@ static struct devfs_node *find_device(struct devfs_node *dir, u32 rdev, u32 mode
     return NULL;
 }
 
+/* The device with this number, and in *dir the directory that it is in. */
+static struct devfs_node *find_anywhere(u32 rdev, u32 mode, struct devfs_node **dir)
+{
+    struct devfs_node *node = find_device(devfs_root, rdev, mode), *sub;
+
+    *dir = devfs_root;
+    if (node)
+        return node;
+    list_for_each_entry(sub, &devfs_root->children, sibling) {
+        *dir = sub;
+        node = find_device(sub, rdev, mode);
+        if (node)
+            return node;
+    }
+    return NULL;
+}
+
 bool devfs_path_of(u32 rdev, u32 mode, char *buf, size_t size)
 {
-    struct devfs_node *node = find_device(devfs_root, rdev, mode), *dir;
+    struct devfs_node *dir, *node = find_anywhere(rdev, mode, &dir);
 
-    if (node) {
-        strlcpy(buf, node->name, size);
-        return true;
-    }
-    list_for_each_entry(dir, &devfs_root->children, sibling) {
-        node = find_device(dir, rdev, mode);
-        if (node) {
-            ksnprintf(buf, size, "%s/%s", dir->name, node->name);
-            return true;
-        }
-    }
-    return false;
+    if (!node)
+        return false;
+    ksnprintf(buf, size, "%s%s%s", dir->name, dir == devfs_root ? "" : "/", node->name);
+    return true;
+}
+
+int devfs_open_number(u32 rdev, u32 mode, u32 flags, struct file **out)
+{
+    struct devfs_node *dir, *node = find_anywhere(rdev, mode, &dir);
+
+    return node ? node->open(node->data, flags, out) : -ENXIO;
 }
 
 /* ------------------------------------------------------------- mounting ------ */
@@ -229,6 +272,11 @@ static int devfs_init(void)
         panic("devfs: no memory for the root");
     devfs_super.s_root_inode = devfs_root->inode;
     devfs_super.s_mounts = 1;           /* it stays when nobody has it mounted */
+    /* What a program has open, for one that only takes the name of a file. */
+    devfs_link("fd", "/proc/self/fd");
+    devfs_link("stdin", "/proc/self/fd/0");
+    devfs_link("stdout", "/proc/self/fd/1");
+    devfs_link("stderr", "/proc/self/fd/2");
     return vfs_register_type(&devfs_type);
 }
 

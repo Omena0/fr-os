@@ -351,7 +351,7 @@ static int test_proc_symbols(void)
     }
     usleep(30000);
     snprintf(path, sizeof(path), "/proc/%d/stack", pid);
-    TEST_ASSERT(slurp(path) > 0 && has("[<0>] ") && has("pipe_read_op+0x") &&
+    TEST_ASSERT(slurp(path) > 0 && has("[<0>] ") && has("pipe_read+0x") &&
                 has("syscall_dispatch+0x"), "a process that reads a pipe");
     close(fds[0]);
     close(fds[1]);

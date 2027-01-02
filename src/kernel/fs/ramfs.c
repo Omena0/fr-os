@@ -226,10 +226,24 @@ static int ramfs_create(struct vfs_inode *dir, const char *name, u32 mode,
 
 static int ramfs_create_unnamed(struct vfs_inode *dir, u32 mode, struct vfs_inode **out)
 {
-    *out = inode_create(dir->i_sb, VFS_IFREG, NULL);
+    if (!(mode & VFS_IFMT))
+        mode |= VFS_IFREG;
+    *out = inode_create(dir->i_sb, mode, NULL);
     if (!*out)
         return -ENOMEM;
-    vfs_inode_init_owner(*out, dir, VFS_IFREG | (mode & 07777));
+    vfs_inode_init_owner(*out, dir, mode);
+    return 0;
+}
+
+static int ramfs_mknod(struct vfs_inode *dir, const char *name, u32 mode, u32 rdev)
+{
+    struct vfs_inode *in;
+    int rc = make(dir, name, mode, NULL, 0, &in);
+
+    if (rc < 0)
+        return rc;
+    in->rdev = rdev;
+    vfs_inode_put(in);
     return 0;
 }
 
@@ -452,6 +466,7 @@ static const struct inode_ops ramfs_inode_ops = {
     .create    = ramfs_create,
     .create_unnamed = ramfs_create_unnamed,
     .mkdir     = ramfs_mkdir,
+    .mknod     = ramfs_mknod,
     .rmdir     = ramfs_rmdir,
     .unlink    = ramfs_unlink,
     .rename    = ramfs_rename,

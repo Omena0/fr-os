@@ -411,14 +411,14 @@ static void fd_link(struct textbuf *out, const struct proc_node *node)
 
     if (!f)
         return;
-    if (vfs_file_is_fs(f)) {
+    if (f->ops->stat)
+        f->ops->stat(f, &st);
+    if ((st.mode & VFS_IFMT) == VFS_IFIFO && !st.nlink) {
+        text_printf(out, "pipe:[%llu]", (unsigned long long)st.ino);
+    } else if (vfs_file_is_fs(f)) {
         add_path(out, &f->path);
     } else {
-        if (f->ops->stat)
-            f->ops->stat(f, &st);
-        if ((st.mode & VFS_IFMT) == VFS_IFIFO)
-            text_printf(out, "pipe:[%llu]", (unsigned long long)st.ino);
-        else if (st.rdev && devfs_path_of(st.rdev, st.mode, name, sizeof(name)))
+        if (st.rdev && devfs_path_of(st.rdev, st.mode, name, sizeof(name)))
             text_printf(out, "/dev/%s", name);
         else
             text_printf(out, "anon_inode:[%s]", f->ops->name ? f->ops->name : "unknown");

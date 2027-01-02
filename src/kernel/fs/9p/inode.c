@@ -139,9 +139,7 @@ int v9fs_iget(struct vfs_super *sb, u32 fid, const struct p9_qid *qid,
     attributes_take(in, &attr);
     in->ino = v9fs_ino(qid->path);
     vfs_inode_hash(in, qid->path);
-    /* A device or a pipe of the other system is not one here. */
-    if ((in->mode & VFS_IFMT) == VFS_IFREG || (in->mode & VFS_IFMT) == VFS_IFDIR)
-        in->i_fops = &vfs_file_ops;
+    in->i_fops = &vfs_file_ops;
     *out = in;
     return 0;
 
@@ -200,6 +198,11 @@ static int v9fs_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
     return p9_mkdir(v9fs_client(dir), v9fs_node(dir)->fid, name, mode & 07777);
 }
 
+static int v9fs_mknod(struct vfs_inode *dir, const char *name, u32 mode, u32 rdev)
+{
+    return p9_mknod(v9fs_client(dir), v9fs_node(dir)->fid, name, mode, rdev);
+}
+
 static int v9fs_rmdir(struct vfs_inode *dir, const char *name)
 {
     return p9_unlink(v9fs_client(dir), v9fs_node(dir)->fid, name, true);
@@ -238,6 +241,7 @@ static const struct inode_ops v9fs_inode_ops = {
     .lookup   = v9fs_lookup,
     .create   = v9fs_create,
     .mkdir    = v9fs_mkdir,
+    .mknod    = v9fs_mknod,
     .rmdir    = v9fs_rmdir,
     .unlink   = v9fs_unlink,
     .rename   = v9fs_rename,

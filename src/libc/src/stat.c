@@ -20,6 +20,7 @@ extern int sys_fstatat(int dirfd, const char *path, struct kstat *st,
 extern int sys_fstat(int fd, struct kstat *st);
 extern int sys_mkdir(const char *path, unsigned int mode);
 extern int sys_mkdirat(int dirfd, const char *path, unsigned int mode);
+extern int sys_mknodat(int dirfd, const char *path, unsigned int mode, unsigned int dev);
 extern int sys_chmod(const char *path, unsigned int mode);
 extern int sys_fchmod(int fd, unsigned int mode);
 extern int sys_chown(const char *path, int uid, int gid);
@@ -93,6 +94,26 @@ int mkdir(const char *path, mode_t mode)
 int mkdirat(int dirfd, const char *path, mode_t mode)
 {
     return sys_mkdirat(dirfd, path, mode);
+}
+
+int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
+{
+    return sys_mknodat(dirfd, path, mode, dev);
+}
+
+int mknod(const char *path, mode_t mode, dev_t dev)
+{
+    return mknodat(AT_FDCWD, path, mode, dev);
+}
+
+int mkfifoat(int dirfd, const char *path, mode_t mode)
+{
+    return mknodat(dirfd, path, (mode & 07777) | S_IFIFO, 0);
+}
+
+int mkfifo(const char *path, mode_t mode)
+{
+    return mkfifoat(AT_FDCWD, path, mode);
 }
 
 int chmod(const char *path, mode_t mode)

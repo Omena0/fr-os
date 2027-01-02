@@ -43,7 +43,7 @@ The project has six named parts; the names are macros in `src/include/version.h`
 - `src/kernel/` - `arch/` (asm entry, IDT, GDT), `syscalls/` (the dispatch table
   and the handlers, one file for each subject), `proc/` (process, fd, signals),
   `sched/` (scheduler, tasks, wait queues), `time/` (clocks, timers), `mm/` (pmm, vmm, kmalloc, address spaces, page faults),
-  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `input/` (what keys and mice mean), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`), `drivers/` (`pci/`, `video/` (displays),
+  `tty/` (terminals, line discipline, sessions), `console/` (screen output), `input/` (what keys and mice mean), `fs/` (VFS and page cache, block cache for metadata, `ext4/`, `9p/`, FrFS, ramfs, devfs, `proc/`, pipes), `drivers/` (`pci/`, `video/` (displays),
   `virtio/`, `block/`, `sound/`, `usb/` and single files), `module/` (the loader of `.ko` files), `core/` (klog, panic, kprintf), `include/` (kernel headers),
   `link.ld` (image layout and budget).
 - `filesystem/` is the root filesystem source tree, packed into an ext4 volume by
@@ -249,7 +249,7 @@ List of rules explicitly specified by the user:
 
 **Syscall ABI** (`src/include/uapi/syscall.h`). Numbers are grouped by domain and
 never reused: process 0-31, memory 32-63, file 64-127, IPC 128-159, socket
-160-199, scheduling 200-231, security 256-287. `SYSCALL_MAX` is 288. An unknown
+160-199, scheduling 200-231, more about files 232-255, security 256-287. `SYSCALL_MAX` is 288. An unknown
 or unimplemented number returns `-ENOSYS` and logs a WARN with the caller's pid.
 
 To add a syscall:

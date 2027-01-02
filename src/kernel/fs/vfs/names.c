@@ -136,6 +136,24 @@ int vfs_create(const struct vfs_path *base, const char *path, u32 mode,
     return rc;
 }
 
+int vfs_mknod(const struct vfs_path *base, const char *path, u32 mode, u32 rdev)
+{
+    char name[VFS_NAME_MAX + 1];
+    struct vfs_path parent;
+    int rc;
+
+    vfs_lock();
+    rc = prepare_new(base, path, &parent, name);
+    if (rc == 0) {
+        struct vfs_inode *dir = parent.dentry->d_inode;
+
+        rc = dir->i_ops->mknod ? dir->i_ops->mknod(dir, name, mode, rdev) : -EPERM;
+        vfs_path_put(&parent);
+    }
+    vfs_unlock();
+    return rc;
+}
+
 int vfs_symlink(const char *target, const struct vfs_path *base, const char *path)
 {
     char name[VFS_NAME_MAX + 1];

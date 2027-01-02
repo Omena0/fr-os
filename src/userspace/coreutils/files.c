@@ -225,16 +225,15 @@ bool cu_copy(struct copy *copy, const char *from, const char *to, int level)
         if (S_ISREG(st.st_mode) || (!copy->recursive && !S_ISLNK(st.st_mode))) {
             ok = copy_data(copy, from, to, &st);
         } else {
-            if (!S_ISLNK(st.st_mode)) {
-                fprintf(stderr, "%s: %s: is a device or a pipe, and not copied\n",
-                        copy->program, from);
-                return false;
-            }
             if (exists && unlink(to) < 0)
                 return failed(copy, to);
-            target = cu_read_link(from);
-            ok = target && symlink(target, to) == 0;
-            free(target);
+            if (S_ISLNK(st.st_mode)) {
+                target = cu_read_link(from);
+                ok = target && symlink(target, to) == 0;
+                free(target);
+            } else {
+                ok = mknod(to, st.st_mode & (S_IFMT | 0777), st.st_rdev) == 0;
+            }
             if (!ok)
                 failed(copy, to);
         }

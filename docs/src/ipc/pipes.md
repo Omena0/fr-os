@@ -8,24 +8,28 @@ Pipes provide a unidirectional byte stream between two processes. They are the s
 
 | Type | Creation | Filesystem presence |
 |---|---|---|
-| Anonymous pipe | `pipe(fds)` syscall | None — only between related processes (parent/child after `fork`) |
+| Anonymous pipe | `pipe(fds)` syscall | None — between related processes, or through `/proc/<pid>/fd` |
 | Named pipe (FIFO) | `mkfifo(path, mode)` + `open()` | Entry in filesystem; any process can open by path |
+
+Inside the kernel there is one type. Every pipe belongs to an inode of type `S_IFIFO`, and `pipe()` makes one without a name in a filesystem in memory that is not mounted. The code is in `src/kernel/fs/pipe.c`.
 
 ## Ring Buffer Implementation
 
-Each pipe has a kernel-allocated ring buffer:
+A pipe exists from the first `open` of its inode to the last `close`, and `i_pipe` of the inode points to it:
 
 ```c
+struct pipe_side {
+    u32 open;                   /* files that are open for it */
+    u32 opened;                 /* how many there have been, which only grows */
+    struct wait_queue changed;  /* there may be something to do for this side */
+};
+
 struct pipe {
     spinlock_t lock;
     u8 *buf;                    /* a ring of PIPE_CAPACITY (64 KiB) bytes */
     u32 head;                   /* the next byte to read */
     u32 count;
-    bool read_closed;
-    bool write_closed;
-    refcount_t refs;            /* one for each end */
-    struct wait_queue readable; /* there is more to read, or no writer */
-    struct wait_queue writable; /* there is more room, or no reader */
+    struct pipe_side readers, writers;
 };
 ```
 
@@ -36,8 +40,8 @@ struct pipe {
 1. Acquire pipe lock.
 2. If there is no reader: fail with `EPIPE` and raise `SIGPIPE`, even when there is space.
 3. Take the data in pieces of at most `PIPE_BUF` bytes. If the next piece fits: copy it whole into the ring buffer after the last byte. Increment `count`. Release lock.
-4. If it does not fit: release lock. Block on `writable` until there is space for all of it. With `O_NONBLOCK`, return `EAGAIN`, or the bytes written so far.
-5. Wake any sleeping readers (`readable`).
+4. If it does not fit: release lock. Block on `writers.changed` until there is space for all of it. With `O_NONBLOCK`, return `EAGAIN`, or the bytes written so far.
+5. Wake any sleeping readers (`readers.changed`).
 6. Return bytes written.
 
 `poll` reports `POLLOUT` when `PIPE_BUF` bytes fit.
@@ -52,14 +56,14 @@ struct pipe {
 2. If `count > 0`: copy `min(len, count)` bytes from `head`. Advance `head`. Decrement `count`. Release lock.
 3. If pipe is empty:
    - If no writers (write end closed): return 0 (EOF).
-   - Else: release lock. Block on `readable`.
-4. Wake any sleeping writers (`writable`).
+   - Else: release lock. Block on `readers.changed`.
+4. Wake any sleeping writers (`writers.changed`).
 5. Return bytes read.
 
 ## End-of-File and SIGPIPE
 
-- **EOF on read**: When all write ends of a pipe are closed (`writers == 0`) and the buffer is empty: `read` returns 0.
-- **SIGPIPE on write**: When all read ends are closed (`readers == 0`): `write` sends `SIGPIPE` to the writing process (default action: terminate) and returns `-EPIPE` if the signal is caught or ignored.
+- **EOF on read**: When all write ends of a pipe are closed (`writers.open == 0`) and the buffer is empty: `read` returns 0.
+- **SIGPIPE on write**: When all read ends are closed (`readers.open == 0`): `write` sends `SIGPIPE` to the writing process (default action: terminate) and returns `-EPIPE` if the signal is caught or ignored.
 
 ## Zero-Copy Optimization (Same-Process)
 
@@ -73,9 +77,21 @@ This optimization is activated when the writer calls `vmsplice(write_fd, iov, ..
 
 ## Named Pipes (FIFOs)
 
-Named pipes are created by `mkfifo(path, mode)`, which creates a special inode in the filesystem (type `S_IFIFO`). Opening a FIFO with `O_RDONLY` blocks until a writer opens the other end (and vice versa), unless `O_NONBLOCK` is set.
+`mkfifo(path, mode)` makes an inode of type `S_IFIFO`, on ext4, in memory or on a 9P share. Only the name is in the filesystem: the data is never written to the disk, and what nobody has read is gone when the last descriptor is closed.
 
-Once both ends are open, named pipes behave identically to anonymous pipes with the same ring buffer mechanism.
+| `open` with | Somebody at the other end | Nobody |
+|---|---|---|
+| `O_RDONLY` | returns | waits for a writer |
+| `O_RDONLY \| O_NONBLOCK` | returns | returns. `read` gives 0, and `poll` reports `POLLHUP` only after a writer has come and gone |
+| `O_WRONLY` | returns | waits for a reader |
+| `O_WRONLY \| O_NONBLOCK` | returns | `ENXIO` |
+| `O_RDWR` | returns | returns; it is both ends |
+
+Who waits is counted as open already, so that two processes find each other whoever comes first. It is enough that the other one has come, also if it has left again. A signal ends the waiting with `EINTR`.
+
+`/dev/fd/N`, which is `/proc/self/fd/N`, opens a pipe once more by descriptor, for a program that only takes the name of a file. That never waits for a pipe without a name, since nobody new can come.
+
+A pipe on a 9P share can be seen by the host, but data does not go between the two systems.
 
 ## Related Documents
 

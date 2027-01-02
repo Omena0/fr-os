@@ -18,6 +18,7 @@ import concurrent.futures
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -130,7 +131,15 @@ def listings(guest, share):
         need(name in seen, f"{name} is missing in the list")
 
 
-CASES = (contents, from_guest, programs, directories, links, listings)
+def pipes(guest, share):
+    """A pipe has its name on the host, but what goes through it stays in the guest."""
+    guest.command("mkfifo /host/pipe")
+    need(stat.S_ISFIFO(os.stat(f"{share}/pipe").st_mode), "the host has no pipe")
+    guest.command("echo through a pipe >/host/pipe & cat /host/pipe", "\nthrough a pipe\n")
+    guest.command("rm /host/pipe")
+
+
+CASES = (contents, from_guest, programs, directories, links, listings, pipes)
 
 
 def share_machine(image, scratch):

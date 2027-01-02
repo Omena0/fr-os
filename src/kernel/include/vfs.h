@@ -42,6 +42,7 @@
 #define VFS_IFBLK 0060000
 #define VFS_IFREG 0100000
 #define VFS_IFLNK 0120000
+#define VFS_IFSOCK 0140000
 
 /* And above the permissions. */
 #define VFS_SET_UID 04000u
@@ -94,9 +95,13 @@ struct inode_ops {
                   struct vfs_inode **out);
     int (*create)(struct vfs_inode *dir, const char *name, u32 mode,
                   struct vfs_inode **out);
-    /* Optional: a regular file without a name, in the filesystem of `dir`. */
+    /* Optional: a file without a name, in the filesystem of `dir`. It is a regular one
+     * unless `mode` has another type. */
     int (*create_unnamed)(struct vfs_inode *dir, u32 mode, struct vfs_inode **out);
     int (*mkdir)(struct vfs_inode *dir, const char *name, u32 mode);
+    /* Optional: a pipe, a socket or a device. The VFS opens those, and a driver only has
+     * to remember the mode and rdev of them. */
+    int (*mknod)(struct vfs_inode *dir, const char *name, u32 mode, u32 rdev);
     int (*rmdir)(struct vfs_inode *dir, const char *name);
     int (*unlink)(struct vfs_inode *dir, const char *name);
     int (*rename)(struct vfs_inode *odir, const char *oname,
@@ -144,6 +149,7 @@ struct vfs_inode {
     u64 blocks;
     u64 atime, mtime, ctime;   /* ns since 1970; see vfs_touch() */
     u32 rdev;                  /* device number, of a device */
+    struct pipe *i_pipe;       /* of a VFS_IFIFO that is open: pipe.h */
     struct vfs_super *i_sb;
     const struct inode_ops *i_ops;
     const struct file_ops *i_fops;
@@ -328,7 +334,10 @@ struct vfs_dentry *vfs_dentry_get(struct vfs_dentry *d);
 void vfs_dentry_put(struct vfs_dentry *d);
 
 int vfs_open_path(const struct vfs_path *path, u32 flags, struct file **out);
-/* A new file without a name that is only in memory. `name` is for people. */
+/* A new file without a name that is only in memory. `name` is for people, and `mode` has
+ * the type. */
+int vfs_unnamed(const char *name, u32 mode, struct vfs_path *out);
+/* A regular one, which is open. */
 int vfs_memory_file(const char *name, u64 size, struct file **out);
 bool vfs_file_is_fs(const struct file *f);
 struct vfs_inode *vfs_file_inode(const struct file *f);
@@ -343,6 +352,8 @@ struct vfs_dentry *vfs_dentry_create(struct vfs_inode *in, const char *name,
 int vfs_create(const struct vfs_path *base, const char *path, u32 mode,
                struct vfs_path *out);
 int vfs_mkdir(const struct vfs_path *base, const char *path, u32 mode);
+/* A pipe, a socket or a device. `mode` has the type. */
+int vfs_mknod(const struct vfs_path *base, const char *path, u32 mode, u32 rdev);
 int vfs_symlink(const char *target, const struct vfs_path *base, const char *path);
 int vfs_link(const struct vfs_path *obase, const char *oldpath,
              const struct vfs_path *nbase, const char *newpath);

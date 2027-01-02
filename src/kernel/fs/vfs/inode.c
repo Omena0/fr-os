@@ -239,10 +239,11 @@ int vfs_truncate_inode(struct vfs_inode *in, u64 size)
 
 int vfs_fallocate_inode(struct vfs_inode *in, u32 mode, u64 off, u64 len)
 {
+    u32 type = in->mode & VFS_IFMT;
     int rc;
 
-    if ((in->mode & VFS_IFMT) != VFS_IFREG)
-        return vfs_is_dir(in) ? -EISDIR : -ENODEV;
+    if (type != VFS_IFREG)
+        return type == VFS_IFDIR ? -EISDIR : type == VFS_IFIFO ? -ESPIPE : -ENODEV;
     if (!in->i_ops->fallocate)
         return -EOPNOTSUPP;
     vfs_lock();

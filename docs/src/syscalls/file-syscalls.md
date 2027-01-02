@@ -70,6 +70,7 @@ The numbers are those of `src/include/uapi/syscall.h`.
 | 125 | `sys_faccessat` | `int sys_faccessat(int dirfd, const char *path, int mode, int flags)` | `sys_access` relative to `dirfd`; with `AT_EACCESS` for the effective user |
 | 126 | `sys_fchmodat` | `int sys_fchmodat(int dirfd, const char *path, mode_t mode, int flags)` | `sys_chmod` relative to `dirfd`. There are no flags |
 | 127 | `sys_fchownat` | `int sys_fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)` | `sys_chown` relative to `dirfd`; with `AT_SYMLINK_NOFOLLOW` of a link itself |
+| 232 | `sys_mknodat` | `int sys_mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)` | Make a pipe with a name, a socket, a regular file, or (root only) a device. The type is in `mode` |
 
 ## `sys_open` Flags
 

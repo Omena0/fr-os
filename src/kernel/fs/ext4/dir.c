@@ -227,6 +227,10 @@ static u8 type_of(const struct vfs_inode *in)
     case VFS_IFDIR: return EXT4_FT_DIR;
     case VFS_IFLNK: return EXT4_FT_LNK;
     case VFS_IFREG: return EXT4_FT_REG;
+    case VFS_IFCHR: return EXT4_FT_CHR;
+    case VFS_IFBLK: return EXT4_FT_BLK;
+    case VFS_IFIFO: return EXT4_FT_FIFO;
+    case VFS_IFSOCK: return EXT4_FT_SOCK;
     default:        return EXT4_FT_UNKNOWN;
     }
 }
@@ -519,6 +523,21 @@ static int ext4_mkdir(struct vfs_inode *dir, const char *name, u32 mode)
     return end_new(dir, rc, in, NULL);
 }
 
+static int ext4_mknod(struct vfs_inode *dir, const char *name, u32 mode, u32 rdev)
+{
+    struct vfs_inode *in = NULL;
+    int rc = ext4_begin(ext4_vol(dir));
+
+    if (rc < 0)
+        return rc;
+    rc = ext4_new_inode(dir, mode, &in);
+    if (rc == 0) {
+        ext4_set_rdev(in, rdev);
+        rc = link_new(dir, name, in, 1);
+    }
+    return end_new(dir, rc, in, NULL);
+}
+
 static int ext4_symlink(struct vfs_inode *dir, const char *name, const char *target)
 {
     size_t len = strlen(target);
@@ -717,6 +736,7 @@ const struct inode_ops ext4_inode_ops = {
     .lookup    = ext4_lookup,
     .create    = ext4_create,
     .mkdir     = ext4_mkdir,
+    .mknod     = ext4_mknod,
     .rmdir     = ext4_rmdir,
     .unlink    = ext4_unlink,
     .rename    = ext4_rename,

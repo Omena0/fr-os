@@ -140,6 +140,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_readv] = sc_readv,
     [SYS_writev] = sc_writev,
     [SYS_mkdirat] = sc_mkdirat,
+    [SYS_mknodat] = sc_mknodat,
     [SYS_unlinkat] = sc_unlinkat,
     [SYS_renameat] = sc_renameat,
     [SYS_preadv] = sc_preadv,

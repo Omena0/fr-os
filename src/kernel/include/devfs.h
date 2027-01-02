@@ -27,7 +27,13 @@ struct devfs_node *devfs_add(struct devfs_node *dir, const char *name, u32 perm,
 /* The same for a block device, in /dev itself. */
 struct devfs_node *devfs_add_block(const char *name, u32 perm, u32 rdev,
                                    devfs_open_fn open, void *data);
+/* A symbolic link in /dev. `target` has to stay. Returns NULL without memory. */
+struct devfs_node *devfs_link(const char *name, const char *target);
 void devfs_remove(struct devfs_node *node);
+
+/* Open the device with this number and type, as through its node here. -ENXIO if there is
+ * none. Under vfs_lock(). */
+int devfs_open_number(u32 rdev, u32 mode, u32 flags, struct file **out);
 
 /* Find the device with this number, and the type in `mode` (VFS_IFCHR or VFS_IFBLK).
  * Its path below /dev goes to `buf`. Under vfs_lock(). */

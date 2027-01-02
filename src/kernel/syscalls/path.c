@@ -332,6 +332,45 @@ static long mkdir_at(int dirfd, u64 user, u32 mode)
     return rc;
 }
 
+long sc_mknodat(struct syscall_regs *r)
+{
+    u32 type = (u32)arg2(r) & VFS_IFMT, rdev = (u32)arg3(r);
+    u32 mode = new_mode((u32)arg2(r)) | (type ? type : VFS_IFREG);
+    struct vfs_path path;
+    struct at at;
+    long rc;
+
+    switch (type) {
+    case 0:
+    case VFS_IFREG:
+    case VFS_IFIFO:
+    case VFS_IFSOCK:
+        rdev = 0;
+        break;
+    case VFS_IFCHR:
+    case VFS_IFBLK:
+        if (!capable(CAP_MKNOD))
+            return -EPERM;
+        break;
+    case VFS_IFDIR:
+        return -EPERM;
+    default:
+        return -EINVAL;
+    }
+    rc = at_get(&at, (int)(s32)arg0(r), arg1(r));
+    if (rc < 0)
+        return rc;
+    if ((mode & VFS_IFMT) == VFS_IFREG) {
+        rc = vfs_create(&at.base, at.path, mode, &path);
+        if (rc == 0)
+            vfs_path_put(&path);
+    } else {
+        rc = vfs_mknod(&at.base, at.path, mode, rdev);
+    }
+    at_put(&at);
+    return rc;
+}
+
 long sc_mkdir(struct syscall_regs *r)
 {
     return mkdir_at(AT_FDCWD, arg0(r), (u32)arg1(r));

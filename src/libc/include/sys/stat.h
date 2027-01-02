@@ -71,6 +71,14 @@ int lstat(const char *path, struct stat *buf);
 int fstat(int fd, struct stat *buf);
 int mkdir(const char *path, mode_t mode);
 int mkdirat(int dirfd, const char *path, mode_t mode);
+
+/* `mode` has the type of the file. Only root can make a device, which is the one that has
+ * the number `dev` (sys/sysmacros.h). */
+int mknod(const char *path, mode_t mode, dev_t dev);
+int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev);
+int mkfifo(const char *path, mode_t mode);      /* a pipe with a name */
+int mkfifoat(int dirfd, const char *path, mode_t mode);
+
 int fstatat(int dirfd, const char *path, struct stat *buf, int flags);
 int chmod(const char *path, mode_t mode);
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags);
