@@ -27,16 +27,6 @@ In this order, except that the programs can be improved at any time.
     - [ ] `diff`
     - [ ] `dmesg`
 
-- [ ] **Benchmarks** ([docs](docs/src/architecture/performance-mandate.md))
-  - [ ] Programs that run on Fr OS and on Linux
-    - [ ] System calls and context switches
-    - [ ] Pipes
-    - [ ] `fork` and `exec`
-    - [ ] Page faults and memory
-    - [ ] Files
-  - [ ] Linux in the same kind of virtual machine
-  - [ ] A script that runs both, and compares
-
 ## P2: For more complex programs
 
 Needed for bigger software, but a lot works without it.

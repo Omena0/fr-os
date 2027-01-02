@@ -145,6 +145,7 @@ you claim a kernel change works, run it and read the output.
   their options with `args.h` (`docs/src/userspace/programs.md`), and not by hand.
 - `make ports-test` builds bash, dash and Lua with the present libc and runs `ports/*/test` in the guest
   (1 min, needs the network once). Not in `make check`; CI has a job for it.
+- `make bench` compares the speed with that of Linux in the same kind of VM (1 min, needs KVM).
 - There is no separate lint or typecheck target. Compiler flags include
   `-Wall -Wextra -Werror=implicit-function-declaration -Werror=return-type`,
   so the build is the typecheck.

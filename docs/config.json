@@ -38,6 +38,7 @@
         "build/qemu-setup": "QEMU",
         "build/windows": "Windows",
         "build/testing": "Testing",
+        "build/benchmarks": "Benchmarks",
         "build/releases": "Versions and Releases"
       },
       "Debugging": {

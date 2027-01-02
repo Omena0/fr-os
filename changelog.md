@@ -86,6 +86,7 @@
 - Fixed a hole: a program could stop the whole system, and perhaps take it over, by changing the register GS. `WRGSBASE` and `WRFSBASE` are `SIGILL` now.
 - The kernel is protected from its own mistakes: its code is read-only, its data is not executable, and it cannot use the memory of programs by accident (SMEP, SMAP).
 - System calls take a third of the time.
+- Added `bench`, which measures how fast the system is, and `make bench`, which compares it with Linux.
 
 ## 0D
 
