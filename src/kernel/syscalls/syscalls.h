@@ -39,6 +39,7 @@ long sc_setsid(struct syscall_regs *r);
 long sc_getsid(struct syscall_regs *r);
 long sc_getrlimit(struct syscall_regs *r);
 long sc_setrlimit(struct syscall_regs *r);
+long sc_prlimit(struct syscall_regs *r);
 long sc_get_init_cmd(struct syscall_regs *r);
 
 /* cred.c */

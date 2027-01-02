@@ -7,6 +7,7 @@
 #include <cred.h>
 #include <types.h>
 #include <process_timers.h>
+#include <limits.h>
 #include <sigqueue.h>
 #include <task.h>
 #include <waitqueue.h>
@@ -48,6 +49,7 @@ struct sig_process {
 
     struct cred cred;           /* only with the functions in cred.h */
     u32 umask;                  /* permissions that new files do not get */
+    struct limits limits;       /* see limits.h */
 
     /* See usage.h. */
     struct usage usage;

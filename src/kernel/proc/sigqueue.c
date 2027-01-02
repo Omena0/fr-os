@@ -16,7 +16,7 @@ void sigqueue_init(struct sig_queue *q)
     spinlock_init(&q->lock);
 }
 
-int sigqueue_add(struct sig_queue *q, const struct siginfo_t *info)
+int sigqueue_add(struct sig_queue *q, const struct siginfo_t *info, bool may_queue)
 {
     int sig = info->si_signo;
     u64 flags = spinlock_irqsave(&q->lock);
@@ -25,7 +25,7 @@ int sigqueue_add(struct sig_queue *q, const struct siginfo_t *info)
     if (!is_realtime(sig)) {
         if (!(q->pending & SIG_BIT(sig)))
             q->info[sig] = *info;
-    } else if (q->rt_count < SIGQUEUE_RT_MAX) {
+    } else if (may_queue && q->rt_count < SIGQUEUE_RT_MAX) {
         q->rt[q->rt_count++] = *info;
     } else if (info->si_code != SI_USER) {
         rc = -EAGAIN;

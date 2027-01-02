@@ -172,7 +172,7 @@ static void show_stat(struct textbuf *out, struct task *t, bool thread)
                 ticks_of(t->start_ns));
     text_printf(out, "%llu %llu %llu ", (unsigned long long)(usage.mapped * PAGE_SIZE),
                 (unsigned long long)usage.resident,
-                (unsigned long long)t->rlim[RLIMIT_RSS].rlim_cur);
+                (unsigned long long)limit_of(t, RLIMIT_RSS));
     text_printf(out, "%llu %llu %llu 0 0 ", (unsigned long long)m->start_code,
                 (unsigned long long)m->end_code, (unsigned long long)m->stack_top);
     text_printf(out, "%llu %llu %llu %llu 0 0 0 ", (unsigned long long)info.pending,
@@ -203,6 +203,41 @@ static void show_statm(struct textbuf *out, struct task *t, bool thread)
     mm_put(mm);
 }
 
+/* In the order of their numbers. */
+static const struct { const char *name, *unit; } limit_names[RLIMIT_NLIMITS] = {
+    { "Max cpu time", "seconds" }, { "Max file size", "bytes" }, { "Max data size", "bytes" },
+    { "Max stack size", "bytes" }, { "Max core file size", "bytes" },
+    { "Max resident set", "bytes" }, { "Max processes", "processes" },
+    { "Max open files", "files" }, { "Max locked memory", "bytes" },
+    { "Max address space", "bytes" }, { "Max file locks", "locks" },
+    { "Max pending signals", "signals" }, { "Max msgqueue size", "bytes" },
+    { "Max nice priority", "" }, { "Max realtime priority", "" },
+    { "Max realtime timeout", "us" },
+};
+
+static void limit_number(struct textbuf *out, u64 n)
+{
+    if (n == RLIM_INFINITY)
+        text_printf(out, "%-20s ", "unlimited");
+    else
+        text_printf(out, "%-20llu ", (unsigned long long)n);
+}
+
+static void show_limits(struct textbuf *out, struct task *t, bool thread)
+{
+    (void)thread;
+    text_printf(out, "%-25s %-20s %-20s %-10s\n", "Limit", "Soft Limit", "Hard Limit", "Units");
+    for (int i = 0; i < RLIMIT_NLIMITS; i++) {
+        struct rlimit limit = { 0 };
+
+        limits_change(t, i, NULL, &limit);
+        text_printf(out, "%-25s ", limit_names[i].name);
+        limit_number(out, limit.rlim_cur);
+        limit_number(out, limit.rlim_max);
+        text_printf(out, "%-10s\n", limit_names[i].unit);
+    }
+}
+
 static void status_size(struct textbuf *out, const char *name, u64 pages)
 {
     text_printf(out, "%s\t%8llu kB\n", name, (unsigned long long)(pages * (PAGE_SIZE / 1024)));
@@ -231,8 +266,10 @@ static void show_status(struct textbuf *out, struct task *t, bool thread)
 
         mm_get_usage(mm, &usage);
         status_size(out, "VmSize:", usage.mapped);
+        status_size(out, "VmLck:", usage.locked);
         status_size(out, "VmRSS:", usage.resident);
         status_size(out, "RssShmem:", usage.shared);
+        status_size(out, "VmData:", usage.data);
         status_size(out, "VmExe:", usage.code);
     }
     text_printf(out, "Threads:\t%u\n", info.threads);
@@ -510,6 +547,7 @@ static const struct proc_entry task_entries[] = {
     { "environ", VFS_IFREG | 0400, .show_task = show_environ },
     { "exe", VFS_IFLNK | 0777, .link = path_link, .follow = exe_follow },
     { "fd", VFS_IFDIR | 0500, .dir = &fd_dir_ops },
+    { "limits", VFS_IFREG | 0444, .show_task = show_limits },
     { "maps", VFS_IFREG | 0400, .show_task = show_maps },
     { "mounts", VFS_IFREG | 0444, .show_task = show_mounts },
     { "root", VFS_IFLNK | 0777, .link = path_link, .follow = root_follow },

@@ -3,8 +3,10 @@
  */
 #include <types.h>
 #include <filemap.h>
+#include <interrupt.h>
 #include <mm.h>
 #include <process.h>
+#include <signals.h>
 #include <syscall.h>
 #include <uapi/mman.h>
 #include <uapi/mount.h>
@@ -183,20 +185,46 @@ long sc_mremap(struct syscall_regs *r)
                     to);
 }
 
-/* Pages of a process never leave the memory, so there is nothing to lock. */
-long sc_mlock(struct syscall_regs *r)
+static long set_locked(struct syscall_regs *r, bool locked, u64 *start, u64 *end)
 {
     struct address_space *mm = syscall_user_mm();
-    u64 start = ALIGN_DOWN(arg0(r), PAGE_SIZE), end;
 
-    if (!mm || !range_end(start, arg1(r) + (arg0(r) - start), &end))
+    *start = *end = ALIGN_DOWN(arg0(r), PAGE_SIZE);
+    if (!mm)
         return -EINVAL;
-    return mm_is_mapped(mm, start, end) ? 0 : -ENOMEM;
+    if (!arg1(r))
+        return 0;
+    if (!range_end(*start, arg1(r) + (arg0(r) - *start), end))
+        return -EINVAL;
+    return mm_set_locked(mm, *start, *end, locked);
+}
+
+/* Pages of a process never leave the memory, so all there is to do is to get them. */
+long sc_mlock(struct syscall_regs *r)
+{
+    u64 start, end;
+    long rc = set_locked(r, true, &start, &end);
+
+    for (u64 page = start; rc == 0 && page < end; page += PAGE_SIZE) {
+        /* With a write, or the first one would have to get another page. */
+        rc = mm_handle_fault(current_mm(), page, PF_WRITE);
+        if (rc == -EACCES)
+            rc = mm_handle_fault(current_mm(), page, 0);
+        if (rc == -EACCES)
+            rc = 0;             /* there is no access at all */
+        if (rc == -ENOMEM)
+            rc = -EAGAIN;
+        if (signal_has_unblocked_action(current_task()))
+            break;
+    }
+    return rc == -ENXIO ? -ENOMEM : rc;
 }
 
 long sc_munlock(struct syscall_regs *r)
 {
-    return sc_mlock(r);
+    u64 start, end;
+
+    return set_locked(r, false, &start, &end);
 }
 
 long sc_madvise(struct syscall_regs *r)

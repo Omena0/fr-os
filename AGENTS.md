@@ -277,8 +277,8 @@ unchanged.
 **Per-task state.** Lives in `struct task` (`src/kernel/include/task.h`) and is
 zeroed by `task_alloc`. For each field, decide three things: what `task_alloc`
 sets, whether `task_inherit` copies it for fork and clone, and whether `execve`
-resets it. The fd table and fd flags and rlimits follow this pattern. What the
-threads of a process share about signals and exit is in `struct sig_process`
+resets it. The fd table and fd flags follow this pattern. What the
+threads of a process share, such as signals, exit and limits (`limits.h`), is in `struct sig_process`
 (`signals.h`), guarded by `task_all_lock`. The task with `pid == tgid` stands for
 the process, and stays as a zombie until the last thread is gone.
 
@@ -344,7 +344,6 @@ offsets, not all of them.
   so a sleeping lock could replace it.
 - Sockets: none. `SYS_socket` (160) has a number, but no handler. Documented numbers 161-168 are not
   implemented and return `-ENOSYS`.
-- `setrlimit` and `getrlimit` store limits, but only `RLIMIT_NOFILE` is enforced.
 
 For what is being built right now, see `TODO.md` and `git log`.
 

@@ -34,10 +34,10 @@ void sigqueue_init(struct sig_queue *q);
 /*
  * Make info->si_signo pending. A standard signal that is already pending stays as
  * it is; a real-time signal is queued once for every send. Returns 0, or -EAGAIN
- * when the real-time queue is full. kill(2) has no such error, so its signal
+ * when the real-time queue is full, or without `may_queue`. kill(2) has no such error, so its signal
  * (SI_USER) is then still delivered, but without its sender.
  */
-int sigqueue_add(struct sig_queue *q, const struct siginfo_t *info);
+int sigqueue_add(struct sig_queue *q, const struct siginfo_t *info, bool may_queue);
 
 /* Take one `sig` out of the queue. Returns false if there is none. */
 bool sigqueue_take(struct sig_queue *q, int sig, struct siginfo_t *info);

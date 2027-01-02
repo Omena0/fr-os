@@ -4,6 +4,7 @@
 #include <devfs.h>
 #include <export.h>
 #include <kstring.h>
+#include <limits.h>
 #include <pipe.h>
 #include <process.h>
 #include <uapi/errno.h>
@@ -136,6 +137,12 @@ static ssize_t vfs_file_write(struct file *f, const void *buf, size_t count)
     if (__atomic_load_n(&f->f_flags, __ATOMIC_ACQUIRE) & O_APPEND) {
         vfs_refresh(in);
         f->f_pos = in->size;
+    }
+    n = limits_check_write(in, f->f_pos, &count);
+    if (n < 0) {
+        vfs_unlock();
+        limits_file_too_large();
+        return n;
     }
     n = in->i_ops->write(in, f->f_pos, buf, count);
     if (n > 0)

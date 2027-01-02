@@ -155,6 +155,11 @@ int sys_setrlimit(int resource, const struct rlimit *rlim)
     return (int)check0(__syscall2(SYS_setrlimit, resource, (long)rlim));
 }
 
+int sys_prlimit(pid_t pid, int resource, const struct rlimit *new, struct rlimit *old)
+{
+    return (int)check0(__syscall4(SYS_prlimit, pid, resource, (long)new, (long)old));
+}
+
 int sys_rt_sigaction(int sig, const struct kernel_sigaction *act, struct kernel_sigaction *oact)
 {
     return (int)check0(__syscall4(SYS_rt_sigaction, sig, (long)act, (long)oact, sizeof(sigset_t)));

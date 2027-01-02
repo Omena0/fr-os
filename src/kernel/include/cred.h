@@ -29,6 +29,7 @@ enum capability {
     CAP_KILL         = 5,
     CAP_SETGID       = 6,
     CAP_SETUID       = 7,
+    CAP_IPC_LOCK     = 14,      /* lock any amount of memory */
     CAP_SYS_MODULE   = 16,
     CAP_SYS_PTRACE   = 19,      /* look into the processes of others */
     CAP_SYS_ADMIN    = 21,

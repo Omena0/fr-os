@@ -78,6 +78,7 @@ static long (*const syscall_table[SYSCALL_MAX])(struct syscall_regs *) = {
     [SYS_sysinfo] = sc_sysinfo,
     [SYS_getrlimit] = sc_getrlimit,
     [SYS_setrlimit] = sc_setrlimit,
+    [SYS_prlimit] = sc_prlimit,
     [SYS_rt_sigaction] = sc_rt_sigaction,
     [SYS_rt_sigprocmask] = sc_rt_sigprocmask,
     [SYS_rt_sigreturn] = sc_rt_sigreturn,

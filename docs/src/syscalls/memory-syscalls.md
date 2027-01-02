@@ -48,7 +48,7 @@ A mapping grows where it is, if there is room. Otherwise it needs `MREMAP_MAYMOV
 
 ## `mlock`
 
-Memory of a process is never written to a disk to make room, so there is nothing to lock. The calls only check that the range is mapped (`ENOMEM`).
+Memory of a process is never written to a disk to make room, so a page that is there stays. `mlock` gets all pages of the range, which has to be mapped (`ENOMEM`), and counts them for [`RLIMIT_MEMLOCK`](process-syscalls.md#resource-limits) (`EAGAIN`).
 
 ## `msync`
 

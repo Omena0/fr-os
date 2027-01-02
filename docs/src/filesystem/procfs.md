@@ -29,9 +29,10 @@ It is mounted at boot. `mount -t proc proc DIRECTORY` shows it at another place 
 | Name | Contents |
 |---|---|
 | `cmdline`, `environ` | What `execve` was given, each string with a NUL at its end. The program can change it |
-| `comm` | The name of the thread (`PR_SET_NAME`) |
+| `comm` | The name of the thread (`PR_SET_NAME`). Threads of the same process can write to it |
 | `cwd`, `exe`, `root` | Links to the working directory, the program, and `/` |
 | `fd/` | A link for each open file. Opening it opens the same file, also if it was removed |
+| `limits` | What `setrlimit` set ([limits](../syscalls/process-syscalls.md#resource-limits)) |
 | `maps` | The memory: addresses, what is allowed, and the file that is mapped |
 | `mounts` | What is mounted, as in `fstab`. Blanks in a name are octal numbers, such as `\040` |
 | `stack` | In which functions of the kernel it waits, the innermost first |

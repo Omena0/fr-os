@@ -29,15 +29,6 @@ Needed for bigger software, but a lot works without it.
   - [ ] `clone3`
   - [ ] `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`
 
-- [ ] **Resource limits**
-  - [x] `getrlimit` and `setrlimit` store them
-  - [ ] Enforce them
-    - [x] Files: `NOFILE`
-    - [ ] Files: `FSIZE`
-    - [ ] Memory: `AS`, `DATA`, `STACK`, `RSS`, `MEMLOCK`
-    - [ ] Processes: `NPROC`, `CPU`, `CORE`, `SIGPENDING`, `MSGQUEUE`
-    - [ ] Scheduling: `NICE`, `RTPRIO`, `RTTIME`
-
 - [ ] **Time**
   - [x] Clocks and timers, in steps of 10 ms
   - [ ] High-resolution timers
@@ -63,6 +54,7 @@ Needed for bigger software, but a lot works without it.
     - [ ] Placement that thinks of the caches
     - [ ] Work stealing
     - [ ] Cores of different speed
+  - [ ] The limits `RLIMIT_NICE`, `RLIMIT_RTPRIO` and `RLIMIT_RTTIME`
 
 ### Memory
 
@@ -104,7 +96,7 @@ Needed for bigger software, but a lot works without it.
     - [ ] Message queues
     - [ ] Semaphores
     - [ ] Shared memory
-  - [ ] POSIX message queues
+  - [ ] POSIX message queues, with `RLIMIT_MSGQUEUE`
   - [ ] Semaphores with a name: `sem_open`
   - [ ] `splice`, `vmsplice`
 
@@ -142,7 +134,7 @@ Needed for bigger software, but a lot works without it.
   - [ ] `=~`
   - [ ] `<(command)` (needs named pipes, or `/dev/fd`)
   - [ ] `select`, `fc`
-  - [ ] `ulimit` (needs limits that are enforced)
+  - [ ] `ulimit`
   - [ ] `time` as a word of the shell, for pipelines
 
 - [ ] **Init system** ([docs](docs/src/userspace/init-system.md))

@@ -80,6 +80,7 @@ int signal_alloc(struct task *t)
     t->process->live = 1;
     sigqueue_init(&t->process->queue);
     process_timers_init(&t->process->timers);
+    limits_init(&t->process->limits);
     sigqueue_init(&t->sig_queue);
     return 0;
 }
@@ -133,6 +134,7 @@ void signal_inherit(struct task *child, struct task *parent, bool share_actions,
     } else {
         cred_read(parent, &child->process->cred);
         child->process->umask = parent->process->umask;
+        limits_copy(&child->process->limits, &parent->process->limits);
     }
 }
 
@@ -422,7 +424,8 @@ static int send_locked(struct task *t, bool to_process,
         discard_locked(p, SIG_BIT(SIGCONT));
     }
 
-    rc = sigqueue_add(to_process ? &p->queue : &t->sig_queue, info);
+    rc = sigqueue_add(to_process ? &p->queue : &t->sig_queue, info,
+                      sig < SIGRTMIN || limits_allow_signal_locked(t));
     if (rc < 0)
         return rc;
     wait_queue_wake(&signal_arrivals);

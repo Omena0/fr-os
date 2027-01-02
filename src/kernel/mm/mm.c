@@ -13,10 +13,12 @@
  * mm->lock covers the list and the page tables. It is taken with interrupts off, because
  * page faults need it too, and nothing sleeps under it.
  */
+#include <cred.h>
 #include <filemap.h>
 #include <io.h>
 #include <klog.h>
 #include <kstring.h>
+#include <limits.h>
 #include <list.h>
 #include <mm.h>
 #include <pagecache.h>
@@ -27,15 +29,12 @@
 #include <uapi/errno.h>
 #include <vmm.h>
 
-#define STACK_TOP   0x00007FFFFFFFF000ULL
-#define STACK_SIZE  (8ULL << 20)
-
 /* Where the heap begins without a program. The loader moves it behind the program. */
 #define BRK_BASE    0x0000100000000000ULL
 
 /* mmap gives out addresses from here up to the stack. */
 #define MMAP_BASE   0x0000200000000000ULL
-#define MMAP_END    (STACK_TOP - STACK_SIZE)
+#define MMAP_END    (USER_STACK_TOP - USER_STACK_MAX)
 
 /* ----------------------------------------------------------------- areas ---- */
 
@@ -130,6 +129,22 @@ static void vma_join_next(struct address_space *mm, struct vma *v)
     vma_free(next);             /* `v` has the file too, so it is not the last user */
 }
 
+/* The same for all in a range that changed, and its neighbours. */
+static void join_range(struct address_space *mm, virt_addr_t start, virt_addr_t end)
+{
+    struct vma *v = mm_find_vma(mm, end - 1);
+
+    /* Backwards, because joining removes the later one. */
+    for (;;) {
+        struct list_head *before = v->list.prev;
+
+        vma_join_next(mm, v);
+        if (before == &mm->vma_list || v->start < start)
+            return;
+        v = list_entry(before, struct vma, list);
+    }
+}
+
 /* Put `v` in its place. Nothing may be there. */
 static void vma_insert(struct address_space *mm, struct vma *v)
 {
@@ -157,6 +172,45 @@ static int range_clear(struct address_space *mm, virt_addr_t start, virt_addr_t 
     }
     vmm_unmap_range(mm->pgd, start, end);
     return 0;
+}
+
+/* ---------------------------------------------------------------- limits ---- */
+
+/* Whether such an area is one of those that a limit is about. */
+static bool limit_counts(int resource, uint32_t prot, uint32_t flags)
+{
+    switch (resource) {
+    case RLIMIT_DATA:    return (prot & VM_WRITE) && !(flags & (VM_SHARED | VM_STACK));
+    case RLIMIT_MEMLOCK: return (flags & VM_LOCKED) && !capable(CAP_IPC_LOCK);
+    default:             return true;
+    }
+}
+
+/* Whether `more` bytes of such an area fit, when those from `start` to `end` are gone. */
+static bool limit_allows(struct address_space *mm, int resource, u64 more, uint32_t prot,
+                         uint32_t flags, virt_addr_t start, virt_addr_t end)
+{
+    u64 limit = limit_of(current_task(), resource), sum = more;
+    const struct vma *v;
+
+    if (limit == RLIM_INFINITY || !limit_counts(resource, prot, flags))
+        return true;
+    list_for_each_entry(v, &mm->vma_list, list) {
+        virt_addr_t from = MAX(v->start, start), to = MIN(v->end, end);
+
+        if (limit_counts(resource, v->prot, v->flags))
+            sum += v->end - v->start - (from < to ? to - from : 0);
+    }
+    return sum <= limit;
+}
+
+static int check_limits(struct address_space *mm, u64 more, uint32_t prot, uint32_t flags,
+                        virt_addr_t start, virt_addr_t end)
+{
+    if (!limit_allows(mm, RLIMIT_AS, more, prot, flags, start, end) ||
+        !limit_allows(mm, RLIMIT_DATA, more, prot, flags, start, end))
+        return -ENOMEM;
+    return limit_allows(mm, RLIMIT_MEMLOCK, more, prot, flags, start, end) ? 0 : -EAGAIN;
 }
 
 /* Whether every page of the range is in an area. */
@@ -226,7 +280,7 @@ struct address_space *mm_create(void)
     spinlock_init(&mm->brk_lock);
     list_init(&mm->vma_list);
     mm->start_brk = mm->brk = BRK_BASE;
-    mm->stack_top = STACK_TOP;
+    mm->stack_top = USER_STACK_TOP;
     mm->mmap_base = mm->mmap_next = MMAP_BASE;
     mm->refcount = 1;
     filemap_add_mm(mm);
@@ -262,6 +316,7 @@ static int copy_areas(struct address_space *to, struct address_space *from)
 
         if (!copy)
             return -ENOMEM;
+        copy->flags &= ~VM_LOCKED;
         list_add_tail(&copy->list, &to->vma_list);
         rc = vmm_share_range(to->pgd, from->pgd, v->start, v->end);
         if (rc < 0)
@@ -320,6 +375,8 @@ void mm_get_usage(struct address_space *mm, struct mm_usage *out)
         out->resident += resident;
         out->shared += v->flags & VM_SHARED ? resident : 0;
         out->code += v->prot & VM_EXEC ? pages : 0;
+        out->locked += v->flags & VM_LOCKED ? pages : 0;
+        out->data += limit_counts(RLIMIT_DATA, v->prot, v->flags) ? pages : 0;
     }
     spinlock_unlock_irqrestore(&mm->lock, flags);
 }
@@ -370,11 +427,13 @@ long mm_map_file(struct address_space *mm, virt_addr_t addr, size_t len, uint32_
     if (there && there->start < addr + len) {
         if (flags & VM_NOREPLACE)
             rc = -EEXIST;
-        else if (fixed)
-            rc = range_clear(mm, addr, addr + len, &gone);
-        else
+        else if (!fixed)
             addr = 0;
     }
+    if (rc == 0)
+        rc = check_limits(mm, len, prot, flags, addr, fixed ? addr + len : addr);
+    if (rc == 0 && fixed)
+        rc = range_clear(mm, addr, addr + len, &gone);
     if (rc == 0 && !fixed && !addr) {
         addr = find_free(mm, len);
         if (addr)
@@ -449,6 +508,8 @@ int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uin
     else if (!range_may_have(mm, start, end, prot))
         rc = -EACCES;
     if (rc == 0)
+        rc = check_limits(mm, end - start, prot, mm_find_vma(mm, start)->flags, start, end);
+    if (rc == 0)
         rc = vma_split_range(mm, start, end);
     if (rc == 0) {
         struct vma *v;
@@ -456,16 +517,7 @@ int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uin
         for (v = mm_vma_from(mm, start); v && v->start < end; v = vma_next(mm, v))
             v->prot = prot | VM_USER;
         vmm_protect_range(mm->pgd, start, end, prot | VM_USER);
-        /* Backwards, because joining removes the later one. */
-        v = mm_find_vma(mm, end - 1);
-        for (;;) {
-            struct list_head *before = v->list.prev;
-
-            vma_join_next(mm, v);
-            if (before == &mm->vma_list || v->start < start)
-                break;
-            v = list_entry(before, struct vma, list);
-        }
+        join_range(mm, start, end);
     }
     spinlock_unlock_irqrestore(&mm->lock, flags);
     return rc;
@@ -494,6 +546,30 @@ bool mm_is_mapped(struct address_space *mm, virt_addr_t start, virt_addr_t end)
 
     spinlock_unlock_irqrestore(&mm->lock, flags);
     return mapped;
+}
+
+int mm_set_locked(struct address_space *mm, virt_addr_t start, virt_addr_t end, bool locked)
+{
+    struct vma *v;
+    u64 flags;
+    int rc;
+
+    if (!range_valid(start, end))
+        return -EINVAL;
+    flags = spinlock_irqsave(&mm->lock);
+    rc = range_is_mapped(mm, start, end) ? 0 : -ENOMEM;
+    if (rc == 0 && locked &&
+        !limit_allows(mm, RLIMIT_MEMLOCK, end - start, 0, VM_LOCKED, start, end))
+        rc = -EAGAIN;
+    if (rc == 0)
+        rc = vma_split_range(mm, start, end);
+    if (rc == 0) {
+        for (v = mm_vma_from(mm, start); v && v->start < end; v = vma_next(mm, v))
+            v->flags = locked ? v->flags | VM_LOCKED : v->flags & ~VM_LOCKED;
+        join_range(mm, start, end);
+    }
+    spinlock_unlock_irqrestore(&mm->lock, flags);
+    return rc;
 }
 
 /* Make the area that ends at `end` longer, if there is room. */
@@ -532,6 +608,8 @@ long mm_remap(struct address_space *mm, virt_addr_t from, size_t old_len, size_t
     v = mm_find_vma(mm, from);
     if (!v || v->end < from + old_len)
         rc = -EFAULT;
+    else if (new_len > old_len)
+        rc = check_limits(mm, new_len - old_len, v->prot, v->flags, to, to ? to + new_len : 0);
     if (rc == 0 && new_len < old_len) {
         rc = range_clear(mm, from + new_len, from + old_len, &gone);
         old_len = new_len;

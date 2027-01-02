@@ -10,6 +10,7 @@
 #include <interrupt.h>
 #include <io.h>
 #include <kstring.h>
+#include <limits.h>
 #include <mm.h>
 #include <pagecache.h>
 #include <pmm.h>
@@ -95,6 +96,9 @@ static long handle_fault(struct address_space *mm, virt_addr_t addr, uint64_t er
         rc = -EFAULT;
     } else if (!is_allowed(v, error_code)) {
         rc = -EACCES;
+    } else if ((v->flags & VM_STACK) && !there &&
+               mm->stack_top - virt > limit_of(current_task(), RLIMIT_STACK)) {
+        rc = -EFAULT;
     } else if (v->file && (!there || (shared && write && !(*pte & PTE_WRITE)))) {
         file = v->file;
         file_get(file);

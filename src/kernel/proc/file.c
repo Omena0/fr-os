@@ -15,6 +15,7 @@
 #include <list.h>
 #include <spinlock.h>
 #include <kstring.h>
+#include <limits.h>
 #include <task.h>
 #include <poll.h>
 #include <module.h>
@@ -186,7 +187,7 @@ int fd_table_inherit(struct task *child, struct task *parent, bool share)
 /* New descriptors are below this. Those above it from before the limit stay open. */
 static u32 fd_limit(const struct task *t)
 {
-    return (u32)MIN(t->rlim[RLIMIT_NOFILE].rlim_cur, (u64)TASK_MAX_FDS);
+    return (u32)MIN(limit_of(t, RLIMIT_NOFILE), (u64)TASK_MAX_FDS);
 }
 
 int fd_install(struct task *t, struct file *f, u8 fd_flags)

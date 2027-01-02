@@ -614,6 +614,8 @@ long sc_truncate(struct syscall_regs *r)
     if (rc == 0)
         rc = vfs_may_write(&path);
     if (rc == 0)
+        rc = limits_check_size(path.dentry->d_inode, (u64)len);
+    if (rc == 0)
         rc = vfs_truncate_inode(path.dentry->d_inode, (u64)len);
     vfs_path_put(&path);
     return rc;
@@ -638,6 +640,8 @@ long sc_ftruncate(struct syscall_regs *r)
         (f->f_flags & O_ACCMODE) == O_RDONLY)
         rc = -EINVAL;
     else
+        rc = limits_check_size(in, (u64)len);
+    if (rc == 0)
         rc = vfs_truncate_inode(in, (u64)len);
     file_put(f);
     return rc;
@@ -669,6 +673,9 @@ long sc_fallocate(struct syscall_regs *r)
     else if (!vfs_file_is_fs(f))
         rc = -ESPIPE;
     else
+        rc = mode & FALLOC_FL_PUNCH_HOLE
+                 ? 0 : limits_check_size(vfs_file_inode(f), (u64)off + (u64)len);
+    if (rc == 0)
         rc = vfs_fallocate_inode(vfs_file_inode(f), mode, (u64)off, (u64)len);
     file_put(f);
     return rc;

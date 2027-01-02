@@ -353,9 +353,6 @@ struct task {
     /* --- files ------------------------------------------------------------ */
     struct fd_table *fdtable;
     bool no_new_privs;      /* execve must not raise the credentials; inherited, never cleared */
-    /* Resource limits, indexed by RLIMIT_*. Stored per task and inherited by
-     * fork/clone. Reported and validated; not enforced yet. */
-    struct rlimit rlim[RLIMIT_NLIMITS];
 
     /* Signal state. See signals.h for the two shared parts. Both are there for as
      * long as the task is. The mask is inherited, the queue is not. */
@@ -419,7 +416,6 @@ struct task *task_create_kernel(void (*fn)(void *), void *arg, const char *name)
 void task_inherit(struct task *child, struct task *parent);
 
 /* Set every resource limit to its default. Called once from task_alloc(). */
-void task_rlimit_defaults(struct task *t);
 
 /* Give a task the full complement of MLFQ quantum for its level. */
 void task_reset_budget(struct task *t);

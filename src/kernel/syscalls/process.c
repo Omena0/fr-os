@@ -252,41 +252,6 @@ long sc_getsid(struct syscall_regs *r)
     return sid;
 }
 
-long sc_getrlimit(struct syscall_regs *r)
-{
-    struct task *t = caller();
-    int resource = (int)(s32)arg0(r);
-
-    if (arg1(r) == 0)
-        return -EFAULT;
-    if (resource < 0 || resource >= RLIMIT_NLIMITS)
-        return -EINVAL;
-
-    return copy_to_user(arg1(r), &t->rlim[resource], sizeof(struct rlimit)) < 0 ? -EFAULT : 0;
-}
-
-long sc_setrlimit(struct syscall_regs *r)
-{
-    struct task *t = caller();
-    int resource = (int)(s32)arg0(r);
-    struct rlimit rl;
-
-    if (arg1(r) == 0)
-        return -EFAULT;
-    if (resource < 0 || resource >= RLIMIT_NLIMITS)
-        return -EINVAL;
-    if (copy_from_user(&rl, arg1(r), sizeof(rl)) < 0)
-        return -EFAULT;
-    if (rl.rlim_cur > rl.rlim_max)
-        return -EINVAL;
-    /* A hard limit can only be lowered; raising it needs privilege. */
-    if (rl.rlim_max > t->rlim[resource].rlim_max && !capable(CAP_SYS_RESOURCE))
-        return -EPERM;
-
-    t->rlim[resource] = rl;
-    return 0;
-}
-
 long sc_get_init_cmd(struct syscall_regs *r)
 {
     u64 buf = arg0(r);

@@ -27,15 +27,24 @@ KLOG_SUBSYSTEM("exec");
  * in a system call, so without this nothing would interrupt the program any more. */
 #define USER_RFLAGS         (1ull << 9 | 1ull << 1)
 
-/* The page above the stack stays free, so that running off its end is a fault. */
-#define USER_STACK_TOP      0x00007FFFFFFFF000ull
-#define USER_STACK_SIZE     (8ull * 1024 * 1024)
-#define USER_STACK_BASE     (USER_STACK_TOP - USER_STACK_SIZE)
+/* All of the stack is promised, as large as its limit, and a page of it is there once it is
+ * used. */
+#define STACK_MIN           (256ull << 10)
+
+static u64 stack_size(void)
+{
+    return ALIGN_UP(MIN(MAX(limit_of(current_task(), RLIMIT_STACK), STACK_MIN), USER_STACK_MAX),
+                    PAGE_SIZE);
+}
 
 /* ----------------------------------------------- arguments and environment -- */
 
-/* What they may need together, with their pointers. The same as on Linux. */
-#define MAX_STRINGS_BYTES   (USER_STACK_SIZE / 4)
+/* What they may need together, with their pointers: a fourth of the stack, but not more than
+ * with its usual size. */
+static u64 strings_max(void)
+{
+    return MIN(stack_size() / 4, 2ull << 20);
+}
 
 /* The strings one after the other: first the arguments, and then the environment. */
 struct exec_strings {
@@ -55,7 +64,7 @@ static int strings_grow(struct exec_strings *s)
     size_t size = s->size ? s->size * 2 : PAGE_SIZE;
     char *data;
 
-    if (size > MAX_STRINGS_BYTES)
+    if (size > strings_max())
         return -E2BIG;
     data = kmalloc(size);
     if (!data)
@@ -99,7 +108,7 @@ static int strings_add_all(struct exec_strings *s, u64 array, unsigned *count)
         if (!pointer)
             break;
         ++*count;
-        if (s->used + (s->argc + s->envc) * sizeof(u64) > MAX_STRINGS_BYTES)
+        if (s->used + (s->argc + s->envc) * sizeof(u64) > strings_max())
             return -E2BIG;
         rc = strings_add(s, pointer);
         if (rc < 0)
@@ -210,8 +219,8 @@ static int build_image(struct address_space *mm, const void *image, size_t size,
 
     if (rc < 0)
         return rc;
-    /* All of the stack is promised, and a page of it is there once it is used. */
-    stack = mm_map(mm, USER_STACK_BASE, USER_STACK_SIZE, VM_READ | VM_WRITE, VM_NOREPLACE);
+    stack = mm_map(mm, USER_STACK_TOP - stack_size(), stack_size(), VM_READ | VM_WRITE,
+                   VM_NOREPLACE | VM_STACK);
     if (stack < 0)
         return (int)stack;
     mm->stack_top = USER_STACK_TOP;

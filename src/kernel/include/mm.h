@@ -28,6 +28,13 @@ struct file;
 
 /* vma.flags: others see what is written there, and it gets to the file. Needs a file. */
 #define VM_SHARED    0x0400u
+#define VM_LOCKED    0x0800u    /* by mlock(2): the pages are there, and stay */
+#define VM_STACK     0x1000u    /* of the first thread. Its limit counts on each new page. */
+
+/* The stack of the first thread ends here. The page above it stays free, so that running off
+ * that end is a fault. */
+#define USER_STACK_TOP 0x00007ffffffff000ULL
+#define USER_STACK_MAX (1ULL << 30)
 
 /* A range of addresses with the same properties. */
 struct vma {
@@ -77,6 +84,8 @@ struct mm_usage {
     u64 resident;               /* what is in memory */
     u64 shared;                 /* of that, in shared mappings */
     u64 code;                   /* mapped, and executable */
+    u64 locked;
+    u64 data;                   /* what RLIMIT_DATA is about */
 };
 void mm_get_usage(struct address_space *mm, struct mm_usage *out);
 
@@ -88,7 +97,8 @@ struct vma *mm_vma_from(struct address_space *mm, virt_addr_t addr);
 /*
  * Ranges. `start` and `end` have to be page aligned (-EINVAL), lengths are rounded up.
  * mm_map() returns the address, and mm_remap() too. Something missing in the range is
- * -ENOMEM, except for mm_unmap(). mm_protect() returns -EACCES if it would make a file
+ * -ENOMEM, except for mm_unmap(), and so is more than the limits of the process allow.
+ * mm_protect() returns -EACCES if it would make a file
  * writable that is not.
  */
 long mm_map(struct address_space *mm, virt_addr_t addr, size_t len, uint32_t prot,
@@ -101,6 +111,8 @@ int mm_protect(struct address_space *mm, virt_addr_t start, virt_addr_t end, uin
 /* Forget the contents. The next access finds zeroes. */
 int mm_discard(struct address_space *mm, virt_addr_t start, virt_addr_t end);
 bool mm_is_mapped(struct address_space *mm, virt_addr_t start, virt_addr_t end);
+/* mlock(2) and munlock(2). -EAGAIN if that is more than the process may lock. */
+int mm_set_locked(struct address_space *mm, virt_addr_t start, virt_addr_t end, bool locked);
 /* Write what was changed in shared mappings to their files, all of it. */
 int mm_sync(struct address_space *mm, virt_addr_t start, virt_addr_t end);
 /* Change the length, and move it if that is allowed and needed, or to `to` if that is

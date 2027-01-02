@@ -1546,6 +1546,7 @@ void sched_tick(void)
 
     sched_wake_sleepers(rq, now);
     timer_tick();
+    limits_tick(t);
 
     if ((now % SCHED_AGING_INTERVAL) == 0)
         sched_aging_pass(rq, now);

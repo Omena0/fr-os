@@ -7,6 +7,7 @@
 
 extern int sys_getrlimit(int resource, struct rlimit *rlim);
 extern int sys_setrlimit(int resource, const struct rlimit *rlim);
+extern int sys_prlimit(pid_t pid, int resource, const struct rlimit *new, struct rlimit *old);
 extern int sys_getrusage(int who, struct rusage *usage);
 
 int getrlimit(int resource, struct rlimit *rlim)
@@ -17,6 +18,11 @@ int getrlimit(int resource, struct rlimit *rlim)
 int setrlimit(int resource, const struct rlimit *rlim)
 {
     return sys_setrlimit(resource, rlim);
+}
+
+int prlimit(pid_t pid, int resource, const struct rlimit *new, struct rlimit *old)
+{
+    return sys_prlimit(pid, resource, new, old);
 }
 
 int getrusage(int who, struct rusage *usage)

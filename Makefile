@@ -673,6 +673,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_prctl.c \
 		 tests/runtime/kernel/test_users.c \
 		 tests/runtime/kernel/test_usage.c \
+		 tests/runtime/kernel/test_limits.c \
 		 tests/runtime/kernel/test_fifo.c \
 		 tests/runtime/kernel/test_kmsg.c \
 		 tests/runtime/kernel/test_futex.c \

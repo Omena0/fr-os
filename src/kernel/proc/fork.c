@@ -1,6 +1,7 @@
 /*
  * fork.c - new processes and threads: fork(2), clone(2) and thread_create.
  */
+#include <limits.h>
 #include <process.h>
 #include <sched.h>
 #include <signals.h>
@@ -64,6 +65,9 @@ static long clone_task(u64 flags, u64 child_stack, u64 parent_tid, u64 child_tid
         return -EFAULT;
     if (start && (!child_stack || !user_range_ok(me->mm, start, 1)))
         return -EFAULT;
+
+    if (!limits_allow_task())
+        return -EAGAIN;
 
     if (do_copy) {
         new_mm = mm_fork(me->mm);

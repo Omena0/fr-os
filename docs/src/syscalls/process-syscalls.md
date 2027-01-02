@@ -62,6 +62,23 @@ The full syscall number assignment is in `src/include/uapi/syscall.h`. Numbers a
 8. Build argument/environment/auxiliary vector on the new stack.
 9. Set `RIP` = ELF entry point, `RSP` = new stack top. Jump (SYSRET).
 
+## Resource Limits
+
+`getrlimit`, `setrlimit` and `prlimit` (270) are in `src/kernel/proc/limits.c`. Limits are of the process, and a child gets a copy. Each has a soft value, which counts, and a hard one, up to which the process can raise it. Only root can raise the hard one. `prlimit` can also change those of another process of the same user.
+
+| Limit | What happens above it | At first |
+|---|---|---|
+| `RLIMIT_AS`, `RLIMIT_DATA` | `mmap`, `brk`, `mremap` and `mprotect` return `ENOMEM`. Data is private memory that can be written, without the stack | none |
+| `RLIMIT_STACK` | `SIGSEGV`. A new program gets a stack of this size, between 256 KiB and 1 GiB | 8 MiB |
+| `RLIMIT_MEMLOCK` | `mlock` returns `EAGAIN`, but not for root | 8 MiB |
+| `RLIMIT_FSIZE` | `SIGXFSZ`, and `EFBIG` if the program handles or ignores that. A write that starts below the limit writes what fits | none |
+| `RLIMIT_NOFILE` | `EMFILE` | 256 |
+| `RLIMIT_NPROC` | `fork` and new threads return `EAGAIN`, but not for root. All threads of the user count | 256 |
+| `RLIMIT_CPU` | `SIGXCPU` in each second above the soft value, `SIGKILL` at the hard one | none |
+| `RLIMIT_SIGPENDING` | `sigqueue` returns `EAGAIN`. Real-time signals for all processes of the user count | none |
+
+`RLIMIT_RSS` has no effect, as on Linux, and neither have `RLIMIT_CORE` and `RLIMIT_LOCKS`, as there are no core dumps and no such locks. `RLIMIT_NICE`, `RLIMIT_RTPRIO`, `RLIMIT_RTTIME` and `RLIMIT_MSGQUEUE` are stored, for system calls that do not exist yet.
+
 ## Related Documents
 
 - [overview.md](overview.md)
