@@ -23,9 +23,10 @@
 
 static long call(long n, long a, long b, long c)
 {
+    register long fourth asm("r10") = 0;    /* wait4() would store something there */
     long ret;
 
-    asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c)
+    asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(fourth)
                  : "rcx", "r11", "memory");
     return ret;
 }

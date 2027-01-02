@@ -82,7 +82,7 @@ env -i A=1 B=2 env; A=5 env -u A sh -c 'echo ${A-none}'; env X=y sh -c 'echo $X'
 
 timeout 5 echo fast; timeout 0.1 sleep 5; echo $?; timeout 5 false; echo $?; timeout 1 nothing-here; echo $?; timeout -k 0.1 0.1 sh -c 'trap "" TERM; sleep 1; sleep 1'; echo $?; timeout 0 echo no limit; tty </dev/null; echo $?; tty -s </dev/null; echo $?
 
-env kill -l 9; env kill -l 15; sleep 20 & env kill $!; wait $!; echo $?; sleep 20 & env kill -9 $!; wait $!; echo $?; sleep 20 & env kill -s INT $!; env kill -TERM $!; env kill -0 $! && echo there; env kill -0 99999999; echo $?; env kill x; echo $?
+env kill -l 9; env kill -l 15; sleep 20 & env kill $!; wait $!; echo $?; sleep 20 & env kill -9 $!; wait $!; echo $?; sleep 20 & env kill -s INT $!; env kill -TERM $!; wait $!; env kill -0 $! && echo there; env kill -0 99999999; echo $?; env kill x; echo $?
 
 mkdir -p a/b/c; echo 1 >a/x.c; echo 22 >a/b/y.c; echo >a/b/c/z.h; ln -s x.c a/l; find a | sort; find a -name '*.c' | sort; find a -type d | sort; find a -type l; find a -name '*.h' -o -name 'y*' | sort; find a ! -type d | sort; find a -maxdepth 1 | sort; find a -mindepth 3; find a -iname 'X.C'; find a \( -name x.c -o -name y.c \) -type f | sort
 
