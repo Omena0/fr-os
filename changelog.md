@@ -11,6 +11,7 @@
 - The limits of `setrlimit` count: for memory, the stack, the size of files, CPU time, processes, locked memory and queued signals. They belong to the process, and not to each thread. New are `prlimit`, `/proc/PID/limits`, and `ulimit` in the shell.
 - Sleeps, time limits and timers end a few microseconds after their time, and not up to 10 ms.
 - `setitimer` has timers for CPU time, `ITIMER_VIRTUAL` and `ITIMER_PROF`. `getrusage` and `/proc/PID/status` (`VmHWM`) tell the most memory that a process had.
+- Fixed: `pthread_kill` in a signal handler could wait for ever, and a handler could run on the stack of a thread that was ending.
 - `mlock` gets the pages at once. `/proc/PID/status` has `VmData` and `VmLck`.
 
 ## 1A

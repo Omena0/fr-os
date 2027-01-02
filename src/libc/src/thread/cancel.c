@@ -60,7 +60,7 @@ static void on_signal(int sig, siginfo_t *info, void *context)
         const sigset_t own = 1ULL << (SIGNAL_CANCEL - 1);
 
         /* This never returns from the handler. */
-        __syscall3(SYS_rt_sigprocmask, SIG_UNBLOCK, (long)&own, 0);
+        signal_mask(SIG_UNBLOCK, &own, NULL);
         __cancel();
     }
 }

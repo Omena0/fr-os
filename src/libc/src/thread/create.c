@@ -50,7 +50,7 @@ static __attribute__((noreturn)) void end(struct thread *t)
     __malloc_thread_end();
 
     /* Nothing of the program may run on a stack that is about to go. */
-    __syscall3(SYS_rt_sigprocmask, SIG_BLOCK, (long)&all, 0);
+    signal_mask(SIG_BLOCK, &all, NULL);
     __mutex_release_robust(t);
     if (!__atomic_sub_fetch(&live, 1, __ATOMIC_ACQ_REL)) {
         __atomic_store_n(&live, 1, __ATOMIC_RELAXED);
@@ -270,12 +270,12 @@ int pthread_kill(pthread_t thread, int sig)
     if (sig < 0 || sig >= NSIG)
         return EINVAL;
     /* A handler that calls this again would wait for itself. */
-    __syscall3(SYS_rt_sigprocmask, SIG_BLOCK, (long)&all, (long)&old);
+    signal_mask(SIG_BLOCK, &all, &old);
     __lock_take(&t->alive);
     if (!t->ended)
         err = (int)-__syscall2(SYS_tkill, (long)t->tid, sig);
     __lock_drop(&t->alive);
-    __syscall3(SYS_rt_sigprocmask, SIG_SETMASK, (long)&old, 0);
+    signal_mask(SIG_SETMASK, &old, NULL);
     return err;
 }
 

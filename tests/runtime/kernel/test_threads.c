@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <threads.h>
 #include <unistd.h>
@@ -754,6 +755,33 @@ static int test_signals_and_names(void)
     return TEST_PASS;
 }
 
+static volatile sig_atomic_t kills;
+
+static void on_alarm(int sig)
+{
+    (void)sig;
+    pthread_kill(pthread_self(), 0);
+    kills++;
+}
+
+/* It holds a lock, so a handler that calls it too must not run meanwhile. */
+static int test_kill_in_handler(void)
+{
+    const struct itimerval often = { { 0, 100 }, { 0, 100 } }, never = { { 0, 0 }, { 0, 0 } };
+
+    kills = 0;
+    signal(SIGALRM, on_alarm);
+    setitimer(ITIMER_REAL, &often, NULL);
+    while (kills < 300) {
+        /* What an earlier system call left here must not matter. */
+        __asm__ volatile("xorl %%r10d, %%r10d" ::: "r10");
+        pthread_kill(pthread_self(), 0);
+    }
+    setitimer(ITIMER_REAL, &never, NULL);
+    signal(SIGALRM, SIG_DFL);
+    return TEST_PASS;
+}
+
 static int order;
 
 static void before1(void) { order = order * 10 + 1; }
@@ -943,6 +971,7 @@ static struct test_case cases[] = {
     { "semaphore", test_semaphore, false },
     { "once_and_keys", test_once_and_keys, false },
     { "signals_and_names", test_signals_and_names, false },
+    { "kill_in_handler", test_kill_in_handler, false },
     { "fork", test_fork, false },
     { "heap", test_heap, false },
     { "c11", test_c11, false },

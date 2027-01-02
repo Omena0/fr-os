@@ -63,7 +63,14 @@ bool __cancel_due(const struct thread *t);
 extern long __syscall1(long number, long a);
 extern long __syscall2(long number, long a, long b);
 extern long __syscall3(long number, long a, long b, long c);
+extern long __syscall4(long number, long a, long b, long c, long d);
 extern long __syscall6(long number, long a, long b, long c, long d, long e, long f);
+
+/* sigprocmask() with the signals of the library too, which that leaves alone. */
+static inline void signal_mask(int how, const sigset_t *set, sigset_t *old)
+{
+    __syscall4(SYS_rt_sigprocmask, how, (long)set, (long)old, sizeof(*set));
+}
 
 /* ------------------------------------------------------------------ waiting ----- */
 

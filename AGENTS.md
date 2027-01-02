@@ -254,6 +254,8 @@ List of rules explicitly specified by the user:
 never reused: process 0-31, memory 32-63, file 64-127, IPC 128-159, socket
 160-199, scheduling 200-231, more about files 232-255, security 256-287. `SYSCALL_MAX` is 288. An unknown
 or unimplemented number returns `-ENOSYS` and logs a WARN with the caller's pid.
+In the libc, give `__syscallN` every argument that the kernel reads. What is left out is whatever
+an earlier call left in the register, so the mistake works most of the time.
 
 To add a syscall:
 
