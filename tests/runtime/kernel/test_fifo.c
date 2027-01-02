@@ -27,6 +27,16 @@ static void short_sleep(void)
     nanosleep(&nap, NULL);
 }
 
+/* The root filesystem can be FrFS, which has no special files. */
+static size_t count_places(void)
+{
+    unlink(places[1]);
+    if (mkfifo(places[1], 0600) < 0 && errno == EPERM)
+        return 1;
+    unlink(places[1]);
+    return PLACES;
+}
+
 static int type_in_directory(const char *dir, const char *name)
 {
     DIR *d = opendir(dir);
@@ -43,10 +53,11 @@ static int type_in_directory(const char *dir, const char *name)
 
 static int test_make(void)
 {
+    size_t count = count_places();
     mode_t mask = umask(022);
     struct stat st;
 
-    for (size_t i = 0; i < PLACES; i++) {
+    for (size_t i = 0; i < count; i++) {
         unlink(places[i]);
         TEST_ASSERT_EQ(mkfifo(places[i], 0666), 0, "mkfifo");
         TEST_ASSERT_EQ(stat(places[i], &st), 0, "it is there");
@@ -74,7 +85,8 @@ static int test_make(void)
 /* Either side waits for the other, whoever comes first. */
 static int test_rendezvous(void)
 {
-    for (size_t i = 0; i < PLACES * 2; i++) {
+    size_t count = count_places();
+    for (size_t i = 0; i < count * 2; i++) {
         const char *path = places[i / 2];
         bool reader_first = i % 2;
         int fd, status;
@@ -212,12 +224,13 @@ static int test_open_by_descriptor(void)
 /* A node is another name for the device that has its number. */
 static int test_device_nodes(void)
 {
+    size_t count = count_places();
     struct stat st;
     int fd, status;
     char c = 'x';
     pid_t pid;
 
-    for (size_t i = 0; i < PLACES; i++) {
+    for (size_t i = 0; i < count; i++) {
         unlink(places[i]);
         TEST_ASSERT_EQ(mknod(places[i], S_IFCHR | 0666, makedev(1, 5)), 0, "mknod");
         TEST_ASSERT_EQ(stat(places[i], &st), 0, "stat");
