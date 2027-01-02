@@ -77,6 +77,11 @@ void waiter_add(struct waiter *w, struct waiter_entry *e, struct wait_queue *q);
 void waiter_reset(struct waiter *w);
 void waiter_sleep(struct waiter *w, u64 deadline);
 
+/* Wake the task of a waiter whose `woken` is set. For queues of another kind; what is on a
+ * struct wait_queue is woken with that. Call sched_preempt_if_outranked() without locks
+ * afterwards. */
+void waiter_notify(struct task *task);
+
 /*
  * Read or write a file that may have to wait. `attempt` does the work or returns
  * -EAGAIN, and is repeated whenever `q` is woken. With O_NONBLOCK there is one

@@ -68,14 +68,19 @@ void waiter_init(struct waiter *w)
 }
 EXPORT_SYMBOL(waiter_init);
 
+void waiter_notify(struct task *task)
+{
+    /* The task may wait with a time limit or without one. */
+    sched_interrupt_sleep(task);
+    sched_wake_nopreempt(task);
+}
+
 static void waiter_wake(struct wait_entry *entry)
 {
     struct waiter *w = list_entry(entry, struct waiter_entry, entry)->waiter;
 
     __atomic_store_n(&w->woken, true, __ATOMIC_SEQ_CST);
-    /* The task may wait with a time limit or without one. */
-    sched_interrupt_sleep(w->task);
-    sched_wake_nopreempt(w->task);
+    waiter_notify(w->task);
 }
 
 void waiter_add(struct waiter *w, struct waiter_entry *e, struct wait_queue *q)

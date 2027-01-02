@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- `futex` has time limits, bit sets and requeueing, and the kernel gives up the locks on the robust list of a thread that ends.
+
 ## 1A
 
 The first full version: users and a real shell, drivers for current hardware, kernel modules, and a C library that is complete enough for bash, dash and Lua.

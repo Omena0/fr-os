@@ -81,6 +81,8 @@ long sc_tkill(struct syscall_regs *r);
 long sc_sched_yield(struct syscall_regs *r);
 long sc_getcpu(struct syscall_regs *r);
 long sc_futex(struct syscall_regs *r);
+long sc_set_robust_list(struct syscall_regs *r);
+long sc_get_robust_list(struct syscall_regs *r);
 
 /* system.c */
 long sc_uname(struct syscall_regs *r);

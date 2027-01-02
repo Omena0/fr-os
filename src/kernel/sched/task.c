@@ -146,7 +146,6 @@ struct task *task_alloc(const char *name, struct address_space *mm)
 
     list_init(&t->rq_node);
     list_init(&t->sleep_node);
-    list_init(&t->futex_node);
     list_init(&t->sibling);
     list_init(&t->children);
     list_init(&t->all_node);
@@ -525,7 +524,7 @@ __noreturn void task_exit_current(int code)
         panic("task_exit_current with no current task");
 
     klog(KLOG_DEBUG, "task %u exits with %d", t->pid, code);
-    futex_clear_child_tid(t);
+    futex_release(t);
     t->exit_code = code;
 
     /* All of this has to be done when the parent hears of the end: it may wait for what is in

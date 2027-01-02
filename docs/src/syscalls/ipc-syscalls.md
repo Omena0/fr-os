@@ -26,6 +26,9 @@ The range also holds audio calls and a few process calls that no longer fit in 0
 | 148 | `sys_timer_gettime` | `int sys_timer_gettime(int id, struct itimerspec *value)` | The time that is left. |
 | 149 | `sys_timer_getoverrun` | `int sys_timer_getoverrun(int id)` | Expiries that were missed before the last signal was taken. |
 | 150 | `sys_timer_delete` | `int sys_timer_delete(int id)` | Delete it. |
+| 151 | `sys_getrusage` | `int sys_getrusage(int who, struct rusage *usage)` | The CPU time that was used. |
+| 152 | `sys_set_robust_list` | `int sys_set_robust_list(struct robust_list_head *head, size_t size)` | The locks to give up when the thread ends. |
+| 153 | `sys_get_robust_list` | `int sys_get_robust_list(int tid, struct robust_list_head **head, size_t *size)` | Read it, only for the calling thread. |
 
 POSIX shared memory, semaphores and message queues are not implemented.
 
@@ -33,11 +36,24 @@ POSIX shared memory, semaphores and message queues are not implemented.
 
 | `op` | Description |
 |---|---|
-| `FUTEX_WAIT` | If `*uaddr == val`: sleep until FUTEX_WAKE or timeout |
-| `FUTEX_WAKE` | Wake up to `val` threads waiting on `uaddr` |
-| `FUTEX_WAIT_PRIVATE` | Like `FUTEX_WAIT` but for process-private futex (faster hash key) |
-| `FUTEX_WAKE_PRIVATE` | Like `FUTEX_WAKE` but process-private |
-| `FUTEX_REQUEUE` | Wake `val` threads; requeue remaining from `uaddr` to `uaddr2` (for `pthread_cond_broadcast`) |
+| `FUTEX_WAIT` | Sleep if `*uaddr == val`, until a wakeup or for the time `timeout` |
+| `FUTEX_WAIT_BITSET` | The same until the time `timeout` of `CLOCK_MONOTONIC`, or of `CLOCK_REALTIME` with `FUTEX_CLOCK_REALTIME`. Only wakeups with a bit that is also in `val3` count |
+| `FUTEX_WAKE` | Wake up to `val` threads that wait for `uaddr`, and return how many |
+| `FUTEX_WAKE_BITSET` | The same for those that have a bit in common with `val3` |
+| `FUTEX_REQUEUE` | Wake up to `val` threads, and let as many others as the fourth argument says wait for `uaddr2`. Returns the sum |
+| `FUTEX_CMP_REQUEUE` | The same, but only if `*uaddr == val3` |
+
+`FUTEX_PRIVATE_FLAG` is accepted, and makes no difference. The operations with priority inheritance, and `FUTEX_WAKE_OP`, are `ENOSYS`.
+
+| Error | Meaning |
+|---|---|
+| `EAGAIN` | The word has another value |
+| `ETIMEDOUT` | The time is over |
+| `EINTR` | A handler for a signal ran. Without a time limit and with `SA_RESTART`, the wait starts again instead |
+
+## Locks of Threads That End
+
+`sys_set_robust_list(head, size)` tells the kernel where a thread keeps a list of the locks that it has, as a `struct robust_list_head`. When the thread ends or its process runs another program, the kernel looks at the word of each lock. If that has the id of the thread, it becomes `FUTEX_OWNER_DIED`, and one thread that waits for the lock is woken. The kernel looks at 2048 locks at most, and ignores what is not a valid address.
 
 ## `sys_rt_sigaction` Structure
 
@@ -71,13 +87,9 @@ Signals `SIGKILL` and `SIGSTOP` cannot be blocked.
 
 ## `sys_futex` Implementation
 
-`FUTEX_WAIT`:
-1. Read `*uaddr` (via `copy_from_user` with SMAP).
-2. If `*uaddr != val`: return `EAGAIN` (value changed before we slept).
-3. Compute futex key: `(page_phys, offset_in_page)`.
-4. Add current thread to the futex wait queue at that key.
-5. Schedule (block).
-6. On wakeup: return 0.
+`src/kernel/proc/futex.c` has a table of the tasks that wait, by the word that they wait for. That is the address space and the address, or for shared memory the file and the place in it, so different processes find each other.
+
+`FUTEX_WAIT` enters the task in the table and only then looks at the word. Who changes the word does that before the wakeup, so either the task sees the change, or the wakeup finds the task. After that it waits as in [ipc/waiting.md](../ipc/waiting.md).
 
 ## Related Documents
 

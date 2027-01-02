@@ -50,25 +50,7 @@ Placed in a shared memory region (or inherited via `fork`). The `sem_t` struct c
 
 The futex syscall is the primitive underlying all higher-level synchronization in libc (pthread_mutex, sem_t, pthread_cond_t).
 
-### Futex Operations
-
-```c
-int sys_futex(uint32_t *uaddr, int op, uint32_t val,
-              const struct timespec *timeout, uint32_t *uaddr2, uint32_t val3);
-```
-
-| `op` | Description |
-|---|---|
-| `FUTEX_WAIT` | If `*uaddr == val`: sleep. The atomic check prevents lost wakeup. |
-| `FUTEX_WAKE` | Wake up to `val` threads sleeping on `uaddr`. |
-| `FUTEX_PRIVATE_FLAG` | Optimization for process-private futexes (no hash sharing). |
-
-### Kernel Futex Table
-
-The kernel maintains a global hash table of futex wait queues, indexed by the physical page and offset of the futex word:
-
-- This allows `FUTEX_WAKE` to find sleeping threads from a different process mapping the same page (for process-shared futexes in shared memory).
-- For private futexes (`FUTEX_PRIVATE_FLAG`), the key is the virtual address within the calling process — faster hash lookup.
+The operations, with time limits, and the table of the kernel are described in [ipc-syscalls.md](../syscalls/ipc-syscalls.md#sys_futex-operations).
 
 ### pthread_mutex Implementation
 

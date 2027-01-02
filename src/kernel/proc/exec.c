@@ -7,6 +7,7 @@
 #include <cmdline.h>
 #include <cred.h>
 #include <fpu.h>
+#include <futex.h>
 #include <initrd.h>
 #include <io.h>
 #include <klog.h>
@@ -243,6 +244,7 @@ static int load(struct task *t, const void *image, size_t size, const char *name
     mm->exe = file;
     if (file)
         file_get(file);
+    futex_release(t);
     *old = task_swap_mm(t, mm);
     t->user_rip = info.entry;
     t->user_rsp = sp;

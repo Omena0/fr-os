@@ -27,8 +27,9 @@ Needed for bigger software, but a lot works without it.
   - [x] Private TLS, create and join, mutexes, condition variables
   - [ ] Detached threads
   - [ ] Cancellation
-  - [ ] Robust futexes
-  - [ ] Timeouts of futexes, and with them `pthread_cond_timedwait` and `pthread_mutex_timedlock`
+  - [x] Timeouts, requeueing and robust lists of futexes in the kernel
+  - [ ] Robust, recursive and error-checking mutexes
+  - [ ] `pthread_cond_timedwait` and `pthread_mutex_timedlock`
   - [ ] `pthread_once`, thread-specific keys
   - [ ] Read-write locks, spinlocks, barriers, semaphores
   - [ ] `pthread_setname_np`

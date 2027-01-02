@@ -320,6 +320,8 @@ struct iovec {
 #define SYS_timer_getoverrun 149u
 #define SYS_timer_delete  150u
 #define SYS_getrusage     151u
+#define SYS_set_robust_list 152u
+#define SYS_get_robust_list 153u
 
 /* Sockets. */
 #define SYS_socket      160u
@@ -645,12 +647,46 @@ struct termios {
     uint8_t  c_cc[NCCS];
 };
 
-/* futex operations. */
+/*
+ * futex(word, operation, value, timeout, word2, value3), with these operations. The timeout of
+ * FUTEX_WAIT is a time from now, and that of FUTEX_WAIT_BITSET a time of CLOCK_MONOTONIC, or of
+ * CLOCK_REALTIME with FUTEX_CLOCK_REALTIME. For the two that requeue, it is the number of
+ * tasks to move to word2.
+ */
 #define FUTEX_WAIT            0u
 #define FUTEX_WAKE            1u
+#define FUTEX_REQUEUE         3u
+#define FUTEX_CMP_REQUEUE     4u    /* only if the word is value3 */
+#define FUTEX_WAIT_BITSET     9u
+#define FUTEX_WAKE_BITSET     10u   /* the tasks with a bit in common with value3 */
 #define FUTEX_PRIVATE_FLAG    128u
+#define FUTEX_CLOCK_REALTIME  256u
+#define FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFu
 #define FUTEX_WAIT_PRIVATE    (FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
 #define FUTEX_WAKE_PRIVATE    (FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+#define FUTEX_REQUEUE_PRIVATE (FUTEX_REQUEUE | FUTEX_PRIVATE_FLAG)
+#define FUTEX_CMP_REQUEUE_PRIVATE (FUTEX_CMP_REQUEUE | FUTEX_PRIVATE_FLAG)
+#define FUTEX_WAIT_BITSET_PRIVATE (FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG)
+#define FUTEX_WAKE_BITSET_PRIVATE (FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG)
+
+/*
+ * Locks that are given up when the thread which has them ends: set_robust_list(head, size) says
+ * where the list of them is. The word of such a lock is the id of the thread, and perhaps
+ * FUTEX_WAITERS. The kernel changes it to FUTEX_OWNER_DIED and wakes one task.
+ */
+#define FUTEX_WAITERS         0x80000000u
+#define FUTEX_OWNER_DIED      0x40000000u
+#define FUTEX_TID_MASK        0x3FFFFFFFu
+
+struct robust_list {
+    struct robust_list *next;           /* in a circle that includes the head */
+};
+
+struct robust_list_head {
+    struct robust_list list;
+    long futex_offset;                  /* from an entry to its word */
+    struct robust_list *list_op_pending; /* that the thread is about to take or drop */
+};
 
 /* Auxiliary vector entries published to new processes. */
 #define AT_NULL   0u

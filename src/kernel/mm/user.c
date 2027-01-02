@@ -103,6 +103,21 @@ long copy_from_mm(struct address_space *mm, void *dst, u64 src, size_t n)
     return user_access(mm, src, dst, NULL, n);
 }
 
+long user_cmpxchg(u64 addr, u32 *old, u32 value)
+{
+    u64 flags;
+    u32 *word;
+
+    if (addr % sizeof(u32) || !user_range_ok(own_mm(), addr, sizeof(u32)))
+        return -EFAULT;
+    word = (u32 *)user_page_lock(own_mm(), addr, true, &flags);
+    if (!word)
+        return -EFAULT;
+    __atomic_compare_exchange_n(word, old, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    spinlock_unlock_irqrestore(&own_mm()->lock, flags);
+    return 0;
+}
+
 long user_write_range_prepare(struct address_space *mm, u64 addr, size_t len)
 {
     return user_access(mm, addr, NULL, NULL, len) < 0 ? -EFAULT : 0;

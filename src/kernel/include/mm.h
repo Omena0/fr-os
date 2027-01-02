@@ -146,6 +146,10 @@ long copy_to_user(u64 dst, const void *src, size_t n);
 long copy_to_mm(struct address_space *mm, u64 dst, const void *src, size_t n);
 long copy_from_mm(struct address_space *mm, void *dst, u64 src, size_t n);
 
+/* If the number at `addr` of the current process is `*old`, make it `value`. `*old` becomes
+ * what was there. 0, or -EFAULT. */
+long user_cmpxchg(u64 addr, u32 *old, u32 value);
+
 /* Returns the length of the string, -EFAULT, or -ENAMETOOLONG if it has no end within
  * `max` bytes. Then `dst` has what fits. */
 long copy_string_from_user(char *dst, u64 src, size_t max);

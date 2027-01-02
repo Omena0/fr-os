@@ -84,7 +84,7 @@ Syscalls are dispatched by number. The table is a statically allocated array of 
 | 129 | `sys_shm_unlink` | Remove shared memory object |
 | 130 | `sys_sem_open` | Open semaphore |
 | 131 | `sys_sem_post` / `sys_sem_wait` | Semaphore operations |
-| 132 | `sys_futex` | Fast userspace mutex |
+| 130 | `sys_futex` | Fast userspace mutex |
 
 ### Sockets (160–199)
 

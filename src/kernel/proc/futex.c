@@ -1,212 +1,313 @@
-#include <types.h>
+/*
+ * futex.c - waiting for a word in memory to change. See futex.h and futex(2).
+ *
+ * The tasks that wait are in a table, by the word that they wait for. A task first enters
+ * itself and then looks at the word, and who changes the word does that before the wakeup.
+ * So either the task sees the change, or the wakeup finds the task.
+ */
+#include <futex.h>
+#include <ktime.h>
 #include <list.h>
+#include <mm.h>
+#include <process.h>
+#include <sched.h>
+#include <signals.h>
 #include <spinlock.h>
 #include <task.h>
-#include <signals.h>
-#include <sched.h>
-#include <process.h>
-#include <futex.h>
-#include <klog.h>
-#include <uapi/syscall.h>
+#include <types.h>
+#include <waitqueue.h>
 #include <uapi/errno.h>
+#include <uapi/syscall.h>
 
-static spinlock_t futex_lock = SPINLOCK_INIT;
-static struct list_head futex_waiters = LIST_HEAD_INIT(futex_waiters);
+#define BUCKETS 64u             /* a power of two */
 
-/* True if `node` appears in the circular list headed by `head`. Bounded so a
- * corrupt (self-referential) list cannot hang the caller: a node at the
- * bottom of an already-corrupt list is reported as linked, which is the safe
- * direction for the re-registration guard. */
-static bool futex_node_linked(const struct list_head *node,
-                              const struct list_head *head)
+struct bucket {
+    spinlock_t lock;
+    struct list_head waiters;   /* the longest wait first */
+};
+
+/* A waiting task, on its stack. */
+struct futex_waiter {
+    struct list_head node;
+    struct bucket *bucket;      /* changes with a requeue; NULL after the wakeup */
+    struct mm_word word;
+    u32 bits;
+    struct waiter waiter;
+};
+
+static struct bucket buckets[BUCKETS];
+
+static struct bucket *bucket_of(struct mm_word word)
 {
-    const struct list_head *pos = head->next;
-    unsigned guard = 0;
+    u64 hash = ((u64)word.object >> 4 ^ word.offset >> 2) * 0x9E3779B97F4A7C15ULL;
+    struct bucket *b = &buckets[hash >> 58];
 
-    while (pos != head) {
-        if (pos == node)
+    _Static_assert(BUCKETS == 1u << (64 - 58), "the hash has a bucket for each value");
+    return b;
+}
+
+static u64 bucket_lock(struct bucket *b)
+{
+    u64 flags = spinlock_irqsave(&b->lock);
+
+    /* The table is all zero at first. */
+    if (!b->waiters.next)
+        list_init(&b->waiters);
+    return flags;
+}
+
+static bool is_same(struct mm_word a, struct mm_word b)
+{
+    return a.object == b.object && a.offset == b.offset;
+}
+
+/* The word at an address of the current task. */
+static long word_at(u64 address, struct mm_word *word)
+{
+    struct address_space *mm = current_task()->mm;
+    u32 value;
+
+    if (address % sizeof(u32))
+        return -EINVAL;
+    /* This also finds out whether anything is there. */
+    if (copy_from_user(&value, address, sizeof(value)) < 0)
+        return -EFAULT;
+    *word = mm_word_at(mm, address);
+    return 0;
+}
+
+static void enter(struct futex_waiter *w)
+{
+    struct bucket *b = bucket_of(w->word);
+    u64 flags = bucket_lock(b);
+
+    w->bucket = b;
+    list_add_tail(&w->node, &b->waiters);
+    spinlock_unlock_irqrestore(&b->lock, flags);
+}
+
+/* Returns false if somebody has woken the waiter, which took it out. After this, nobody uses
+ * `w` any more. */
+static bool leave(struct futex_waiter *w)
+{
+    for (;;) {
+        struct bucket *b = __atomic_load_n(&w->bucket, __ATOMIC_ACQUIRE);
+        u64 flags;
+        bool found;
+
+        if (!b)
+            return false;
+        flags = bucket_lock(b);
+        found = w->bucket == b;
+        if (found)
+            list_del_init(&w->node);
+        spinlock_unlock_irqrestore(&b->lock, flags);
+        if (found)
             return true;
-        if (pos->next == pos)
-            return true;   /* corrupt entry ahead; assume the worst */
-        pos = pos->next;
-        if (++guard > 65536u)
-            return true;   /* runaway list; do not spin */
     }
-    return false;
 }
 
-static void futex_unregister(struct task *task)
+/* With the lock of its bucket held. */
+static void wake_locked(struct futex_waiter *w)
 {
-    list_del(&task->futex_node);
-    list_init(&task->futex_node);
-    task->futex_word = (struct mm_word){ 0 };
-    task->futex_waiting = false;
+    struct task *task = w->waiter.task;
+
+    list_del_init(&w->node);
+    /* The waiter may return as soon as it sees this, so the task has to stay for the rest. */
+    task_get(task);
+    w->waiter.woken = true;
+    __atomic_store_n(&w->bucket, NULL, __ATOMIC_RELEASE);
+    waiter_notify(task);
+    task_put(task);
 }
 
-static long futex_wake_key(struct mm_word word, u32 count)
+long futex_wait(u64 address, u32 expected, u64 deadline, u32 bits)
 {
-    struct list_head wake_list = LIST_HEAD_INIT(wake_list);
-    long woken = 0;
+    struct futex_waiter w = { .bits = bits };
+    u32 value;
+    long rc;
 
-    if (!count)
-        return 0;
+    if (!bits)
+        return -EINVAL;
+    rc = word_at(address, &w.word);
+    if (rc < 0)
+        return rc;
+    waiter_init(&w.waiter);
+    enter(&w);
 
-    u64 flags = spinlock_irqsave(&futex_lock);
+    if (copy_from_user(&value, address, sizeof(value)) < 0)
+        rc = -EFAULT;
+    else if (value != expected)
+        rc = -EAGAIN;
+    while (!rc && __atomic_load_n(&w.bucket, __ATOMIC_ACQUIRE)) {
+        if (signal_interrupted())
+            rc = deadline == WAIT_FOREVER ? -ERESTARTSYS : -EINTR;
+        else if (deadline != WAIT_FOREVER && ktime_mono_ns() >= deadline)
+            rc = -ETIMEDOUT;
+        else
+            waiter_sleep(&w.waiter, deadline);
+    }
+    /* A wakeup that came at the last moment counts, or it would be lost. */
+    return leave(&w) ? rc : 0;
+}
+
+long futex_wake(u64 address, u32 count, u32 bits)
+{
     struct list_head *pos, *next;
-    unsigned guard = 0;
+    struct mm_word word;
+    struct bucket *b;
+    long woken = 0, rc;
+    u64 flags;
 
-    list_for_each_safe(pos, next, &futex_waiters) {
-        struct task *task = list_entry(pos, struct task, futex_node);
+    if (!bits)
+        return -EINVAL;
+    rc = word_at(address, &word);
+    if (rc < 0)
+        return rc;
 
-        if (pos->next == pos) {
-            /* A node that points at itself cannot be walked further. It is
-             * dead bookkeeping, not a waiter; remove it so the list stays
-             * traversable. */
-            klog_emit(KLOG_WARN, "futex", "removing corrupt node pid=%u addr=%#lx",
-                      task->pid, (unsigned long)task->futex_word.offset);
-            futex_unregister(task);
-            continue;
+    b = bucket_of(word);
+    flags = bucket_lock(b);
+    list_for_each_safe(pos, next, &b->waiters) {
+        struct futex_waiter *w = list_entry(pos, struct futex_waiter, node);
+
+        if (woken >= count)
+            break;
+        if (is_same(w->word, word) && w->bits & bits) {
+            wake_locked(w);
+            woken++;
         }
-        if (task->futex_word.object != word.object ||
-            task->futex_word.offset != word.offset)
-            continue;
-        /*
-         * The task is no longer protected by futex_waiters once this lock is
-         * dropped. Hold a temporary reference across the wake-list handoff:
-         * another CPU can run, exit and be reaped before sched_wake() uses
-         * this pointer.
-         */
-        task_get(task);
-        futex_unregister(task);
-        list_add_tail(&task->futex_node, &wake_list);
-        if (++woken >= count)
-            break;
-        if (++guard > 65536u)
-            break;
     }
-
-    spinlock_unlock_irqrestore(&futex_lock, flags);
-
-    while (!list_empty(&wake_list)) {
-        struct task *task = list_entry(wake_list.next, struct task, futex_node);
-
-        list_del(&task->futex_node);
-        list_init(&task->futex_node);
-        sched_wake(task);
-        task_put(task);
-    }
+    spinlock_unlock_irqrestore(&b->lock, flags);
+    if (woken)
+        sched_preempt_if_outranked();
     return woken;
 }
 
-long futex_wait_user(u64 address, u32 expected)
+long futex_requeue(u64 address, u32 wake, u32 move, u64 target, const u32 *expected)
 {
-    struct task *task = current_task();
+    struct list_head moved = LIST_HEAD_INIT(moved);
+    struct list_head *pos, *next;
+    struct bucket *from, *to, *first, *second;
+    struct mm_word word, other;
+    u32 woken = 0, requeued = 0, value;
+    u64 flags, inner = 0;
+    long rc = word_at(address, &word);
+
+    if (rc < 0)
+        return rc;
+    rc = word_at(target, &other);
+    if (rc < 0)
+        return rc;
+
+    from = bucket_of(word);
+    to = bucket_of(other);
+    first = from < to ? from : to;
+    second = from < to ? to : from;
+    flags = bucket_lock(first);
+    if (second != first)
+        inner = bucket_lock(second);
+
+    if (expected && copy_from_user(&value, address, sizeof(value)) < 0) {
+        rc = -EFAULT;
+        goto out;
+    }
+    if (expected && value != *expected) {
+        rc = -EAGAIN;
+        goto out;
+    }
+    list_for_each_safe(pos, next, &from->waiters) {
+        struct futex_waiter *w = list_entry(pos, struct futex_waiter, node);
+
+        if (!is_same(w->word, word))
+            continue;
+        if (woken < wake) {
+            wake_locked(w);
+            woken++;
+        } else if (requeued < move) {
+            list_del(&w->node);
+            list_add_tail(&w->node, &moved);
+            w->word = other;
+            __atomic_store_n(&w->bucket, to, __ATOMIC_RELEASE);
+            requeued++;
+        } else {
+            break;
+        }
+    }
+    /* Only now, as both words can be in the same bucket. */
+    list_for_each_safe(pos, next, &moved) {
+        list_del(pos);
+        list_add_tail(pos, &to->waiters);
+    }
+    rc = (long)woken + requeued;
+out:
+    if (second != first)
+        spinlock_unlock_irqrestore(&second->lock, inner);
+    spinlock_unlock_irqrestore(&first->lock, flags);
+    if (woken)
+        sched_preempt_if_outranked();
+    return rc;
+}
+
+/* ---------------------------------------------------------- the end of a task ----- */
+
+/* The list is in the memory of the program, and can be long, in a circle or nonsense. */
+#define ROBUST_LIST_MAX 2048u
+
+/* The task had the lock at `address`, if its id is in there. */
+static void release_robust(u64 address, u32 tid)
+{
     u32 value;
-    u64 flags;
 
-    if (!task || !task->mm)
-        return -ESRCH;
-    if (address & (sizeof(u32) - 1))
-        return -EINVAL;
-    if (!user_range_ok(task->mm, address, sizeof(value)))
-        return -EFAULT;
+    if (address % sizeof(u32) || copy_from_user(&value, address, sizeof(value)) < 0)
+        return;
+    while ((value & FUTEX_TID_MASK) == tid) {
+        u32 seen = value;
 
-    for (;;) {
-        if (copy_from_user(&value, address, sizeof(value)) < 0)
-            return -EFAULT;
-        if (value != expected)
-            return -EAGAIN;
-
-        flags = spinlock_irqsave(&futex_lock);
-        if (copy_from_user(&value, address, sizeof(value)) < 0) {
-            spinlock_unlock_irqrestore(&futex_lock, flags);
-            return -EFAULT;
+        if (user_cmpxchg(address, &seen, (value & FUTEX_WAITERS) | FUTEX_OWNER_DIED) < 0)
+            return;
+        if (seen == value) {
+            if (value & FUTEX_WAITERS)
+                futex_wake(address, 1, FUTEX_BITSET_MATCH_ANY);
+            return;
         }
-        if (value != expected) {
-            spinlock_unlock_irqrestore(&futex_lock, flags);
-            return -EAGAIN;
-        }
-
-        /* A task must not register twice: a second list_add_tail of the same
-         * node re-links it against itself and makes the waiters walk spin. A
-         * stale registration means a non-futex wake (e.g. a parent waking a
-         * TASK_BLOCKED child on exit) returned from schedule() without the
-         * futex wake having removed the node. Drop it before re-registering,
-         * which is exactly the correct behaviour for a lost wake. */
-        if (task->futex_waiting || futex_node_linked(&task->futex_node, &futex_waiters)) {
-            klog_emit(KLOG_WARN, "futex", "re-register pid=%u addr=%#lx waiting=%d",
-                      task->pid, (unsigned long)address, (int)task->futex_waiting);
-            futex_unregister(task);
-            spinlock_unlock_irqrestore(&futex_lock, flags);
-            continue;
-        }
-
-        if (signal_has_unblocked_action(task)) {
-            spinlock_unlock_irqrestore(&futex_lock, flags);
-            if (signal_interrupted())
-                return -ERESTARTSYS;
-            continue;
-        }
-
-        task->futex_word = mm_word_at(task->mm, address);
-        task->futex_waiting = true;
-        list_add_tail(&task->futex_node, &futex_waiters);
-        task->state = TASK_BLOCKED;
-        sched_remove(task);
-        spinlock_unlock_irqrestore(&futex_lock, flags);
-
-        schedule();
-
-        /* A real futex wake removed our node (futex_waiting is now false).
-         * If it is still true, the wake did not come from this key: a child
-         * exited, or there is a signal. Look at both the signal and the word
-         * again. */
-        flags = spinlock_irqsave(&futex_lock);
-        if (!task->futex_waiting) {
-            spinlock_unlock_irqrestore(&futex_lock, flags);
-            return 0;
-        }
-        futex_unregister(task);
-        spinlock_unlock_irqrestore(&futex_lock, flags);
+        value = seen;
     }
 }
 
-long futex_wake_user(u64 address, u32 count)
+static void release_robust_list(u64 head_address, u32 tid)
 {
-    struct task *task = current_task();
+    struct robust_list_head head;
+    u64 entry;
 
-    if (!task || !task->mm)
-        return -ESRCH;
-    u32 value;
+    if (copy_from_user(&head, head_address, sizeof(head)) < 0)
+        return;
+    entry = (u64)head.list.next;
+    for (unsigned n = 0; n < ROBUST_LIST_MAX && entry != head_address; n++) {
+        struct robust_list next;
+        long rc = copy_from_user(&next, entry, sizeof(next));
 
-    if ((address & (sizeof(u32) - 1)) ||
-        !user_range_ok(task->mm, address, sizeof(value)))
-        return -EFAULT;
-
-    /*
-     * Range checks only exclude kernel addresses and integer overflow; they
-     * do not prove that the word belongs to a mapped user VMA. FUTEX_WAKE
-     * must validate the key just like FUTEX_WAIT, even when there are no
-     * waiters (or count is zero), otherwise unmapped pointers silently pass.
-     */
-    if (copy_from_user(&value, address, sizeof(value)) < 0)
-        return -EFAULT;
-
-    return futex_wake_key(mm_word_at(task->mm, address), count);
+        /* The one that the thread was about to take or drop may also be on the list. */
+        if (entry != (u64)head.list_op_pending)
+            release_robust(entry + (u64)head.futex_offset, tid);
+        if (rc < 0)
+            break;
+        entry = (u64)next.next;
+    }
+    if (head.list_op_pending)
+        release_robust((u64)head.list_op_pending + (u64)head.futex_offset, tid);
 }
 
-void futex_clear_child_tid(struct task *task)
+void futex_release(struct task *task)
 {
+    u64 list = task->robust_list, address = task->clear_child_tid;
     u32 zero = 0;
-    u64 address;
 
-    if (!task || !task->clear_child_tid || !task->mm)
-        return;
-
-    address = task->clear_child_tid;
+    task->robust_list = 0;
     task->clear_child_tid = 0;
-    if (copy_to_mm(task->mm, address, &zero, sizeof(zero)) < 0)
+    if (!task->mm)
         return;
-
-    (void)futex_wake_key(mm_word_at(task->mm, address), 1);
+    if (list)
+        release_robust_list(list, task->tid);
+    if (address && copy_to_user(address, &zero, sizeof(zero)) >= 0)
+        futex_wake(address, 1, FUTEX_BITSET_MATCH_ANY);
 }

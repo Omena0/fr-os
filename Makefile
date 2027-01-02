@@ -675,6 +675,7 @@ RUNTIME_TESTS := tests/runtime/framework/test_runner.c \
 		 tests/runtime/kernel/test_usage.c \
 		 tests/runtime/kernel/test_fifo.c \
 		 tests/runtime/kernel/test_kmsg.c \
+		 tests/runtime/kernel/test_futex.c \
 		 tests/runtime/kernel/test_tls.c \
 		 tests/runtime/kernel/test_libc.c \
 		 tests/runtime/kernel/test_mount.c \

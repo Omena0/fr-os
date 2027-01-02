@@ -270,7 +270,8 @@ struct task {
     bool reaped;          /* parent has collected the exit status */
     struct address_space *mm;     /* others use task_get_mm() */
     refcount_t refs;
-    u64 clear_child_tid;
+    u64 clear_child_tid;  /* set_tid_address(2) */
+    u64 robust_list;      /* set_robust_list(2) */
     u64 start_ns;         /* ktime_mono_ns() when it was made */
 
     /* --- run queue membership ------------------------------------------- */
@@ -398,9 +399,6 @@ struct task {
     bool sleeping;
     u32 sleep_cpu;                /* owner of sleep_node while sleeping */
     u64 wake_tick;                /* tick the sleeper becomes runnable */
-    struct list_head futex_node;  /* on the global futex wait list */
-    struct mm_word futex_word;
-    bool futex_waiting;
     struct task *waiter;          /* task blocked on this one changing state */
     struct list_head all_node;    /* on the global task list */
     struct list_head retire_node; /* waiting for post-switch final put */
