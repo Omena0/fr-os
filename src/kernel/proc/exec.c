@@ -466,6 +466,7 @@ long process_exec(const char *path, u64 argv, u64 envp)
     cred_write(&cred);
     fd_close_on_exec(t);
     signal_exec_reset(t);
+    fpu_reset();
     process_timers_exec(&t->process->timers);
     return 0;
 }

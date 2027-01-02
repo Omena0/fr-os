@@ -78,6 +78,7 @@
 - Times in the log of the kernel are in seconds.
 - Added `/proc/loadavg`, and the load in `uptime` and `sysinfo`, which also has the number of processes.
 - Columns are right in the shell, `ls` and others when there are wide characters, such as those of East Asia.
+- Fixed programs that went wrong after a signal had interrupted them: a handler changed `rcx`, `r11` and the floating-point registers of what it had interrupted.
 
 ## 0D
 

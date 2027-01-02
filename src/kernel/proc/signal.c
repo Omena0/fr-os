@@ -43,9 +43,10 @@
 /* The frame a handler finds on the user stack, at the address rt_sigreturn is
  * entered with. Field order is fixed: it is read back by sys_rt_sigreturn(). */
 struct sig_saved {
-    u64 rax, rdi, rsi, rdx, r10, r8, r9, rcx, r11, rip, rflags, rsp, blocked;
-};
-#define SIG_FRAME_BYTES 112     /* >= sizeof(struct sig_saved), 16-aligned */
+    u64 rax, rdi, rsi, rdx, r10, r8, r9, rcx, r11, rip, rflags, rsp, blocked, unused;
+    u8 fpu[FPU_STATE_BYTES];
+} __attribute__((aligned(16)));
+#define SIG_FRAME_BYTES sizeof(struct sig_saved)
 
 /* SA_SIGINFO stages a struct siginfo_t and an unsigned context below the saved
  * frame in the same stack region. Both are 16-aligned and fixed-size. */
@@ -788,6 +789,9 @@ static void sig_setup_frame(struct task *t, int sig,
     s.rflags = *r->rflags;
     s.rsp = *r->rsp;
     s.blocked = t->sig_mask_temporary ? t->sig_mask_saved : t->sig_mask;
+    s.unused = 0;
+    /* The kernel does not use these registers, so they are still those of the program. */
+    fpu_save(s.fpu);
     t->sig_mask_temporary = false;
 
     /* The handler is entered as if called: its return address (the restorer)
@@ -821,6 +825,8 @@ static void sig_setup_frame(struct task *t, int sig,
     *r->rdx = with_info ? uc_addr : 0;
     *r->rcx = handler;
     *r->rflags &= ~RFLAGS_DF;
+    *r->r11 = *r->rflags;
+    fpu_reset();
 }
 
 bool signal_interrupted(void)
@@ -1042,9 +1048,10 @@ long sys_rt_sigreturn(struct syscall_regs *regs)
     regs->r8 = s.r8;
     regs->r9 = s.r9;
     regs->rip = s.rip;
-    regs->rcx = s.rip;
+    regs->rcx = s.rcx;
+    regs->r11 = s.r11;
     regs->rflags = (s.rflags & RFLAGS_USER_MASK) | RFLAGS_FIXED;
-    regs->r11 = regs->rflags;
+    fpu_restore_user(s.fpu);
     regs->rsp = s.rsp;
     t->sig_mask = s.blocked & ~SIG_UNBLOCKABLE;
     /* Leaving a handler that ran on the alternate stack. */

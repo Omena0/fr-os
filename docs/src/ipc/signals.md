@@ -27,18 +27,15 @@ Signals are delivered at defined safe points:
 
 ## Signal Frame
 
-When a handler is invoked, the kernel pushes a `sigframe` onto the user stack:
+When a handler is invoked, the kernel puts this on the user stack, or on the alternate one, from the lowest address up:
 
-```c
-struct sigframe {
-    struct sigaction  sa;           // signal action for re-entrance protection
-    siginfo_t         info;         // signal information (si_signo, si_code, ...)
-    ucontext_t        uc;           // saved user registers (all GPRs + RIP + RFLAGS)
-    // guard word (random canary) follows
-};
-```
+| What | Size |
+|---|---|
+| The address of the restorer, to which the handler returns | 8 |
+| `struct sig_saved`: the registers, `RIP`, `RFLAGS`, the signal mask, and the x87 and SSE registers as `FXSAVE` stores them | 624 |
+| With `SA_SIGINFO`, the `siginfo_t` and an empty context | 160 |
 
-The thread begins executing the handler with `RSP` pointing to the `sigframe`. When the handler calls `sigreturn()`, the kernel restores the saved `ucontext_t` and returns to the original execution point.
+The callee-saved registers are not in it, because the handler is a function and gives them back. It starts with `RSP` at the address of the restorer, and with the x87 and SSE registers as a new program has them. `rt_sigreturn` restores everything. It returns with `IRETQ` if `RCX` and `R11` have values of their own, which `SYSRETQ` would destroy: an interrupt can have stopped the program anywhere, and not only in a system call.
 
 ## Shared and Private State
 

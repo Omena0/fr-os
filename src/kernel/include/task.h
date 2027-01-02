@@ -537,6 +537,13 @@ __noreturn void context_restore(u64 rsp);
 void fpu_save(void *state);
 void fpu_restore(const void *state);
 
+#define FPU_STATE_BYTES 512     /* and the area has to be aligned to 16 */
+
+/* Load what a program starts with. */
+void fpu_reset(void);
+/* Load an image that a program could have changed. */
+void fpu_restore_user(void *state);
+
 /* RDTSC, lightly ordered. Callers that need a serialising read use
  * cpu_serialize() from io.h around it. */
 u64 tsc_read(void);

@@ -136,11 +136,8 @@ struct task *task_alloc(const char *name, struct address_space *mm)
         goto fail;
     t->fpu_state = (u64 *)ALIGN_UP((u64)fpu, 64);
     /*
-     * Initialise from the CPU's own state rather than from zero. A zeroed
-     * FXSAVE image restored into a task gives that task an x87 control
-     * word of 0 — every exception masked, no precision control set — and
-     * an MXCSR of 0, which denormalises are trapped on. Capturing the
-     * reset values the CPU came up with is both free and correct.
+     * What the current task has in the registers is right for fork and clone.
+     * execve() starts with fpu_reset().
      */
     fpu_save(t->fpu_state);
 
@@ -467,6 +464,37 @@ static void release_resources(struct task *t)
     mm = task_swap_mm(t, NULL);
     write_cr3(kernel_pgd);
     mm_put(mm);
+}
+
+/* The fields of an FXSAVE image that are not registers. */
+struct fpu_image {
+    u16 control, status;
+    u8 tags, reserved[19];
+    u32 mxcsr, mxcsr_mask;
+    u8 registers[FPU_STATE_BYTES - 32];
+};
+
+STATIC_ASSERT(offsetof(struct fpu_image, mxcsr) == 24 &&
+              sizeof(struct fpu_image) == FPU_STATE_BYTES, "what the CPU expects");
+
+#define MXCSR_USABLE 0xFFFFu    /* other bits are a general protection fault */
+
+void fpu_reset(void)
+{
+    /* All exceptions are masked, and the x87 calculates with its full precision. */
+    static const __attribute__((aligned(16))) struct fpu_image initial = {
+        .control = 0x037F, .mxcsr = 0x1F80,
+    };
+
+    fpu_restore(&initial);
+}
+
+void fpu_restore_user(void *state)
+{
+    struct fpu_image *image = state;
+
+    image->mxcsr &= MXCSR_USABLE;
+    fpu_restore(image);
 }
 
 static void task_free(struct task *t)

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysinfo.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -530,6 +531,65 @@ THREADED_CASE(exec_ends_threads)
 THREADED_CASE(signal_during_lock)
 THREADED_CASE(no_leak)
 
+/* Handlers that come at any time leave no trace in the registers. */
+static void use_registers(int sig)
+{
+    (void)sig;
+    hits++;
+    asm volatile("pcmpeqd %%xmm0, %%xmm0\n\tpcmpeqd %%xmm9, %%xmm9\n\tfldpi\n\t"
+                 "mov $1, %%ecx\n\tmov $1, %%r11d" : : : "rcx", "r11", "xmm0", "xmm9");
+}
+
+/* Returns 0 if the registers keep their values for a while. */
+static long spin_with_registers(void)
+{
+    unsigned long value = 0x123456789ABCDEF0, left = 4000000;
+    long wrong;
+
+    asm volatile("movq %[value], %%rcx\n\t"
+                 "movq %[value], %%r11\n\t"
+                 "movq %[value], %%xmm0\n\t"
+                 "movq %[value], %%xmm9\n\t"
+                 "xorl %k[wrong], %k[wrong]\n"
+                 "1:\tcmpq %[value], %%rcx\n\tjne 2f\n\t"
+                 "cmpq %[value], %%r11\n\tjne 2f\n\t"
+                 "movq %%xmm0, %%rax\n\tcmpq %[value], %%rax\n\tjne 2f\n\t"
+                 "movq %%xmm9, %%rax\n\tcmpq %[value], %%rax\n\tjne 2f\n\t"
+                 "decq %[left]\n\tjnz 1b\n\tjmp 3f\n"
+                 "2:\tincl %k[wrong]\n3:"
+                 : [wrong] "=&r" (wrong), [left] "+&r" (left)
+                 : [value] "r" (value)
+                 : "rax", "rcx", "r11", "xmm0", "xmm9", "cc");
+    return wrong;
+}
+
+static int registers_child(void)
+{
+    const struct itimerval often = { { 0, 10000 }, { 0, 10000 } };
+    volatile long double x87 = 3;
+
+    signal(SIGALRM, use_registers);
+    hits = 0;
+    setitimer(ITIMER_REAL, &often, NULL);
+    for (int i = 0; hits < 20 && i < 1000; i++)
+        CHECK(1, spin_with_registers() == 0);
+    CHECK(2, hits >= 20);
+    CHECK(3, x87 * x87 == 9);
+    return 0;
+}
+
+static int test_handler_keeps_registers(void)
+{
+    int status;
+    pid_t pid = fork();
+
+    if (pid == 0)
+        _exit(registers_child());
+    waitpid(pid, &status, 0);
+    TEST_ASSERT_EQ(status, 0, "what a handler does to registers ends with it");
+    return TEST_PASS;
+}
+
 static struct test_case cases[] = {
     { "signal_shared_actions", test_shared_actions, false },
     { "signal_one_delivery", test_one_delivery, false },
@@ -538,6 +598,7 @@ static struct test_case cases[] = {
     { "signal_realtime_queue", test_realtime_queue, false },
     { "signal_stop_all_threads", test_stop_all_threads, false },
     { "signal_child", test_child_signal, false },
+    { "signal_handler_keeps_registers", test_handler_keeps_registers, false },
     { "signal_children_ignored", test_children_ignored, false },
     { "process_children", test_children_of_process, false },
     { "process_main_thread_leaves", test_main_thread_leaves, false },

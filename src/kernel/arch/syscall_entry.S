@@ -79,6 +79,8 @@
  * explicitly at the end.
  */
 
+#include <gdt.h>
+
 /* Must match SYSCALL_CPU_SIZE and the field offsets in syscall.h. */
 #define SYSCALL_CPU_SIZE  64
 #define SC_KSTACK_TOP     0
@@ -112,6 +114,8 @@
 #define REG_R10_OFF       32
 #define REG_R8_OFF        40
 #define REG_R9_OFF        48
+#define REG_RCX_OFF       56
+#define REG_R11_OFF       64
 #define REG_RIP_OFF       72
 #define REG_RFLAGS_OFF    80
 
@@ -308,8 +312,16 @@ syscall_entry:
     movq    REG_R10_OFF(%rsp), %r10
     movq    REG_R8_OFF(%rsp), %r8
     movq    REG_R9_OFF(%rsp), %r9
-    movq    REG_RIP_OFF(%rsp), %rcx
-    movq    REG_RFLAGS_OFF(%rsp), %r11
+
+    /* SYSRETQ leaves RIP in RCX and RFLAGS in R11. That is what a caller of
+     * the system call expects, but rt_sigreturn also goes back to code that an
+     * interrupt had stopped anywhere, and it has to find its own values. */
+    movq    REG_RCX_OFF(%rsp), %rcx
+    movq    REG_R11_OFF(%rsp), %r11
+    cmpq    REG_RIP_OFF(%rsp), %rcx
+    jne    .Lreturn_all
+    cmpq    REG_RFLAGS_OFF(%rsp), %r11
+    jne    .Lreturn_all
 
     /* Ring 3 cannot disable IF; every user return must remain interruptible. */
     orq    $0x200, %r11
@@ -340,6 +352,25 @@ syscall_entry:
 
     sti
     sysretq
+
+    /* All registers but the callee-saved six are loaded. The frame for IRETQ
+     * goes below struct syscall_regs; nothing of this stack is needed any more
+     * once it is popped. */
+#define IRET_BYTES        40
+.Lreturn_all:
+    pushq    $USER_DATA_SELECTOR            /* SS */
+    pushq    (REG_RSP_OFF + 8)(%rsp)
+    pushq    (REG_RFLAGS_OFF + 16)(%rsp)
+    orq    $0x200, (%rsp)                /* as above */
+    pushq    $USER_CODE64_SELECTOR            /* CS */
+    pushq    (REG_RIP_OFF + 32)(%rsp)
+    movq    (IRET_BYTES + REG_FRAME_BYTES + 0)(%rsp), %r15
+    movq    (IRET_BYTES + REG_FRAME_BYTES + 8)(%rsp), %r14
+    movq    (IRET_BYTES + REG_FRAME_BYTES + 16)(%rsp), %r13
+    movq    (IRET_BYTES + REG_FRAME_BYTES + 24)(%rsp), %r12
+    movq    (IRET_BYTES + REG_FRAME_BYTES + 32)(%rsp), %rbx
+    movq    (IRET_BYTES + REG_FRAME_BYTES + 40)(%rsp), %rbp
+    iretq
 
 .Lsyscall_lost:
     /* Rebuild a usable kernel stack for the panic handler. %rbp still holds
