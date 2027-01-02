@@ -28,6 +28,23 @@ Each measurement repeats an operation for at least 40 ms, does that five times, 
 | `open-close`, `stat`, `create-unlink` | One file in `/tmp`, which is in memory |
 | `disk-*` | The same on the disk. Only `disk-write-fsync` waits for it, and depends on what the host does |
 
+These were the results on 2 January 2027, on an AMD processor (Zen 4):
+
+| | Fr OS | Linux 7.4 | without mitigations |
+|---|---|---|---|
+| `getppid` | 75 ns | 267 ns | 39 ns |
+| `clock_gettime` | 109 ns | 21 ns | 20 ns |
+| `fork-exit` | 37 µs | 52 µs | 21 µs |
+| `fork-exec` | 83 µs | 200 µs | 112 µs |
+| `pipe-round-trip` | 1.7 µs | 4.6 µs | 1.7 µs |
+| `pipe` | 5.8 GB/s | 6.4 GB/s | 11.6 GB/s |
+| `page-fault` | 0.52 µs | 1.13 µs | 0.46 µs |
+| `malloc-free` | 22 ns | 3 ns | 3 ns |
+| `stat` | 0.42 µs | 0.74 µs | 0.21 µs |
+| `file-read` | 18 GB/s | 20 GB/s | 31 GB/s |
+
+Linux reads the clock without a system call (vDSO), and its `malloc` is that of glibc, which keeps a list of free blocks for each thread.
+
 In Fr OS, `bench` can also be started by hand: `bench --only pipe`, or `bench --disk /root`.
 
 ## Related Documents

@@ -15,11 +15,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build", "libc-cases")
-SOURCES = """ctype errno format_float locale math mktemp multibyte printf scanf stdio stdio_line
+SOURCES = """ctype errno format_float locale math memory mktemp multibyte printf scanf stdio stdio_line
     stdio_memory stdio_open strftime string string_more strptime strtod time_fmt utf8
     wcs wctype wide_stdio""".split()
 # What a program does in a round, and so how many of them take about five seconds.
-PROGRAMS = {"numbers": 60000, "math": 60000, "streams": 200000, "text": 200000, "times": 500000}
+PROGRAMS = {"blocks": 200000, "numbers": 60000, "math": 60000, "streams": 200000, "text": 200000, "times": 500000}
 
 
 def run(*command):
@@ -30,10 +30,31 @@ def output(*command):
     return subprocess.run(command, check=True, cwd=ROOT, capture_output=True, text=True).stdout
 
 
+def add_prefix(prefix, objects):
+    """Every global name in the object files gets it."""
+    names = os.path.join(OUT, prefix + "names")
+    with open(names, "w") as file:
+        for line in output("nm", "-gP", "--defined-only", *objects).splitlines():
+            words = line.split()
+            if len(words) > 2 and "asan" not in words[0]:
+                file.write("%s %s%s\n" % (words[0], prefix, words[0]))
+    for path in objects:
+        run("objcopy", "--redefine-syms=" + names, path)
+
+
+def build_kernel_strings():
+    """The same functions of the kernel start with kernel_. Returns the object file."""
+    path = os.path.join(OUT, "kstring.o")
+    run("gcc", "-std=gnu11", "-O2", "-g", "-ffreestanding", "-fno-builtin", "-nostdinc",
+        "-mgeneral-regs-only", "-isystem", output("gcc", "-print-file-name=include").strip(),
+        "-Isrc/kernel/include", "-Isrc/include", "-c", "src/kernel/core/kstring.c", "-o", path)
+    add_prefix("kernel_", [path])
+    return path
+
+
 def build_library():
     """Returns the object files, in which every global name starts with fr_."""
     include = output("gcc", "-print-file-name=include").strip()
-    names = os.path.join(OUT, "names")
     objects = {source: os.path.join(OUT, source + ".o") for source in SOURCES}
 
     def compile_source(source):
@@ -45,13 +66,7 @@ def build_library():
 
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         list(pool.map(compile_source, SOURCES))
-    with open(names, "w") as file:
-        for line in output("nm", "-gP", "--defined-only", *objects.values()).splitlines():
-            words = line.split()
-            if len(words) > 2 and "asan" not in words[0]:
-                file.write("%s fr_%s\n" % (words[0], words[0]))
-    for path in objects.values():
-        run("objcopy", "--redefine-syms=" + names, path)
+    add_prefix("fr_", objects.values())
     return list(objects.values())
 
 
@@ -75,7 +90,7 @@ def main():
         parser.error("the programs are " + ", ".join(PROGRAMS))
 
     os.makedirs(OUT, exist_ok=True)
-    objects = build_library()
+    objects = build_library() + [build_kernel_strings()]
     failed = False
     with concurrent.futures.ThreadPoolExecutor() as pool:
         results = {name: pool.submit(compare, name, objects, options.seed,

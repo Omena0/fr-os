@@ -85,7 +85,7 @@
 - Added `od` and `expr`, `cat -v`, `-e` and `-t`, and `/etc/termcap`, which describes the console to programs that ask for it.
 - Fixed a hole: a program could stop the whole system, and perhaps take it over, by changing the register GS. `WRGSBASE` and `WRFSBASE` are `SIGILL` now.
 - The kernel is protected from its own mistakes: its code is read-only, its data is not executable, and it cannot use the memory of programs by accident (SMEP, SMAP).
-- System calls take a third of the time.
+- System calls take a third of the time, starting a program and switching between two less than half. Copying memory is 30 times as fast in programs, and reading and writing files and pipes about four times.
 - Added `bench`, which measures how fast the system is, and `make bench`, which compares it with Linux.
 
 ## 0D

@@ -1,15 +1,5 @@
 /*
- * kstring.h — freestanding string and memory primitives.
- *
- * The kernel links with -nostdlib, so there is no libc. These are the only
- * implementations, and they are tuned for the host CPU rather than being
- * portable C: the AVX2 path below is selected at build time because the kernel
- * targets one specific CPU and the presence of AVX2 is confirmed by CPUID
- * before anything calls it.
- *
- * The compiler can also synthesise calls to these (for struct assignment,
- * array initialisation, and so on), so they must stay externally visible with
- * exactly these names.
+ * kstring.h - strings and blocks of memory for the kernel, which has no libc.
  */
 #ifndef KSTRING_H
 #define KSTRING_H
@@ -44,10 +34,5 @@ int strncasecmp(const char *a, const char *b, size_t n);
  * malformed input; *out receives the value only when the return is non-zero. */
 ksize_t kstrtoul(const char *s, unsigned long *out, int base);
 ksize_t kstrtoull(const char *s, unsigned long long *out, int base);
-
-/* Zeroing a large region. Implemented with non-temporal stores above a
- * threshold, because a page that is about to be handed to another CPU has no
- * business sitting dirty in cache. */
-void bzero(void *dst, size_t n);
 
 #endif /* KSTRING_H */

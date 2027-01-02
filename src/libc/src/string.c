@@ -1,12 +1,5 @@
 /*
- * string.c — memory and string primitives.
- *
- * These functions are part of the freestanding contract: the compiler emits
- * calls to memset/memcpy for struct assignment and array initialisation, so
- * they must exist with their canonical names and return their first
- * argument. memmove handles the overlap case explicitly because memcpy's
- * behaviour on overlap is undefined and a naive forward copy would corrupt
- * the tail of an overlapping region.
+ * string.c - strings. memory.c has the functions for blocks of memory.
  */
 #include <string.h>
 #include <stdlib.h>
@@ -14,62 +7,6 @@
 #include <stdint.h>
 #include <signal.h>
 #include <stdio.h>
-
-void *memset(void *dst, int c, size_t n)
-{
-    unsigned char *d = dst;
-    size_t i;
-
-    for (i = 0; i < n; i++)
-        d[i] = (unsigned char)c;
-    return dst;
-}
-
-void *memcpy(void *dst, const void *src, size_t n)
-{
-    unsigned char *d = dst;
-    const unsigned char *s = src;
-    size_t i;
-
-    for (i = 0; i < n; i++)
-        d[i] = s[i];
-    return dst;
-}
-
-void *memmove(void *dst, const void *src, size_t n)
-{
-    unsigned char *d = dst;
-    const unsigned char *s = src;
-
-    if (d == s || n == 0)
-        return dst;
-
-    /* Copy backwards when the destination overlaps the source past the
-     * start, so the overlapping tail is read before it is overwritten. */
-    if ((uintptr_t)d < (uintptr_t)s) {
-        size_t i;
-        for (i = 0; i < n; i++)
-            d[i] = s[i];
-    } else {
-        size_t i;
-        for (i = n; i > 0; i--)
-            d[i - 1] = s[i - 1];
-    }
-    return dst;
-}
-
-int memcmp(const void *a, const void *b, size_t n)
-{
-    const unsigned char *pa = a;
-    const unsigned char *pb = b;
-    size_t i;
-
-    for (i = 0; i < n; i++) {
-        if (pa[i] != pb[i])
-            return (int)pa[i] - (int)pb[i];
-    }
-    return 0;
-}
 
 void *memchr(const void *s, int c, size_t n)
 {
